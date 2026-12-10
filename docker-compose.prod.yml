@@ -1,11 +1,15 @@
 # Production deployment — pulls the pre-built image from GitHub Container Registry.
-# The image is PRIVATE, so authenticate once before pulling:
-#   docker login ghcr.io        # username: onlypeng, password: PAT with read:packages
+# The GHCR package is public (the source repository stays private), so no login
+# is required to pull. If your host still gets 401, set it public once at:
+#   https://github.com/users/onlypeng/packages/container/contract-manager/settings
 #
 # Setup:
-#   cp .env.example .env        # then set a strong SECRET_KEY
+#   cp .env.example .env        # set a strong SECRET_KEY; set ADMIN_PASSWORD too
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
+#
+# First start creates login accounts automatically. Without ADMIN_PASSWORD the
+# demo accounts (admin/Admin@123, ...) are created — change them immediately.
 #
 # The app listens directly on port 8000 — no reverse proxy included.
 # Data lives in ./data and ./uploads and survives container recreation.
@@ -28,6 +32,11 @@ services:
       DAILY_SCAN_HOUR: "9"
       DAILY_SCAN_MINUTE: "0"
       TZ: Asia/Shanghai
+      # First-run accounts. When ADMIN_PASSWORD is set, ONLY `admin` is created
+      # with that password (no weak demo accounts) — recommended for public hosts.
+      # Leave blank to create all five demo accounts (admin/Admin@123, ...).
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SEED_AUTO: ${SEED_AUTO:-1}
       # E-mail / SMTP settings are configured in the admin UI and stored in
       # the database — no environment variables needed.
     ports:

@@ -193,6 +193,54 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
+# Accounts for a brand-new installation. Shared with seed.py so the CLI seed
+# script and automatic first-run seeding can never drift apart.
+DEFAULT_USERS = (
+    ("admin", "Admin@123", "系统管理员", "admin", "管理层"),
+    ("legal", "Legal@123", "李法务", "legal", "法务部"),
+    ("zhangsan", "Biz@123", "张三", "business", "销售部"),
+    ("finance", "Fin@123", "王财务", "approver", "财务部"),
+    ("viewer", "View@123", "观察员", "viewer", "销售部"),
+)
+
+
+def ensure_default_users(conn):
+    """Create login accounts on a brand-new database; never touch existing ones.
+
+    Docker deployments mount empty ``data/`` volumes, so without this the app
+    starts with an empty ``user`` table and every default credential fails.
+
+    * ``ADMIN_PASSWORD`` set -> create ONLY ``admin`` with that password.
+      Recommended for public deployments: no weak demo accounts are shipped.
+    * ``SEED_AUTO=0`` -> skip automatic seeding entirely.
+
+    Returns True when accounts were created.
+    """
+    if os.environ.get("SEED_AUTO", "1") != "1":
+        return False
+    if conn.execute("SELECT COUNT(*) FROM user").fetchone()[0] > 0:
+        return False
+
+    # Lazy import: app.utils imports get_db from this module.
+    from .utils import hash_password, now_str
+
+    admin_password = os.environ.get("ADMIN_PASSWORD", "").strip()
+    users = (
+        [("admin", admin_password, "系统管理员", "admin", "管理层")]
+        if admin_password
+        else DEFAULT_USERS
+    )
+    created_at = now_str()
+    for username, password, display_name, role, department in users:
+        conn.execute(
+            """INSERT INTO user
+                 (username, password_hash, display_name, role, department, is_active, created_at)
+               VALUES (?, ?, ?, ?, ?, 1, ?)""",
+            (username, hash_password(password), display_name, role, department, created_at),
+        )
+    return True
+
+
 def get_db():
     """Return the request-scoped SQLite connection."""
     if "db" not in g:
@@ -254,5 +302,17 @@ def init_db(app=None):
             "CREATE INDEX IF NOT EXISTS idx_contract_group ON contract(group_name)"
         )
         conn.commit()
+
+        if ensure_default_users(conn):
+            conn.commit()
+            hint = (
+                "admin / <ADMIN_PASSWORD>"
+                if os.environ.get("ADMIN_PASSWORD", "").strip()
+                else "admin / Admin@123"
+            )
+            print(
+                "[contract-manager] Fresh database initialized. Login: " + hint,
+                flush=True,
+            )
     finally:
         conn.close()
