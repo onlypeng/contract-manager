@@ -72,12 +72,30 @@ jobs:
             echo "GH_PAT secret not set — skipping visibility update."
             exit 0
           fi
+          OWNER="${{ github.repository_owner }}"
           PKG="${{ github.event.repository.name }}"
           BODY='{"visibility":"public"}'
+
+          # Diagnose: who is the PAT, and what packages does it see?
+          echo "=== PAT identity ==="
+          curl -s -H "Authorization: Bearer ${GH_PAT}" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/user | python3 -c "import json,sys; d=json.load(sys.stdin); print('login:', d.get('login'), '| msg:', d.get('message'))" 2>/dev/null || echo "(identity check failed)"
+          echo "=== packages visible to PAT ==="
+          curl -s -H "Authorization: Bearer ${GH_PAT}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/user/packages?package_type=container" | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)
+          if isinstance(d, list):
+              for p in d: print('  pkgname:', p.get('name'), '| visibility:', p.get('visibility'))
+          else: print('  message:', d.get('message'))
+          " 2>/dev/null || echo "(list failed)"
+
           ok=0
           for spec in \
+            "PATCH|https://api.github.com/user/packages/container/${PKG}" \
             "PUT|https://api.github.com/user/packages/container/${PKG}/visibility" \
-            "PATCH|https://api.github.com/user/packages/container/${PKG}"; do
+            "PATCH|https://api.github.com/users/${OWNER}/packages/container/${PKG}" \
+            "PUT|https://api.github.com/users/${OWNER}/packages/container/${PKG}/visibility"; do
             method="${spec%%|*}"; url="${spec#*|}"
             code=$(curl -s -o /tmp/resp -w "%{http_code}" -X "${method}" \
               -H "Authorization: Bearer ${GH_PAT}" \
