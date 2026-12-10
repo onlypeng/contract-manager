@@ -65,9 +65,9 @@ jobs:
       - name: Make GHCR package public
         if: github.event_name != 'pull_request'
         run: |
-          curl -fsS -X PUT \
+          curl -fsS -X PATCH \
             -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             -d '{"visibility":"public"}' \
-            "https://api.github.com/user/packages/container/${{ github.event.repository.name }}/visibility"
+            "https://api.github.com/user/packages/container/${{ github.event.repository.name }}"
