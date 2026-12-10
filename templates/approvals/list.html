@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}我的待办{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">我的待办</h1>
+    <div class="page-subtitle">待我审批 {{ todos|length }} 项 · 通过、退回与意见均会留痕</div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-inbox"></i>待我审批</span>
+    <span class="badge bg-warning">{{ todos|length }} 项待处理</span>
+  </div>
+  <div class="list-group list-group-flush">
+    {% for n in todos %}
+    <div class="todo-item">
+      <div class="todo-head">
+        <div class="min-w-0">
+          <p class="todo-title">{{ n['title'] }}</p>
+          <div class="todo-meta">
+            <span class="font-monospace">{{ n['contract_no'] }}</span> · {{ n['counterparty'] }} · 状态 {{ n['contract_status'] }}
+          </div>
+          <div class="mt-2"><span class="node-chip"><i class="bi bi-signpost-2"></i>节点 {{ n['node_order'] }}：{{ n['node_name'] }}</span></div>
+        </div>
+        <a class="btn btn-sm btn-outline-primary flex-none" href="{{ url_for('contracts.detail', contract_id=n['contract_id']) }}"><i class="bi bi-eye me-1"></i>查看合同</a>
+      </div>
+      <form method="post" class="todo-form row g-2 align-items-start">
+        <div class="col-md-5">
+          <textarea name="comment" class="form-control form-control-sm" rows="2" placeholder="审批意见（通过 / 退回时留痕）"></textarea>
+        </div>
+        <div class="col-md-3">
+          <select name="to_username" class="form-select form-select-sm">
+            <option value="">选择转交人…</option>
+            {% for u in users %}
+            <option value="{{ u['username'] }}">{{ u['display_name'] }}（{{ u['username'] }}）</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4 d-flex gap-2 flex-wrap justify-content-md-end">
+          <button type="submit" class="btn btn-sm btn-success" formaction="{{ url_for('approvals.approve', node_id=n['id']) }}"><i class="bi bi-check2 me-1"></i>通过</button>
+          <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('approvals.reject', node_id=n['id']) }}"><i class="bi bi-x-lg me-1"></i>退回</button>
+          <button type="submit" class="btn btn-sm btn-outline-secondary" formaction="{{ url_for('approvals.transfer', node_id=n['id']) }}"><i class="bi bi-arrow-right me-1"></i>转交</button>
+        </div>
+      </form>
+    </div>
+    {% else %}
+    <div class="empty-hint"><i class="bi bi-check2-circle"></i>当前没有待办审批，处理完毕。</div>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><i class="bi bi-clock-history"></i>我已审批（最近 100 条）</div>
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle">
+      <thead class="table-light">
+        <tr><th>合同编号</th><th>标题</th><th>节点</th><th>结果</th><th>意见</th><th>时间</th></tr>
+      </thead>
+      <tbody>
+        {% for d in done %}
+        <tr>
+          <td class="small font-monospace">{{ d['contract_no'] }}</td>
+          <td><strong>{{ d['title'] }}</strong></td>
+          <td>{{ d['node_name'] }}</td>
+          <td class="small">{{ d['result'] }}</td>
+          <td class="small">{{ d['comment'] or '-' }}</td>
+          <td class="small">{{ d['acted_at'] or '-' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6"><div class="empty-hint py-3">暂无已审批记录</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

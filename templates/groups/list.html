@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}分组管理{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">分组管理</h1>
+    <div class="page-subtitle">独立维护项目 / 业务线 / 客户群分组，合同录入时统一从这里选择</div>
+  </div>
+  <div class="page-actions">
+    <a href="{{ url_for('contracts.groups') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-bar-chart me-1"></i>分组汇总</a>
+    {% if can_manage %}
+    <a href="{{ url_for('groups.new_group') }}" data-modal data-modal-title="新建分组" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>新建分组</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="group-note mb-3">
+  <i class="bi bi-info-circle me-1"></i>改名时可同步更新已关联合同；删除分组前必须先把合同迁移到其他分组或“未分组”。停用后不再出现在合同录入下拉框中，已有合同不受影响。
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-6 col-md-3">
+    <div class="card stat-card"><div class="card-body"><div class="stat-label">分组总数</div><div class="stat-value">{{ groups|length }}</div></div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card stat-card"><div class="card-body"><div class="stat-label">已启用</div><div class="stat-value text-success">{{ groups|selectattr('is_active')|list|length }}</div></div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card stat-card"><div class="card-body"><div class="stat-label">未分组合同</div><div class="stat-value">{{ unassigned['total'] or 0 }}</div></div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card stat-card"><div class="card-body"><div class="stat-label">未分组金额</div><div class="stat-value fs-5">{{ '%.2f'|format(unassigned['amount_sum'] or 0) }}</div></div></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><i class="bi bi-diagram-3"></i>分组列表</div>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead class="table-light">
+        <tr>
+          <th>分组名称</th><th>描述</th><th>状态</th>
+          <th class="text-end">合同数</th><th class="text-end">进行中</th>
+          <th class="text-end">外部合同</th><th class="text-end">金额合计</th>
+          <th class="text-end">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for g in groups %}
+        <tr class="{% if not g['is_active'] %}text-muted{% endif %}">
+          <td class="group-name"><i class="bi bi-collection"></i>{{ g['name'] }}</td>
+          <td class="small text-muted">{{ g['description'] or '-' }}</td>
+          <td>
+            {% if g['is_active'] %}<span class="badge bg-success-subtle text-success">启用</span>
+            {% else %}<span class="badge bg-secondary-subtle text-secondary">停用</span>{% endif %}
+          </td>
+          <td class="text-end num-strong">{{ g['contract_count'] }}</td>
+          <td class="text-end num-strong">{{ g['active_count'] or 0 }}</td>
+          <td class="text-end num-strong">{{ g['external_count'] or 0 }}</td>
+          <td class="text-end num-strong">{{ '%.2f'|format(g['amount_sum'] or 0) }}</td>
+          <td class="text-end">
+            <div class="btn-group btn-group-sm" role="group">
+              <a class="btn btn-outline-primary" href="{{ url_for('contracts.list_contracts', group_name=g['name']) }}">查看</a>
+              {% if can_manage %}
+              <a class="btn btn-outline-secondary" href="{{ url_for('groups.edit_group', group_id=g['id']) }}" data-modal data-modal-title="编辑分组">编辑</a>
+              <form method="post" action="{{ url_for('groups.toggle_group', group_id=g['id']) }}" class="d-inline">
+                <button type="submit" class="btn btn-outline-warning">{{ '停用' if g['is_active'] else '启用' }}</button>
+              </form>
+              {% if g['contract_count'] %}
+              <form method="post" action="{{ url_for('groups.delete_group', group_id=g['id']) }}" class="d-inline"
+                    data-confirm="删除分组「{{ g['name'] }}」？该分组下的 {{ g['contract_count'] }} 个合同将迁至所选目标。">
+                <select name="migrate_to" class="form-select form-select-sm d-inline-block w-auto" aria-label="迁移目标" required>
+                  <option value="">迁移到…</option>
+                  <option value="__none__">未分组</option>
+                  {% for other in all_groups if other['id'] != g['id'] %}<option value="{{ other['id'] }}">{{ other['name'] }}</option>{% endfor %}
+                </select>
+                <button type="submit" class="btn btn-outline-danger">删除</button>
+              </form>
+              {% else %}
+              <form method="post" action="{{ url_for('groups.delete_group', group_id=g['id']) }}" class="d-inline"
+                    data-confirm="确定删除空分组「{{ g['name'] }}」？">
+                <button type="submit" class="btn btn-outline-danger">删除</button>
+              </form>
+              {% endif %}
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8"><div class="empty-hint py-4">暂无分组，点击右上角「新建分组」开始维护。</div></td></tr>
+        {% endfor %}
+        <tr class="table-light">
+          <td class="group-name"><i class="bi bi-inbox"></i>未分组</td>
+          <td class="small text-muted">尚未归属任何分组的合同</td>
+          <td><span class="badge bg-light text-secondary">系统保留</span></td>
+          <td class="text-end num-strong">{{ unassigned['total'] or 0 }}</td>
+          <td class="text-end num-strong">-</td><td class="text-end num-strong">-</td>
+          <td class="text-end num-strong">{{ '%.2f'|format(unassigned['amount_sum'] or 0) }}</td>
+          <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('contracts.list_contracts', group_name='__none__') }}">查看</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

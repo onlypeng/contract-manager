@@ -1,0 +1,22 @@
+{
+  "default": [
+    {"name": "部门负责人", "role": "business", "username": "zhangsan"},
+    {"name": "法务", "role": "legal", "username": "legal"}
+  ],
+  "服务协议": [
+    {"name": "部门负责人", "role": "business", "username": "zhangsan"},
+    {"name": "法务", "role": "legal", "username": "legal"},
+    {"name": "财务", "role": "approver", "username": "finance"}
+  ],
+  "NDA": [
+    {"name": "法务", "role": "legal", "username": "legal"}
+  ],
+  "采购合同": [
+    {"name": "部门负责人", "role": "business", "username": "zhangsan"},
+    {"name": "法务", "role": "legal", "username": "legal"}
+  ],
+  "劳动合同": [
+    {"name": "法务", "role": "legal", "username": "legal"},
+    {"name": "人事负责人", "role": "approver", "username": "finance"}
+  ]
+}

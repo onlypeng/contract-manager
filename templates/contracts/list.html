@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block title %}合同台账{% endblock %}
+{% block content %}
+{% set badge = {'draft':'secondary','approving':'warning','approved':'info','signed':'primary','archived':'dark','terminated':'danger'} %}
+
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">合同台账</h1>
+    <div class="page-subtitle">共 {{ total }} 条 · 按当前账号的数据权限范围展示</div>
+  </div>
+  <div class="page-actions">
+    <a href="{{ url_for('contracts.groups') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-bar-chart me-1"></i>分组视图</a>
+    {% if current_user['role'] in ['legal', 'admin'] %}
+    <a href="{{ url_for('groups.list_groups') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-sliders2 me-1"></i>分组管理</a>
+    {% endif %}
+    {% if current_user['role'] in ['business', 'legal', 'admin'] %}
+    <a href="{{ url_for('contracts.new_external_contract') }}" data-modal data-modal-title="外部合同登记" class="btn btn-sm btn-outline-primary"><i class="bi bi-arrow-down-left-square me-1"></i>外部合同登记</a>
+    <a href="{{ url_for('contracts.new_contract') }}" data-modal data-modal-title="新建合同" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>新建合同</a>
+    {% endif %}
+    <a class="btn btn-sm btn-outline-success" href="{{ url_for('contracts.export_contracts', **request.args.to_dict()) }}"><i class="bi bi-file-earmark-excel me-1"></i>导出 Excel</a>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-funnel"></i>筛选条件</span>
+    <a href="{{ url_for('contracts.list_contracts') }}" class="small text-decoration-none">重置 <i class="bi bi-arrow-counterclockwise"></i></a>
+  </div>
+  <div class="card-body py-3">
+    <form method="get" class="row g-2 align-items-end">
+      <div class="col-md-3">
+        <label class="form-label small mb-1">关键词</label>
+        <input type="text" name="keyword" class="form-control form-control-sm"
+               value="{{ filters.keyword }}" placeholder="编号 / 标题 / 相对方">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">状态</label>
+        <select name="status" class="form-select form-select-sm">
+          <option value="">全部状态</option>
+          {% for key, label in status_labels.items() %}
+          <option value="{{ key }}" {% if filters.status == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">来源</label>
+        <select name="source" class="form-select form-select-sm">
+          <option value="">全部来源</option>
+          <option value="internal" {% if filters.source == 'internal' %}selected{% endif %}>系统内创建</option>
+          <option value="external" {% if filters.source == 'external' %}selected{% endif %}>外部登记</option>
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">分组</label>
+        <select name="group_name" class="form-select form-select-sm">
+          <option value="">全部分组</option>
+          <option value="__none__" {% if filters.group_name == '__none__' %}selected{% endif %}>未分组</option>
+          {% for g in group_options %}
+          <option value="{{ g['name'] }}" {% if filters.group_name == g['name'] %}selected{% endif %}>
+            {{ g['name'] }}{% if not g['is_active'] %}（已停用）{% endif %}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">合同类型</label>
+        <input type="text" name="contract_type" class="form-control form-control-sm"
+               list="type-options" value="{{ filters.contract_type }}" placeholder="全部类型">
+        <datalist id="type-options">
+          {% for t in types %}<option value="{{ t['contract_type'] }}">{% endfor %}
+        </datalist>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">结束日期从</label>
+        <input type="date" name="date_from" class="form-control form-control-sm" value="{{ filters.date_from }}">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">结束日期至</label>
+        <input type="date" name="date_to" class="form-control form-control-sm" value="{{ filters.date_to }}">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">排序方式</label>
+        <select name="sort" class="form-select form-select-sm">
+          {% for key, label in sort_labels.items() %}
+          <option value="{{ key }}" {% if filters.sort == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-1">
+        <button type="submit" class="btn btn-primary btn-sm w-100"><i class="bi bi-search"></i></button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-list-ul"></i>合同列表</span>
+    <span class="tool-hint">点击「详情」查看完整信息</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead class="table-light">
+        <tr>
+          <th>合同编号</th><th>标题</th><th>来源</th><th>分组</th><th>类型</th><th>相对方</th>
+          <th class="text-end">金额</th><th>负责人</th><th>状态</th>
+          <th>结束日期</th><th>盖章件</th><th class="text-end">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in contracts %}
+        <tr>
+          <td class="small font-monospace">{{ c['contract_no'] }}</td>
+          <td><strong>{{ c['title'] }}</strong></td>
+          <td>
+            {% if c['source'] == 'external' %}<span class="badge bg-info">外部</span>
+            {% else %}<span class="badge bg-light">内部</span>{% endif %}
+          </td>
+          <td class="small">{{ c['group_name'] or '-' }}</td>
+          <td>{{ c['contract_type'] }}</td>
+          <td>{{ c['counterparty'] }}</td>
+          <td class="text-end num-strong">{{ '%.2f'|format(c['amount']) if c['amount'] is not none else '-' }}</td>
+          <td>{{ c['owner_name'] }}</td>
+          <td><span class="badge bg-{{ badge.get(c['status'], 'secondary') }}"><span class="status-dot"></span>{{ status_labels.get(c['status'], c['status']) }}</span></td>
+          <td class="small">{{ c['end_date'] or '-' }}</td>
+          <td>{% if c['sealed_count'] %}<span class="badge bg-success"><i class="bi bi-paperclip"></i> {{ c['sealed_count'] }}</span>{% else %}<span class="text-muted small">未上传</span>{% endif %}</td>
+          <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('contracts.detail', contract_id=c['id']) }}">详情</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="12">
+          <div class="empty-hint"><i class="bi bi-inbox"></i>没有符合条件的合同，试试调整筛选条件。</div>
+        </td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% set prev = {'keyword': filters.keyword, 'status': filters.status, 'source': filters.source, 'group_name': filters.group_name, 'contract_type': filters.contract_type, 'date_from': filters.date_from, 'date_to': filters.date_to, 'sort': filters.sort, 'page': page - 1} %}
+  {% set next = {'keyword': filters.keyword, 'status': filters.status, 'source': filters.source, 'group_name': filters.group_name, 'contract_type': filters.contract_type, 'date_from': filters.date_from, 'date_to': filters.date_to, 'sort': filters.sort, 'page': page + 1} %}
+  <div class="card-header d-flex justify-content-between align-items-center border-top">
+    <span class="tool-hint">第 {{ page }} / {{ total_pages }} 页</span>
+    <nav>
+      <ul class="pagination pagination-sm mb-0">
+        {% if page > 1 %}<li class="page-item"><a class="page-link" href="{{ url_for('contracts.list_contracts', **prev) }}"><i class="bi bi-chevron-left"></i> 上一页</a></li>{% endif %}
+        {% if page < total_pages %}<li class="page-item"><a class="page-link" href="{{ url_for('contracts.list_contracts', **next) }}">下一页 <i class="bi bi-chevron-right"></i></a></li>{% endif %}
+      </ul>
+    </nav>
+  </div>
+</div>
+{% endblock %}

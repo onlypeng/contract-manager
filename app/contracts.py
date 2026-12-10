@@ -1,0 +1,858 @@
+"""Contract CRUD, ledger listing, detail, export and lifecycle actions."""
+from datetime import date, timedelta
+from io import BytesIO
+
+from flask import (
+    Blueprint, abort, flash, g, redirect, render_template, request,
+    send_file, url_for,
+)
+from openpyxl import Workbook
+
+from .approvals import create_approval_instance
+from .db import get_db
+from .files import has_current_sealed_scan, save_contract_file
+from .groups import active_group_names, group_choices
+from .permissions import (
+    can_edit_contract, can_manage_contract, can_view_contract,
+    contract_access_required, current_user, login_required, role_required,
+    visible_contract_where,
+)
+from .utils import (
+    generate_contract_no, log_action, now_str, parse_amount, parse_form_date,
+    validate_date_order,
+)
+
+contracts_bp = Blueprint("contracts", __name__)
+
+PER_PAGE = 20
+SORT_OPTIONS = {
+    "updated_desc": "c.updated_at DESC, c.id DESC",
+    "end_asc": ("CASE WHEN c.end_date IS NULL THEN 1 ELSE 0 END, "
+                "c.end_date ASC, c.id DESC"),
+    "end_desc": ("CASE WHEN c.end_date IS NULL THEN 1 ELSE 0 END, "
+                 "c.end_date DESC, c.id DESC"),
+    "signed_desc": ("CASE WHEN c.signed_date IS NULL THEN 1 ELSE 0 END, "
+                    "c.signed_date DESC, c.id DESC"),
+    "amount_desc": "c.amount DESC, c.id DESC",
+}
+SORT_LABELS = {
+    "updated_desc": "最近更新",
+    "end_asc": "到期日（近→远）",
+    "end_desc": "到期日（远→近）",
+    "signed_desc": "签订日期（新→旧）",
+    "amount_desc": "金额（高→低）",
+}
+STATUS_LABELS = {
+    "draft": "草稿",
+    "approving": "审批中",
+    "approved": "已通过",
+    "signed": "已签署",
+    "archived": "已归档",
+    "terminated": "已终止",
+}
+
+
+def _check_group(name, allowed, errors):
+    """Reject free-text group names that are not in the master table."""
+    if name and name not in allowed:
+        errors.append(f"分组「{name}」不在有效分组中，请从下拉框选择或在分组管理中创建。")
+
+
+def _build_filters(user, args):
+    """Translate query-string filters into a safe WHERE clause."""
+    scope_sql, scope_params = visible_contract_where(user)
+    conditions = [f"({scope_sql})"]
+    params = list(scope_params)
+
+    status = args.get("status", "").strip()
+    contract_type = args.get("contract_type", "").strip()
+    keyword = args.get("keyword", "").strip()
+    source = args.get("source", "").strip()
+    group_name = args.get("group_name", "").strip()
+    date_from = args.get("date_from", "").strip()
+    date_to = args.get("date_to", "").strip()
+    sort = args.get("sort", "updated_desc").strip()
+    if sort not in SORT_OPTIONS:
+        sort = "updated_desc"
+
+    if status:
+        conditions.append("c.status = ?")
+        params.append(status)
+    if source:
+        conditions.append("c.source = ?")
+        params.append(source)
+    if group_name == "__none__":
+        conditions.append("(c.group_name IS NULL OR c.group_name = '')")
+    elif group_name:
+        conditions.append("c.group_name = ?")
+        params.append(group_name)
+    if contract_type:
+        conditions.append("c.contract_type = ?")
+        params.append(contract_type)
+    if keyword:
+        conditions.append(
+            "(c.title LIKE ? OR c.contract_no LIKE ? OR c.counterparty LIKE ?)"
+        )
+        like = f"%{keyword}%"
+        params.extend([like, like, like])
+    if date_from:
+        conditions.append("c.end_date >= ?")
+        params.append(date_from)
+    if date_to:
+        conditions.append("c.end_date <= ?")
+        params.append(date_to)
+
+    return " AND ".join(conditions), params, {
+        "status": status,
+        "contract_type": contract_type,
+        "keyword": keyword,
+        "source": source,
+        "group_name": group_name,
+        "date_from": date_from,
+        "date_to": date_to,
+        "sort": sort,
+    }
+
+
+def _query_contracts(where, params, page, per_page=PER_PAGE, sort="updated_desc"):
+    db = get_db()
+    sort_sql = SORT_OPTIONS.get(sort, SORT_OPTIONS["updated_desc"])
+    total = db.execute(
+        f"SELECT COUNT(*) AS c FROM contract c WHERE {where}", params
+    ).fetchone()["c"]
+    rows = db.execute(
+        f"""SELECT c.*, u.display_name AS owner_name,
+                   (SELECT COUNT(*) FROM contract_file f
+                     WHERE f.contract_id = c.id
+                       AND f.file_category = 'sealed_scan'
+                       AND f.is_current = 1
+                       AND f.deleted_at IS NULL) AS sealed_count
+              FROM contract c
+              JOIN user u ON u.id = c.owner_id
+             WHERE {where}
+             ORDER BY {sort_sql}
+             LIMIT ? OFFSET ?""",
+        params + [per_page, (page - 1) * per_page],
+    ).fetchall()
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    return rows, total, total_pages
+
+
+@contracts_bp.route("/")
+@login_required
+def dashboard():
+    db = get_db()
+    user = current_user()
+    scope_sql, scope_params = visible_contract_where(user)
+
+    counts = {}
+    for status in ("draft", "approving", "approved", "signed", "archived", "terminated"):
+        row = db.execute(
+            f"SELECT COUNT(*) AS c FROM contract c WHERE {scope_sql} AND c.status = ?",
+            scope_params + [status],
+        ).fetchone()
+        counts[status] = row["c"]
+
+    today = date.today()
+    soon = (today + timedelta(days=30)).isoformat()
+    due_soon = db.execute(
+        f"""SELECT c.* FROM contract c
+             WHERE {scope_sql}
+               AND c.end_date IS NOT NULL
+               AND c.end_date >= ?
+               AND c.end_date <= ?
+               AND c.status NOT IN ('archived', 'terminated')
+             ORDER BY c.end_date ASC LIMIT 20""",
+        scope_params + [today.isoformat(), soon],
+    ).fetchall()
+
+    my_todos = db.execute(
+        """SELECT n.*, c.id AS contract_id, c.title, c.contract_no,
+                  c.status AS contract_status
+             FROM approval_node n
+             JOIN approval_instance i ON n.instance_id = i.id
+             JOIN contract c ON i.contract_id = c.id
+            WHERE n.approver_id = ?
+              AND n.result = 'pending'
+              AND i.status = 'pending'
+              AND n.node_order = i.current_node_order
+            ORDER BY n.created_at LIMIT 20""",
+        (user["id"],),
+    ).fetchall()
+
+    pending_sealed = db.execute(
+        f"""SELECT c.* FROM contract c
+             WHERE {scope_sql}
+               AND c.status = 'approved'
+               AND NOT EXISTS (
+                   SELECT 1 FROM contract_file f
+                    WHERE f.contract_id = c.id
+                      AND f.file_category = 'sealed_scan'
+                      AND f.is_current = 1
+                      AND f.deleted_at IS NULL)
+             ORDER BY c.updated_at DESC LIMIT 20""",
+        scope_params,
+    ).fetchall()
+
+    return render_template(
+        "dashboard.html",
+        counts=counts,
+        status_labels=STATUS_LABELS,
+        due_soon=due_soon,
+        my_todos=my_todos,
+        pending_sealed=pending_sealed,
+        today=today.isoformat(),
+        soon=soon,
+    )
+
+
+@contracts_bp.route("/contracts")
+@login_required
+def list_contracts():
+    user = current_user()
+    page = max(1, request.args.get("page", 1, type=int) or 1)
+    where, params, filters = _build_filters(user, request.args)
+    rows, total, total_pages = _query_contracts(
+        where, params, page, sort=filters["sort"]
+    )
+
+    db = get_db()
+    types = db.execute(
+        "SELECT DISTINCT contract_type FROM contract ORDER BY contract_type"
+    ).fetchall()
+    return render_template(
+        "contracts/list.html",
+        contracts=rows,
+        total=total,
+        page=page,
+        total_pages=total_pages,
+        filters=filters,
+        types=types,
+        group_options=group_choices(
+            db, current=filters["group_name"], include_inactive=True
+        ),
+        sort_labels=SORT_LABELS,
+        status_labels=STATUS_LABELS,
+    )
+
+
+@contracts_bp.route("/contracts/new", methods=["GET", "POST"])
+@role_required("business", "legal")
+def new_contract():
+    db = get_db()
+    templates = db.execute(
+        "SELECT * FROM contract_template WHERE is_active = 1 ORDER BY id DESC"
+    ).fetchall()
+
+    if request.method == "POST":
+        form = request.form
+        title = form.get("title", "").strip()
+        counterparty = form.get("counterparty", "").strip()
+        contract_type = form.get("contract_type", "").strip()
+        errors = []
+        if not (title and counterparty and contract_type):
+            errors.append("标题、相对方和合同类型均为必填项。")
+        amount = parse_amount(form.get("amount", ""), errors)
+        start_date = parse_form_date(form.get("start_date", ""), "开始日期", errors)
+        signed_date = parse_form_date(form.get("signed_date", ""), "签订日期", errors)
+        end_date = parse_form_date(form.get("end_date", ""), "结束日期", errors)
+        validate_date_order(start_date, signed_date, end_date, errors)
+        _check_group(form.get("group_name", "").strip(),
+                     active_group_names(db), errors)
+        if errors:
+            for error in errors:
+                flash(error, "danger")
+            return render_template(
+                "contracts/form.html", contract=None, templates=templates,
+                form=form, status_labels=STATUS_LABELS,
+                group_options=group_choices(
+                    db, current=form.get("group_name", "").strip(),
+                    include_inactive=False,
+                ),
+            )
+
+        template_id = form.get("template_id", type=int) or None
+        now = now_str()
+        contract_no = generate_contract_no(db)
+        cursor = db.execute(
+            """INSERT INTO contract
+                 (contract_no, title, contract_type, counterparty, amount, currency,
+                  start_date, signed_date, end_date, owner_id, department,
+                  template_id, group_name, status, original_location, remark,
+                  created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)""",
+            (
+                contract_no, title, contract_type, counterparty, amount,
+                form.get("currency", "CNY").strip() or "CNY",
+                start_date, signed_date, end_date,
+                current_user()["id"],
+                form.get("department", "").strip() or current_user()["department"],
+                template_id,
+                form.get("group_name", "").strip() or None,
+                form.get("original_location", "").strip() or None,
+                form.get("remark", "").strip() or None,
+                now, now,
+            ),
+        )
+        contract_id = cursor.lastrowid
+        db.commit()
+        log_action("contract", "create", object_id=contract_id,
+                   contract_id=contract_id, detail=f"创建合同 {contract_no}")
+        flash(f"合同 {contract_no} 已创建。", "success")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+    return render_template(
+        "contracts/form.html", contract=None, templates=templates,
+        form={}, status_labels=STATUS_LABELS,
+        group_options=group_choices(db, include_inactive=False),
+    )
+
+
+@contracts_bp.route("/contracts/groups")
+@login_required
+def groups():
+    """Aggregate contracts by the user-defined group label."""
+    db = get_db()
+    user = current_user()
+    scope_sql, scope_params = visible_contract_where(user)
+    today = date.today().isoformat()
+    soon = (date.today() + timedelta(days=30)).isoformat()
+    agg = {
+        row["group_label"]: row
+        for row in db.execute(
+            f"""SELECT COALESCE(NULLIF(c.group_name, ''), '未分组') AS group_label,
+                       COUNT(*) AS total_count,
+                       SUM(CASE WHEN c.status NOT IN ('archived', 'terminated')
+                                THEN 1 ELSE 0 END) AS active_count,
+                       SUM(CASE WHEN c.end_date >= ? AND c.end_date <= ?
+                                     AND c.status NOT IN ('archived', 'terminated')
+                                THEN 1 ELSE 0 END) AS due_count,
+                       SUM(CASE WHEN c.source = 'external' THEN 1 ELSE 0 END) AS external_count,
+                       SUM(COALESCE(c.amount, 0)) AS amount_sum
+                  FROM contract c
+                 WHERE {scope_sql}
+                 GROUP BY group_label""",
+            [today, soon] + scope_params,
+        ).fetchall()
+    }
+
+    def summary(label, row=None):
+        return {
+            "group_label": label,
+            "total_count": row["total_count"] if row else 0,
+            "active_count": row["active_count"] if row else 0,
+            "due_count": row["due_count"] if row else 0,
+            "external_count": row["external_count"] if row else 0,
+            "amount_sum": row["amount_sum"] if row else 0,
+        }
+
+    rows = []
+    for group in db.execute(
+        """SELECT id, name, description, is_active FROM contract_group
+            ORDER BY sort_order, name"""
+    ).fetchall():
+        item = summary(group["name"], agg.get(group["name"]))
+        item.update({
+            "group_id": group["id"],
+            "description": group["description"],
+            "is_active": group["is_active"],
+        })
+        rows.append(item)
+    rows.append(summary("未分组", agg.get("未分组")))
+    return render_template(
+        "contracts/groups.html",
+        groups=rows,
+        can_manage=user["role"] in ("admin", "legal"),
+    )
+
+
+@contracts_bp.route("/contracts/external/new", methods=["GET", "POST"])
+@role_required("business", "legal")
+def new_external_contract():
+    """Register a contract that was drafted and sealed outside this system.
+
+    No internal approval chain is needed: a contract with an uploaded sealed
+    scan is registered directly as ``signed``; without one it lands in
+    ``approved`` and shows up in the "pending sealed scan" list.
+    """
+    db = get_db()
+    group_options = group_choices(db, include_inactive=False)
+    if request.method == "POST":
+        form = request.form
+        title = form.get("title", "").strip()
+        counterparty = form.get("counterparty", "").strip()
+        contract_type = form.get("contract_type", "").strip()
+        raw_signed = form.get("signed_date", "").strip()
+        raw_end = form.get("end_date", "").strip()
+        errors = []
+        if not (title and counterparty and contract_type and raw_signed and raw_end):
+            errors.append("标题、合同类型、相对方、签订日期和到期日期均为必填项。")
+        signed_date = parse_form_date(raw_signed, "签订日期", errors)
+        end_date = parse_form_date(raw_end, "到期日期", errors)
+        amount = parse_amount(form.get("amount", ""), errors)
+        validate_date_order(None, signed_date, end_date, errors)
+        _check_group(form.get("group_name", "").strip(),
+                     active_group_names(db), errors)
+        if errors:
+            for error in errors:
+                flash(error, "danger")
+            return render_template(
+                "contracts/external_form.html", form=form,
+                group_options=group_choices(
+                    db, current=form.get("group_name", "").strip(),
+                    include_inactive=False,
+                ),
+                status_labels=STATUS_LABELS,
+            )
+
+        sealed = request.files.get("sealed_scan")
+        has_sealed = bool(sealed and sealed.filename)
+        status = "signed" if has_sealed else "approved"
+        now = now_str()
+        contract_no = generate_contract_no(db)
+        cursor = db.execute(
+            """INSERT INTO contract
+                 (contract_no, title, contract_type, counterparty, amount, currency,
+                  start_date, end_date, owner_id, department, template_id,
+                  source, group_name, status, signed_date, signer,
+                  original_location, remark, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
+                       'external', ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                contract_no, title, contract_type, counterparty, amount,
+                form.get("currency", "CNY").strip() or "CNY",
+                form.get("start_date", "").strip() or None,
+                end_date,
+                current_user()["id"],
+                form.get("department", "").strip() or current_user()["department"],
+                form.get("group_name", "").strip() or None,
+                status,
+                signed_date,
+                form.get("signer", "").strip() or current_user()["display_name"],
+                form.get("original_location", "").strip() or None,
+                form.get("remark", "").strip() or None,
+                now, now,
+            ),
+        )
+        contract_id = cursor.lastrowid
+
+        if has_sealed:
+            _file_id, error = save_contract_file(
+                contract_id, sealed, "sealed_scan", "main", "外部合同盖章件"
+            )
+            if error:
+                flash(f"合同已登记，但盖章件上传失败：{error}", "warning")
+        attachment = request.files.get("attachment")
+        if attachment and attachment.filename:
+            _file_id, error = save_contract_file(
+                contract_id, attachment, "attachment", None, None
+            )
+            if error:
+                flash(f"附件上传失败：{error}", "warning")
+
+        db.commit()
+        log_action("contract", "register_external", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"登记外部合同 {contract_no}（{counterparty}），状态 {status}")
+        label = "已签署" if has_sealed else "已通过（待上传盖章件）"
+        flash(f"外部合同 {contract_no} 已登记，状态：{label}。", "success")
+        if not has_sealed:
+            flash("请补传已盖章扫描件后再标记为已签署。", "warning")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+    return render_template(
+        "contracts/external_form.html", form={}, group_options=group_options,
+        status_labels=STATUS_LABELS,
+    )
+
+
+@contracts_bp.route("/contracts/<int:contract_id>/edit", methods=["GET", "POST"])
+@contract_access_required(action="edit")
+def edit_contract(contract_id):
+    contract = g.contract
+    db = get_db()
+    templates = db.execute(
+        "SELECT * FROM contract_template WHERE is_active = 1 ORDER BY id DESC"
+    ).fetchall()
+
+    if request.method == "POST":
+        form = request.form
+        title = form.get("title", "").strip()
+        counterparty = form.get("counterparty", "").strip()
+        contract_type = form.get("contract_type", "").strip()
+        errors = []
+        if not (title and counterparty and contract_type):
+            errors.append("标题、相对方和合同类型均为必填项。")
+        amount = parse_amount(form.get("amount", ""), errors)
+        start_date = parse_form_date(form.get("start_date", ""), "开始日期", errors)
+        signed_date = parse_form_date(form.get("signed_date", ""), "签订日期", errors)
+        end_date = parse_form_date(form.get("end_date", ""), "结束日期", errors)
+        validate_date_order(start_date, signed_date, end_date, errors)
+        selected_group = form.get("group_name", "").strip()
+        allowed = active_group_names(db)
+        if contract["group_name"]:
+            allowed.add(contract["group_name"])
+        _check_group(selected_group, allowed, errors)
+        if errors:
+            for error in errors:
+                flash(error, "danger")
+            return render_template(
+                "contracts/form.html", contract=contract, templates=templates,
+                form=form, status_labels=STATUS_LABELS,
+                group_options=group_choices(
+                    db, current=selected_group or contract["group_name"],
+                    include_inactive=False,
+                ),
+            )
+
+        db.execute(
+            """UPDATE contract SET
+                 title = ?, contract_type = ?, counterparty = ?, amount = ?,
+                 currency = ?, start_date = ?, signed_date = ?, end_date = ?,
+                 department = ?, template_id = ?, group_name = ?,
+                 original_location = ?, remark = ?, updated_at = ?
+               WHERE id = ?""",
+            (
+                title, contract_type, counterparty, amount,
+                form.get("currency", "CNY").strip() or "CNY",
+                start_date, signed_date, end_date,
+                form.get("department", "").strip() or None,
+                form.get("template_id", type=int) or None,
+                form.get("group_name", "").strip() or None,
+                form.get("original_location", "").strip() or None,
+                form.get("remark", "").strip() or None,
+                now_str(), contract_id,
+            ),
+        )
+        db.commit()
+        log_action("contract", "update", object_id=contract_id,
+                   contract_id=contract_id, detail="编辑合同基本信息")
+        flash("合同已更新。", "success")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+    return render_template(
+        "contracts/form.html", contract=contract, templates=templates,
+        form=dict(contract), status_labels=STATUS_LABELS,
+        group_options=group_choices(
+            db, current=contract["group_name"], include_inactive=False
+        ),
+    )
+
+
+@contracts_bp.route("/contracts/<int:contract_id>")
+@contract_access_required()
+def detail(contract_id):
+    contract = g.contract
+    db = get_db()
+    user = current_user()
+
+    files = db.execute(
+        """SELECT f.*, u.display_name AS uploader_name
+             FROM contract_file f
+             LEFT JOIN user u ON u.id = f.uploaded_by
+            WHERE f.contract_id = ? AND f.deleted_at IS NULL
+            ORDER BY f.file_category, f.file_type, f.version_no DESC""",
+        (contract_id,),
+    ).fetchall()
+
+    instance = db.execute(
+        "SELECT * FROM approval_instance WHERE contract_id = ? ORDER BY id DESC LIMIT 1",
+        (contract_id,),
+    ).fetchone()
+    nodes = []
+    if instance:
+        nodes = db.execute(
+            """SELECT n.*, u.display_name AS approver_name
+                 FROM approval_node n
+                 LEFT JOIN user u ON u.id = n.approver_id
+                WHERE n.instance_id = ?
+                ORDER BY n.node_order, n.id DESC""",
+            (instance["id"],),
+        ).fetchall()
+
+    logs = db.execute(
+        """SELECT l.*, u.display_name AS operator_name
+             FROM operation_log l
+             LEFT JOIN user u ON u.id = l.operator_id
+            WHERE l.contract_id = ?
+            ORDER BY l.id DESC LIMIT 50""",
+        (contract_id,),
+    ).fetchall()
+
+    managers = db.execute(
+        """SELECT cm.user_id, cm.granted_at, u.display_name, u.username, u.department
+             FROM contract_manager cm
+             JOIN user u ON u.id = cm.user_id
+            WHERE cm.contract_id = ?
+            ORDER BY cm.granted_at""",
+        (contract_id,),
+    ).fetchall()
+    all_users = db.execute(
+        "SELECT id, username, display_name, department FROM user "
+        "WHERE is_active = 1 ORDER BY display_name"
+    ).fetchall()
+
+    days_left = None
+    if contract["end_date"] and contract["status"] not in ("archived", "terminated"):
+        try:
+            days_left = (date.fromisoformat(contract["end_date"]) - date.today()).days
+        except ValueError:
+            pass
+
+    has_sealed = has_current_sealed_scan(contract_id)
+    privileged = user["role"] in ("admin", "legal")
+    is_owner = contract["owner_id"] == user["id"]
+    can_manage = can_manage_contract(user, contract)
+
+    return render_template(
+        "contracts/detail.html",
+        contract=contract,
+        files=files,
+        instance=instance,
+        nodes=nodes,
+        logs=logs,
+        managers=managers,
+        all_users=all_users,
+        has_sealed=has_sealed,
+        days_left=days_left,
+        privileged=privileged,
+        is_owner=is_owner,
+        can_manage=can_manage,
+        can_grant=privileged or is_owner,
+        can_edit=can_edit_contract(user, contract),
+        status_labels=STATUS_LABELS,
+    )
+
+
+@contracts_bp.route("/contracts/<int:contract_id>/managers", methods=["POST"])
+@login_required
+def add_manager(contract_id):
+    """Grant another user management rights over this contract."""
+    db = get_db()
+    user = current_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        abort(404)
+    if user["role"] not in ("admin", "legal") and contract["owner_id"] != user["id"]:
+        abort(403)
+    if contract["status"] in ("archived", "terminated"):
+        flash("合同已归档或终止，不能修改管理人。", "warning")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+    username = request.form.get("username", "").strip()
+    target = db.execute(
+        "SELECT * FROM user WHERE username = ? AND is_active = 1", (username,)
+    ).fetchone()
+    if target is None:
+        flash("未找到该用户，请检查用户名。", "danger")
+    elif target["id"] == contract["owner_id"]:
+        flash("发起人本身已拥有管理权限，无需添加。", "warning")
+    else:
+        db.execute(
+            """INSERT OR IGNORE INTO contract_manager
+                 (contract_id, user_id, granted_by, granted_at)
+               VALUES (?, ?, ?, ?)""",
+            (contract_id, target["id"], user["id"], now_str()),
+        )
+        db.commit()
+        log_action("contract", "grant_manager", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"授权 {target['display_name']} 管理该合同")
+        flash(f"已授权 {target['display_name']} 管理该合同。", "success")
+    return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+
+@contracts_bp.route(
+    "/contracts/<int:contract_id>/managers/<int:user_id>/remove", methods=["POST"]
+)
+@login_required
+def remove_manager(contract_id, user_id):
+    """Revoke a previously granted management right."""
+    db = get_db()
+    user = current_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        abort(404)
+    if user["role"] not in ("admin", "legal") and contract["owner_id"] != user["id"]:
+        abort(403)
+    if contract["status"] in ("archived", "terminated"):
+        flash("合同已归档或终止，不能修改管理人。", "warning")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+    row = db.execute(
+        """SELECT cm.*, u.display_name FROM contract_manager cm
+             JOIN user u ON u.id = cm.user_id
+            WHERE cm.contract_id = ? AND cm.user_id = ?""",
+        (contract_id, user_id),
+    ).fetchone()
+    if row is None:
+        abort(404)
+    db.execute(
+        "DELETE FROM contract_manager WHERE contract_id = ? AND user_id = ?",
+        (contract_id, user_id),
+    )
+    db.commit()
+    log_action("contract", "revoke_manager", object_id=contract_id,
+               contract_id=contract_id,
+               detail=f"取消 {row['display_name']} 的合同管理权限")
+    flash("已取消该用户的管理权限。", "success")
+    return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+
+@contracts_bp.route("/contracts/<int:contract_id>/submit", methods=["POST"])
+@login_required
+def submit_contract(contract_id):
+    db = get_db()
+    user = current_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        abort(404)
+    if not can_view_contract(user, contract):
+        abort(403)
+    if not (can_manage_contract(user, contract)
+            or user["role"] in ("admin", "legal")):
+        abort(403)
+    if contract["status"] != "draft":
+        flash("只有草稿状态的合同可以提交审批。", "warning")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+    instance_id = create_approval_instance(contract_id)
+    if not instance_id:
+        flash("审批链未配置有效审批人，请联系管理员。", "danger")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+    db.execute(
+        "UPDATE contract SET status = 'approving', updated_at = ? WHERE id = ?",
+        (now_str(), contract_id),
+    )
+    db.commit()
+    log_action("contract", "submit", object_id=contract_id,
+               contract_id=contract_id, detail="提交审批")
+    flash("已提交审批。", "success")
+    return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+
+@contracts_bp.route("/contracts/<int:contract_id>/sign", methods=["POST"])
+@login_required
+def sign_contract(contract_id):
+    db = get_db()
+    user = current_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        abort(404)
+    if not can_view_contract(user, contract):
+        abort(403)
+    if user["role"] not in ("admin", "legal") and not can_manage_contract(user, contract):
+        abort(403)
+    if contract["status"] != "approved":
+        flash("只有已通过的合同可以标记为已签署。", "warning")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+    if not has_current_sealed_scan(contract_id):
+        flash("请先上传当前有效的已盖章扫描件。", "danger")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+    signed_date = request.form.get("signed_date", "").strip() or date.today().isoformat()
+    signer = request.form.get("signer", "").strip() or user["display_name"]
+    db.execute(
+        """UPDATE contract SET status = 'signed', signed_date = ?, signer = ?,
+                updated_at = ? WHERE id = ?""",
+        (signed_date, signer, now_str(), contract_id),
+    )
+    db.commit()
+    log_action("contract", "sign", object_id=contract_id,
+               contract_id=contract_id, detail=f"标记已签署，签署人 {signer}")
+    flash("合同已标记为已签署。", "success")
+    return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+
+@contracts_bp.route("/contracts/<int:contract_id>/archive", methods=["POST"])
+@role_required("legal")
+def archive_contract(contract_id):
+    db = get_db()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        abort(404)
+    if contract["status"] != "signed":
+        flash("只有已签署的合同可以归档。", "warning")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+    db.execute(
+        "UPDATE contract SET status = 'archived', updated_at = ? WHERE id = ?",
+        (now_str(), contract_id),
+    )
+    db.commit()
+    log_action("contract", "archive", object_id=contract_id,
+               contract_id=contract_id, detail="归档合同")
+    flash("合同已归档，之后为只读。", "success")
+    return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+
+@contracts_bp.route("/contracts/<int:contract_id>/terminate", methods=["POST"])
+@role_required("legal")
+def terminate_contract(contract_id):
+    db = get_db()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        abort(404)
+    if contract["status"] in ("archived", "terminated"):
+        flash("该合同已归档或已终止，不能重复操作。", "warning")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
+    reason = request.form.get("reason", "").strip() or "无"
+    db.execute(
+        "UPDATE contract SET status = 'terminated', updated_at = ? WHERE id = ?",
+        (now_str(), contract_id),
+    )
+    db.commit()
+    log_action("contract", "terminate", object_id=contract_id,
+               contract_id=contract_id, detail=f"终止合同，原因：{reason}")
+    flash("合同已终止。", "success")
+    return redirect(url_for("contracts.detail", contract_id=contract_id))
+
+
+@contracts_bp.route("/contracts/export")
+@login_required
+def export_contracts():
+    user = current_user()
+    where, params, _filters = _build_filters(user, request.args)
+    rows, _total, _pages = _query_contracts(where, params, 1, per_page=100000)
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "合同台账"
+    sheet.append([
+        "合同编号", "标题", "来源", "分组", "合同类型", "相对方", "金额", "币种",
+        "开始日期", "签订日期", "结束日期", "负责人", "部门", "状态",
+        "签署人", "原件位置", "备注", "创建时间",
+    ])
+    for row in rows:
+        sheet.append([
+            row["contract_no"], row["title"],
+            "外部登记" if row["source"] == "external" else "系统内创建",
+            row["group_name"], row["contract_type"], row["counterparty"],
+            row["amount"], row["currency"], row["start_date"], row["signed_date"],
+            row["end_date"], row["owner_name"],
+            row["department"], STATUS_LABELS.get(row["status"], row["status"]),
+            row["signer"], row["original_location"], row["remark"], row["created_at"],
+        ])
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    log_action("contract", "export", detail=f"导出合同台账，共 {len(rows)} 条")
+    filename = f"contracts_{date.today().strftime('%Y%m%d')}.xlsx"
+    return send_file(
+        output,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=filename,
+    )

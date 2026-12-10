@@ -1,0 +1,280 @@
+{% extends "base.html" %}
+{% block title %}合同详情{% endblock %}
+{% block content %}
+{% set badge = {'draft':'secondary','approving':'warning','approved':'info','signed':'primary','archived':'dark','terminated':'danger'} %}
+{% set result_badge = {'pending':'warning','approved':'success','rejected':'danger','transferred':'secondary'} %}
+{% set category_label = {'draft':'正文草稿','attachment':'普通附件','sealed_scan':'已盖章扫描件'} %}
+
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">{{ contract['title'] }}</h1>
+    <div class="page-subtitle">
+      <span class="font-monospace">{{ contract['contract_no'] }}</span> · {{ contract['contract_type'] }}
+      {% if contract['source'] == 'external' %}<span class="badge bg-info ms-1">外部登记</span>{% endif %}
+    </div>
+  </div>
+  <div class="page-actions">
+    <span class="badge bg-{{ badge.get(contract['status'], 'secondary') }} fs-6 px-3 py-2"><span class="status-dot"></span>{{ status_labels.get(contract['status'], contract['status']) }}</span>
+    {% if can_edit %}
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('contracts.edit_contract', contract_id=contract['id']) }}" data-modal data-modal-title="编辑合同"><i class="bi bi-pencil me-1"></i>编辑</a>
+    {% endif %}
+    {% if contract['status'] == 'draft' and (can_manage or privileged) %}
+    <form method="post" action="{{ url_for('contracts.submit_contract', contract_id=contract['id']) }}" class="d-inline">
+      <button class="btn btn-sm btn-primary" type="submit"><i class="bi bi-send me-1"></i>提交审批</button>
+    </form>
+    {% endif %}
+    {% if contract['status'] == 'approved' and (can_manage or privileged) %}
+      {% if has_sealed %}
+      <form method="post" action="{{ url_for('contracts.sign_contract', contract_id=contract['id']) }}" class="d-inline">
+        <input type="date" name="signed_date" class="form-control form-control-sm d-inline-block w-auto" value="{{ contract['signed_date'] or '' }}" aria-label="签署日期">
+        <input type="text" name="signer" class="form-control form-control-sm d-inline-block w-auto" style="max-width:130px" value="{{ contract['signer'] or current_user['display_name'] }}" placeholder="签署人" aria-label="签署人">
+        <button class="btn btn-sm btn-primary" type="submit"><i class="bi bi-pen me-1"></i>标记已签署</button>
+      </form>
+      {% else %}
+      <span class="text-danger small"><i class="bi bi-exclamation-circle me-1"></i>请先上传当前有效的已盖章扫描件</span>
+      {% endif %}
+    {% endif %}
+    {% if contract['status'] == 'signed' and privileged %}
+    <form method="post" action="{{ url_for('contracts.archive_contract', contract_id=contract['id']) }}" class="d-inline">
+      <button class="btn btn-sm btn-dark" type="submit"><i class="bi bi-archive me-1"></i>归档</button>
+    </form>
+    {% endif %}
+    {% if contract['status'] not in ['archived', 'terminated'] and privileged %}
+    <button class="btn btn-sm btn-outline-danger" type="button" data-bs-toggle="modal" data-bs-target="#terminateModal"><i class="bi bi-x-octagon me-1"></i>终止</button>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header"><i class="bi bi-card-list"></i>基本信息</div>
+  <div class="card-body">
+    <div class="info-grid">
+      <div class="info-item">
+        <div class="info-label">来源</div>
+        <div class="info-value">
+          {% if contract['source'] == 'external' %}<span class="badge bg-info">外部登记</span>
+          {% else %}<span class="badge bg-light">系统内创建</span>{% endif %}
+        </div>
+      </div>
+      <div class="info-item"><div class="info-label">分组</div><div class="info-value">{{ contract['group_name'] or '-' }}</div></div>
+      <div class="info-item"><div class="info-label">相对方</div><div class="info-value">{{ contract['counterparty'] }}</div></div>
+      <div class="info-item"><div class="info-label">金额</div><div class="info-value num-strong">{{ '%.2f'|format(contract['amount']) ~ ' ' ~ contract['currency'] if contract['amount'] is not none else '-' }}</div></div>
+      <div class="info-item"><div class="info-label">合同期限</div><div class="info-value">{{ contract['start_date'] or '-' }} 至 {{ contract['end_date'] or '-' }}
+        {% if days_left is not none %}
+          {% if days_left < 0 %}<span class="badge bg-danger ms-2">已逾期 {{ -days_left }} 天</span>
+          {% elif days_left <= 30 %}<span class="badge bg-warning ms-2">剩 {{ days_left }} 天</span>
+          {% else %}<span class="badge bg-light text-muted ms-2">剩 {{ days_left }} 天</span>{% endif %}
+        {% endif %}
+      </div></div>
+      <div class="info-item"><div class="info-label">负责人 / 部门</div><div class="info-value">{{ contract['owner_id'] }}{% if contract['department'] %} · {{ contract['department'] }}{% endif %}</div></div>
+      <div class="info-item"><div class="info-label">签署日期</div><div class="info-value">{{ contract['signed_date'] or '-' }}</div></div>
+      <div class="info-item"><div class="info-label">签署人</div><div class="info-value">{{ contract['signer'] or '-' }}</div></div>
+      <div class="info-item"><div class="info-label">纸质原件位置</div><div class="info-value">{{ contract['original_location'] or '-' }}</div></div>
+      <div class="info-item"><div class="info-label">创建 / 更新</div><div class="info-value small">{{ contract['created_at'] }}<br>{{ contract['updated_at'] }}</div></div>
+      {% if contract['remark'] %}<div class="info-item" style="grid-column:1/-1"><div class="info-label">备注</div><div class="info-value small">{{ contract['remark'] }}</div></div>{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-person-check"></i>合同管理人</span>
+    <span class="tool-hint">发起人及 admin/legal 始终拥有管理权限</span>
+  </div>
+  <div class="card-body">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle">
+        <thead class="table-light">
+          <tr><th>姓名</th><th>用户名</th><th>部门</th><th>授权时间</th><th class="text-end">操作</th></tr>
+        </thead>
+        <tbody>
+          {% for m in managers %}
+          <tr>
+            <td><strong>{{ m['display_name'] }}</strong></td>
+            <td class="font-monospace small">{{ m['username'] }}</td>
+            <td>{{ m['department'] or '-' }}</td>
+            <td class="small">{{ m['granted_at'] }}</td>
+            <td class="text-end">
+              {% if can_grant and contract['status'] not in ['archived', 'terminated'] %}
+              <form method="post" action="{{ url_for('contracts.remove_manager', contract_id=contract['id'], user_id=m['user_id']) }}" class="d-inline">
+                <button type="submit" class="btn btn-sm btn-link p-0 text-danger">移除</button>
+              </form>
+              {% else %}-{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5"><div class="empty-hint py-2">尚未授权其他管理人</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if can_grant and contract['status'] not in ['archived', 'terminated'] %}
+    <form method="post" action="{{ url_for('contracts.add_manager', contract_id=contract['id']) }}"
+          class="row g-2 align-items-end pt-2 border-top">
+      <div class="col-md-4">
+        <label class="form-label small mb-1">选择用户</label>
+        <select name="username" class="form-select form-select-sm" required>
+          <option value="">请选择…</option>
+          {% for u in all_users %}
+          <option value="{{ u['username'] }}">{{ u['display_name'] }}（{{ u['username'] }}）· {{ u['department'] or '-' }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <button type="submit" class="btn btn-sm btn-outline-primary w-100"><i class="bi bi-person-plus me-1"></i>添加管理人</button>
+      </div>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-paperclip"></i>合同文件与盖章件</span>
+    {% if contract['status'] not in ['archived', 'terminated'] and (can_manage or privileged) %}
+    <span class="tool-hint">允许 PDF / JPG / PNG，单文件 ≤ 20MB</span>
+    {% endif %}
+  </div>
+  <div class="card-body">
+    {% if contract['status'] not in ['archived', 'terminated'] and (can_manage or privileged) %}
+    <form method="post" action="{{ url_for('files.upload_file', contract_id=contract['id']) }}"
+          enctype="multipart/form-data" class="row g-2 align-items-end mb-4 p-3 rounded-3 border bg-light">
+      <div class="col-md-2">
+        <label class="form-label small mb-1">文件分类</label>
+        <select name="file_category" id="fileCategory" class="form-select form-select-sm">
+          <option value="attachment">普通附件</option>
+          <option value="draft">正文草稿</option>
+          <option value="sealed_scan">已盖章扫描件</option>
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">盖章件子类型</label>
+        <select name="file_type" class="form-select form-select-sm">
+          <option value="main">main（主合同）</option>
+          <option value="annex">annex（盖章页）</option>
+          <option value="supplement">supplement（补充协议）</option>
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small mb-1">选择文件</label>
+        <input type="file" name="file" class="form-control form-control-sm" accept=".pdf,.jpg,.jpeg,.png" required>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small mb-1">备注</label>
+        <input type="text" name="remark" class="form-control form-control-sm" placeholder="可选">
+      </div>
+      <div class="col-md-1"><button type="submit" class="btn btn-sm btn-success w-100"><i class="bi bi-upload"></i></button></div>
+    </form>
+    {% endif %}
+
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle">
+        <thead class="table-light">
+          <tr><th>文件名</th><th>分类</th><th>类型</th><th>版本</th><th>状态</th>
+              <th>SHA-256(前16)</th><th>上传人</th><th>上传时间</th><th class="text-end">操作</th></tr>
+        </thead>
+        <tbody>
+          {% for f in files %}
+          <tr>
+            <td><strong class="small">{{ f['original_name'] }}</strong></td>
+            <td>{{ category_label.get(f['file_category'], f['file_category']) }}</td>
+            <td class="small">{{ f['file_type'] or '-' }}</td>
+            <td class="num-strong">v{{ f['version_no'] }}</td>
+            <td>{% if f['is_current'] %}<span class="badge bg-success">当前</span>{% else %}<span class="text-muted small">历史</span>{% endif %}</td>
+            <td class="small font-monospace">{{ f['file_hash']|short_hash }}</td>
+            <td class="small">{{ f['uploader_name'] or '-' }}</td>
+            <td class="small">{{ f['uploaded_at'] }}</td>
+            <td class="text-nowrap text-end">
+              <a class="btn btn-sm btn-link p-0" href="{{ url_for('files.download_file', contract_id=contract['id'], file_id=f['id']) }}"><i class="bi bi-download me-1"></i>下载</a>
+              {% if contract['status'] not in ['archived', 'terminated'] %}
+                {% if f['file_category'] == 'sealed_scan' and not f['is_current'] and (privileged or f['uploaded_by'] == current_user['id']) %}
+                <form method="post" action="{{ url_for('files.set_current', contract_id=contract['id'], file_id=f['id']) }}" class="d-inline">
+                  <button type="submit" class="btn btn-sm btn-link p-0">设为当前</button>
+                </form>
+                {% endif %}
+                {% if current_user['role'] == 'admin' or f['uploaded_by'] == current_user['id'] %}
+                <form method="post" action="{{ url_for('files.delete_file', contract_id=contract['id'], file_id=f['id']) }}" class="d-inline" onsubmit="return confirmDelete();">
+                  <button type="submit" class="btn btn-sm btn-link p-0 text-danger">删除</button>
+                </form>
+                {% endif %}
+              {% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="9"><div class="empty-hint"><i class="bi bi-folder2"></i>暂无文件</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-7">
+    <div class="card h-100">
+      <div class="card-header"><i class="bi bi-check2-circle"></i>审批记录</div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead class="table-light"><tr><th>序号</th><th>节点</th><th>审批人</th><th>结果</th><th>意见</th><th>时间</th></tr></thead>
+          <tbody>
+            {% for n in nodes %}
+            <tr>
+              <td class="num-strong">{{ n['node_order'] }}</td>
+              <td>{{ n['node_name'] }}</td>
+              <td>{{ n['approver_name'] or '-' }}</td>
+              <td><span class="badge bg-{{ result_badge.get(n['result'], 'secondary') }}">{{ n['result'] }}</span></td>
+              <td class="small">{{ n['comment'] or '-' }}</td>
+              <td class="small">{{ n['acted_at'] or '-' }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6"><div class="empty-hint py-3">尚未提交审批</div></td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card h-100">
+      <div class="card-header"><i class="bi bi-clock-history"></i>操作日志（最近 50 条）</div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead class="table-light"><tr><th>时间</th><th>操作人</th><th>动作</th><th>详情</th></tr></thead>
+          <tbody>
+            {% for l in logs %}
+            <tr>
+              <td class="small text-nowrap">{{ l['created_at'] }}</td>
+              <td class="small">{{ l['operator_name'] or '系统' }}</td>
+              <td class="small"><span class="badge bg-light">{{ l['action'] }}</span></td>
+              <td class="small">{{ l['detail'] or '-' }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="4"><div class="empty-hint py-3">暂无日志</div></td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% if contract['status'] not in ['archived', 'terminated'] and privileged %}
+<div class="modal fade" id="terminateModal" tabindex="-1">
+  <div class="modal-dialog"><div class="modal-content">
+    <form method="post" action="{{ url_for('contracts.terminate_contract', contract_id=contract['id']) }}">
+      <div class="modal-header"><h5 class="modal-title"><i class="bi bi-exclamation-octagon text-danger me-2"></i>终止合同</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <p class="small text-muted">终止后合同将进入只读状态，且无法恢复。</p>
+        <label class="form-label">终止原因</label>
+        <input type="text" name="reason" class="form-control" placeholder="请输入终止原因">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="submit" class="btn btn-sm btn-danger">确认终止</button>
+      </div>
+    </form>
+  </div></div>
+</div>
+{% endif %}
+{% endblock %}

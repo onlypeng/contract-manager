@@ -1,0 +1,9 @@
+# Normalize line endings in the repository; Linux (Docker/CI) gets LF.
+* text=auto eol=lf
+
+# Binary files that must not be altered
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.ico binary

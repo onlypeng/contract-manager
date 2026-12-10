@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}新建用户{% endblock %}
+{% block content %}
+<div class="card form-card">
+  <form method="post" action="{{ url_for('admin.users') }}">
+    <div class="card-body">
+      <div class="form-section-title">01 · 账号信息</div>
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label class="form-label">用户名 <span class="text-danger">*</span></label>
+          <input type="text" name="username" class="form-control" required
+                 value="{{ form.get('username', '') or '' }}">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">姓名 <span class="text-danger">*</span></label>
+          <input type="text" name="display_name" class="form-control" required
+                 value="{{ form.get('display_name', '') or '' }}">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">初始密码（至少 6 位）<span class="text-danger">*</span></label>
+          <input type="password" name="password" class="form-control" minlength="6" required
+                 value="{{ form.get('password', '') or '' }}">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">角色</label>
+          <select name="role" class="form-select">
+            {% for role in roles %}
+            <option value="{{ role }}" {% if form.get('role') == role %}selected{% endif %}>
+              {{ {'admin':'管理员','legal':'法务','business':'业务发起人','approver':'审批人','viewer':'只读'}.get(role, role) }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
+          <label class="form-label">部门</label>
+          <input type="text" name="department" class="form-control"
+                 value="{{ form.get('department', '') or '' }}">
+        </div>
+      </div>
+    </div>
+    <div class="card-footer d-flex gap-2">
+      <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>创建用户</button>
+      <a href="{{ url_for('admin.users') }}" class="btn btn-outline-secondary">取消</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

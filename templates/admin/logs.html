@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}操作日志{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">操作日志</h1>
+    <div class="page-subtitle">共 {{ total }} 条 · 创建、审批、上传、下载与导出均可追溯</div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header"><i class="bi bi-funnel"></i>筛选条件</div>
+  <div class="card-body py-3">
+    <form method="get" class="row g-2 align-items-end">
+      <div class="col-md-2">
+        <label class="form-label small mb-1">动作</label>
+        <input type="text" name="action" class="form-control form-control-sm" value="{{ filters.action }}" placeholder="如 approve">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">对象类型</label>
+        <input type="text" name="object_type" class="form-control form-control-sm" value="{{ filters.object_type }}" placeholder="contract / file">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">操作人</label>
+        <select name="operator_id" class="form-select form-select-sm">
+          <option value="">全部</option>
+          {% for o in operators %}
+          <option value="{{ o['id'] }}" {% if filters.operator_id|string == o['id']|string %}selected{% endif %}>{{ o['display_name'] }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">日期从</label>
+        <input type="date" name="date_from" class="form-control form-control-sm" value="{{ filters.date_from }}">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-1">日期至</label>
+        <input type="date" name="date_to" class="form-control form-control-sm" value="{{ filters.date_to }}">
+      </div>
+      <div class="col-md-2"><button class="btn btn-sm btn-primary w-100"><i class="bi bi-search me-1"></i>筛选</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><i class="bi bi-list-ul"></i>日志明细</div>
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle">
+      <thead class="table-light">
+        <tr><th>ID</th><th>时间</th><th>操作人</th><th>对象</th><th>动作</th><th>合同ID</th><th>详情</th><th>IP</th></tr>
+      </thead>
+      <tbody>
+        {% for l in logs %}
+        <tr>
+          <td class="small text-muted">{{ l['id'] }}</td>
+          <td class="small text-nowrap">{{ l['created_at'] }}</td>
+          <td class="small">{{ l['operator_name'] or '系统' }}</td>
+          <td class="small">{{ l['object_type'] }}#{{ l['object_id'] or '-' }}</td>
+          <td><span class="badge bg-light">{{ l['action'] }}</span></td>
+          <td class="small">{{ l['contract_id'] or '-' }}</td>
+          <td class="small">{{ l['detail'] or '-' }}</td>
+          <td class="small font-monospace">{{ l['ip'] or '-' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8"><div class="empty-hint py-4">暂无日志记录</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% set prev = {'action': filters.action, 'object_type': filters.object_type, 'operator_id': filters.operator_id, 'date_from': filters.date_from, 'date_to': filters.date_to, 'page': page - 1} %}
+  {% set next = {'action': filters.action, 'object_type': filters.object_type, 'operator_id': filters.operator_id, 'date_from': filters.date_from, 'date_to': filters.date_to, 'page': page + 1} %}
+  <div class="card-header d-flex justify-content-between align-items-center border-top">
+    <span class="tool-hint">第 {{ page }} / {{ total_pages }} 页</span>
+    <nav>
+      <ul class="pagination pagination-sm mb-0">
+        {% if page > 1 %}<li class="page-item"><a class="page-link" href="{{ url_for('admin.logs', **prev) }}"><i class="bi bi-chevron-left"></i> 上一页</a></li>{% endif %}
+        {% if page < total_pages %}<li class="page-item"><a class="page-link" href="{{ url_for('admin.logs', **next) }}">下一页 <i class="bi bi-chevron-right"></i></a></li>{% endif %}
+      </ul>
+    </nav>
+  </div>
+</div>
+{% endblock %}

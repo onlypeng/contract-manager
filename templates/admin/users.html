@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}用户与角色{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">用户与角色</h1>
+    <div class="page-subtitle">管理系统账号、角色与启停状态</div>
+  </div>
+  <div class="page-actions">
+    <a href="{{ url_for('admin.new_user') }}" data-modal data-modal-title="新建用户" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>新建用户</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-people"></i>用户列表</span>
+    <span class="tool-hint">共 {{ users|length }} 个账号</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0">
+      <thead class="table-light">
+        <tr><th>ID</th><th>用户名</th><th>姓名</th><th>角色</th><th>部门</th><th>状态</th><th class="text-end">操作</th></tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td class="small text-muted">{{ u['id'] }}</td>
+          <td class="font-monospace small">{{ u['username'] }}</td>
+          <td><strong>{{ u['display_name'] }}</strong></td>
+          <td><span class="badge bg-light">{{ u['role'] }}</span></td>
+          <td>{{ u['department'] or '-' }}</td>
+          <td>{% if u['is_active'] %}<span class="badge bg-success"><span class="status-dot"></span>启用</span>{% else %}<span class="badge bg-secondary">停用</span>{% endif %}</td>
+          <td class="text-nowrap text-end">
+            <form method="post" action="{{ url_for('admin.toggle_user', user_id=u['id']) }}" class="d-inline">
+              <button type="submit" class="btn btn-sm btn-link p-0">{{ '停用' if u['is_active'] else '启用' }}</button>
+            </form>
+            <a class="btn btn-sm btn-link p-0" href="{{ url_for('admin.reset_password_form', user_id=u['id']) }}" data-modal data-modal-title="重置密码">重置密码</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

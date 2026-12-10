@@ -1,0 +1,170 @@
+"""Small shared helpers: numbering, hashing, file checks and audit logging."""
+import hashlib
+import json
+import os
+import uuid
+from datetime import date, datetime
+from flask import current_app, has_request_context, request, session
+
+from .db import get_db
+
+
+def now_str():
+    """Current local time as ``YYYY-MM-DD HH:MM:SS``."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def today_str():
+    return datetime.now().strftime("%Y%m%d")
+
+
+def parse_form_date(value, label, errors):
+    """Parse an ISO date from a form, appending a friendly error on failure."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except (ValueError, TypeError):
+        errors.append(f"{label}格式不正确，应为 YYYY-MM-DD。")
+        return None
+
+
+def parse_amount(raw, errors):
+    """Parse a non-negative amount, appending a friendly error on failure."""
+    value = (raw or "").strip()
+    if not value:
+        return None
+    try:
+        amount = float(value)
+    except (ValueError, TypeError):
+        errors.append("金额必须是数字。")
+        return None
+    if amount < 0:
+        errors.append("金额不能为负数。")
+        return None
+    return amount
+
+
+def validate_date_order(start_date, signed_date, end_date, errors):
+    """Reject impossible date relationships shared by all contract forms."""
+    if start_date and end_date and end_date < start_date:
+        errors.append("结束日期不能早于开始日期。")
+    if signed_date and end_date and signed_date > end_date:
+        errors.append("签订日期不能晚于结束日期。")
+
+
+def hash_password(raw):
+    import bcrypt
+
+    return bcrypt.hashpw(raw.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(raw, hashed):
+    import bcrypt
+
+    try:
+        return bcrypt.checkpw(raw.encode("utf-8"), hashed.encode("utf-8"))
+    except (ValueError, TypeError):
+        return False
+
+
+def generate_contract_no(db=None):
+    """Generate a concurrency-safe number: HT-YYYYMMDD-NNNN.
+
+    A per-day counter is incremented atomically with UPSERT ... RETURNING, so
+    two requests arriving at the same time can never receive the same number.
+    """
+    db = db or get_db()
+    day = today_str()
+    row = db.execute(
+        """INSERT INTO contract_sequence (day, seq) VALUES (?, 1)
+           ON CONFLICT(day) DO UPDATE SET seq = seq + 1
+           RETURNING seq""",
+        (day,),
+    ).fetchone()
+    seq = row["seq"]
+    prefix = "HT-" + day
+    candidate = f"{prefix}-{seq:04d}"
+    # Skip numbers already used by historical/manual rows and keep the
+    # sequence in sync so subsequent calls do not retry the same slots.
+    while db.execute(
+        "SELECT 1 FROM contract WHERE contract_no = ?", (candidate,)
+    ).fetchone():
+        seq += 1
+        candidate = f"{prefix}-{seq:04d}"
+        db.execute("UPDATE contract_sequence SET seq = ? WHERE day = ?", (seq, day))
+    return candidate
+
+
+def allowed_file(filename):
+    if "." not in filename:
+        return False
+    ext = filename.rsplit(".", 1)[1].lower()
+    return ext in current_app.config["ALLOWED_EXTENSIONS"]
+
+
+def make_stored_path(contract_id, filename):
+    """Return a UUID-based relative path such as ``12/a1b2....pdf``."""
+    ext = filename.rsplit(".", 1)[1].lower()
+    return os.path.join(str(contract_id), f"{uuid.uuid4().hex}.{ext}")
+
+
+def file_sha256(abs_path):
+    digest = hashlib.sha256()
+    with open(abs_path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(64 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def log_action(object_type, action, object_id=None, contract_id=None, detail=None):
+    """Write one audit row. Safe to call from a scheduler job (no request)."""
+    db = get_db()
+    operator_id = None
+    ip = None
+    if has_request_context():
+        operator_id = session.get("user_id")
+        ip = request.remote_addr
+    db.execute(
+        """INSERT INTO operation_log
+             (object_type, object_id, contract_id, action, operator_id, detail, ip, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (object_type, object_id, contract_id, action, operator_id, detail, ip, now_str()),
+    )
+    db.commit()
+
+
+def load_approval_chains():
+    path = current_app.config["APPROVAL_CHAINS_PATH"]
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def resolve_approver(node_config, db):
+    """Pick a concrete approver for a configured node.
+
+    Order: explicit username -> first active user with the role -> any admin.
+    The admin fallback keeps a misconfigured chain from stalling a contract.
+    """
+    username = node_config.get("username")
+    if username:
+        row = db.execute(
+            "SELECT id FROM user WHERE username = ? AND is_active = 1", (username,)
+        ).fetchone()
+        if row:
+            return row["id"]
+
+    role = node_config.get("role")
+    if role:
+        row = db.execute(
+            "SELECT id FROM user WHERE role = ? AND is_active = 1 ORDER BY id LIMIT 1",
+            (role,),
+        ).fetchone()
+        if row:
+            return row["id"]
+
+    row = db.execute(
+        "SELECT id FROM user WHERE role = 'admin' AND is_active = 1 ORDER BY id LIMIT 1"
+    ).fetchone()
+    return row["id"] if row else None

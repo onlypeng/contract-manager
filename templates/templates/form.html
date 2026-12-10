@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}上传模板{% endblock %}
+{% block content %}
+<div class="card form-card">
+  <form method="post" action="{{ url_for('templates.list_templates') }}" enctype="multipart/form-data">
+    <div class="card-body">
+      <div class="form-section-title">01 · 模板信息</div>
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label class="form-label">模板名称 <span class="text-danger">*</span></label>
+          <input type="text" name="name" class="form-control" required
+                 placeholder="例如：标准服务协议模板"
+                 value="{{ form.get('name', '') or '' }}">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">适用合同类型 <span class="text-danger">*</span></label>
+          <input type="text" name="contract_type" class="form-control" list="tpl-types" required
+                 placeholder="例如：服务协议"
+                 value="{{ form.get('contract_type', '') or '' }}">
+          <datalist id="tpl-types">
+            <option value="服务协议"><option value="NDA"><option value="采购合同"><option value="劳动合同">
+          </datalist>
+        </div>
+        <div class="col-12">
+          <label class="form-label">模板文件（PDF / DOC / DOCX）<span class="text-danger">*</span></label>
+          <input type="file" name="file" class="form-control" accept=".pdf,.doc,.docx" required>
+        </div>
+      </div>
+    </div>
+    <div class="card-footer d-flex gap-2">
+      <button type="submit" class="btn btn-primary"><i class="bi bi-upload me-1"></i>上传模板</button>
+      <a href="{{ url_for('templates.list_templates') }}" class="btn btn-outline-secondary">取消</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

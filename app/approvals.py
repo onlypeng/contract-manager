@@ -1,0 +1,274 @@
+"""Fixed approval chain: instance/node creation, todo list and actions."""
+from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+
+from .db import get_db
+from .permissions import current_user, login_required
+from .utils import load_approval_chains, log_action, now_str, resolve_approver
+
+approvals_bp = Blueprint("approvals", __name__)
+
+
+def create_approval_instance(contract_id):
+    """Expand the configured chain into concrete approval nodes.
+
+    Returns the new instance id, or ``None`` when no valid approver exists.
+    """
+    db = get_db()
+    contract = db.execute(
+        "SELECT contract_type FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        return None
+
+    chains = load_approval_chains()
+    configured = chains.get(contract["contract_type"]) or chains.get("default", [])
+
+    valid_nodes = []
+    for node_config in configured:
+        approver_id = resolve_approver(node_config, db)
+        if approver_id is None:
+            continue
+        valid_nodes.append((
+            node_config.get("name", "审批节点"),
+            node_config.get("role", ""),
+            approver_id,
+        ))
+    if not valid_nodes:
+        return None
+
+    now = now_str()
+    cursor = db.execute(
+        """INSERT INTO approval_instance
+             (contract_id, status, current_node_order, created_at)
+           VALUES (?, 'pending', 1, ?)""",
+        (contract_id, now),
+    )
+    instance_id = cursor.lastrowid
+    for order, (name, role, approver_id) in enumerate(valid_nodes, start=1):
+        db.execute(
+            """INSERT INTO approval_node
+                 (instance_id, node_order, node_name, approver_id, result, created_at)
+               VALUES (?, ?, ?, ?, 'pending', ?)""",
+            (instance_id, order, name, approver_id, now),
+        )
+    db.commit()
+    return instance_id
+
+
+def advance_instance(instance_id):
+    """Move to the next pending node, or complete the instance.
+
+    Returns ``True`` when every node has been approved. A rejection is handled
+    by ``reject`` directly and never reaches this function.
+    """
+    db = get_db()
+    nodes = db.execute(
+        "SELECT * FROM approval_node WHERE instance_id = ? ORDER BY node_order, id",
+        (instance_id,),
+    ).fetchall()
+    pending = [node for node in nodes if node["result"] == "pending"]
+    if not pending:
+        all_approved = bool(nodes) and all(
+            node["result"] == "approved" for node in nodes
+        )
+        if all_approved:
+            db.execute(
+                """UPDATE approval_instance
+                      SET status = 'approved', finished_at = ?, current_node_order = NULL
+                    WHERE id = ?""",
+                (now_str(), instance_id),
+            )
+            db.commit()
+        return all_approved
+
+    db.execute(
+        "UPDATE approval_instance SET current_node_order = ? WHERE id = ?",
+        (pending[0]["node_order"], instance_id),
+    )
+    db.commit()
+    return False
+
+
+def _load_action_context(node_id):
+    db = get_db()
+    node = db.execute(
+        "SELECT * FROM approval_node WHERE id = ?", (node_id,)
+    ).fetchone()
+    if node is None:
+        abort(404)
+    instance = db.execute(
+        "SELECT * FROM approval_instance WHERE id = ?", (node["instance_id"],)
+    ).fetchone()
+    if instance is None:
+        abort(404)
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (instance["contract_id"],)
+    ).fetchone()
+    if contract is None:
+        abort(404)
+    return node, instance, contract
+
+
+def _check_actionable(node, instance, contract):
+    """Abort unless the current user owns the active node."""
+    user = current_user()
+    if node["approver_id"] != user["id"] and user["role"] != "admin":
+        abort(403)
+    if contract["status"] != "approving" or instance["status"] != "pending":
+        flash("该审批流程已结束，不能重复操作。", "warning")
+        return False
+    if node["result"] != "pending" or node["node_order"] != instance["current_node_order"]:
+        flash("该审批节点当前不可操作。", "warning")
+        return False
+    return True
+
+
+@approvals_bp.route("/approvals")
+@login_required
+def list_approvals():
+    db = get_db()
+    user_id = current_user()["id"]
+
+    todos = db.execute(
+        """SELECT n.*, c.id AS contract_id, c.title, c.contract_no,
+                  c.status AS contract_status, c.counterparty,
+                  i.created_at AS instance_created
+             FROM approval_node n
+             JOIN approval_instance i ON n.instance_id = i.id
+             JOIN contract c ON i.contract_id = c.id
+            WHERE n.approver_id = ?
+              AND n.result = 'pending'
+              AND i.status = 'pending'
+              AND n.node_order = i.current_node_order
+            ORDER BY n.created_at, n.id""",
+        (user_id,),
+    ).fetchall()
+
+    done = db.execute(
+        """SELECT n.*, c.title, c.contract_no, c.status AS contract_status,
+                  c.counterparty, u.display_name AS approver_name
+             FROM approval_node n
+             JOIN approval_instance i ON n.instance_id = i.id
+             JOIN contract c ON i.contract_id = c.id
+             LEFT JOIN user u ON u.id = n.approver_id
+            WHERE n.approver_id = ? AND n.result != 'pending'
+            ORDER BY n.acted_at DESC, n.id DESC LIMIT 100""",
+        (user_id,),
+    ).fetchall()
+
+    users = db.execute(
+        "SELECT id, username, display_name FROM user WHERE is_active = 1 "
+        "ORDER BY display_name"
+    ).fetchall()
+    return render_template(
+        "approvals/list.html", todos=todos, done=done, users=users
+    )
+
+
+@approvals_bp.route("/approvals/<int:node_id>/approve", methods=["POST"])
+@login_required
+def approve(node_id):
+    node, instance, contract = _load_action_context(node_id)
+    if not _check_actionable(node, instance, contract):
+        return redirect(url_for("approvals.list_approvals"))
+
+    db = get_db()
+    comment = request.form.get("comment", "").strip()
+    db.execute(
+        "UPDATE approval_node SET result = 'approved', comment = ?, acted_at = ? "
+        "WHERE id = ?",
+        (comment, now_str(), node_id),
+    )
+    db.commit()
+    log_action("contract", "approve", object_id=node_id,
+               contract_id=contract["id"],
+               detail=f"{node['node_name']} 通过，意见：{comment or '无'}")
+
+    if advance_instance(instance["id"]):
+        db.execute(
+            "UPDATE contract SET status = 'approved', updated_at = ? WHERE id = ?",
+            (now_str(), contract["id"]),
+        )
+        db.commit()
+        log_action("contract", "approve", object_id=contract["id"],
+                   contract_id=contract["id"], detail="审批全部通过，合同状态更新为已通过")
+        flash("审批全部通过，合同已进入“已通过”状态。", "success")
+    else:
+        flash("已通过，流程已转到下一节点。", "success")
+    return redirect(url_for("approvals.list_approvals"))
+
+
+@approvals_bp.route("/approvals/<int:node_id>/reject", methods=["POST"])
+@login_required
+def reject(node_id):
+    node, instance, contract = _load_action_context(node_id)
+    if not _check_actionable(node, instance, contract):
+        return redirect(url_for("approvals.list_approvals"))
+
+    db = get_db()
+    comment = request.form.get("comment", "").strip() or "未说明"
+    now = now_str()
+    db.execute(
+        "UPDATE approval_node SET result = 'rejected', comment = ?, acted_at = ? "
+        "WHERE id = ?",
+        (comment, now, node_id),
+    )
+    db.execute(
+        """UPDATE approval_instance
+              SET status = 'rejected', finished_at = ?, current_node_order = NULL
+            WHERE id = ?""",
+        (now, instance["id"]),
+    )
+    db.execute(
+        "UPDATE contract SET status = 'draft', updated_at = ? WHERE id = ?",
+        (now, contract["id"]),
+    )
+    db.commit()
+    log_action("contract", "reject", object_id=node_id,
+               contract_id=contract["id"],
+               detail=f"{node['node_name']} 退回，意见：{comment}")
+    flash("已退回，合同回到草稿状态。", "success")
+    return redirect(url_for("approvals.list_approvals"))
+
+
+@approvals_bp.route("/approvals/<int:node_id>/transfer", methods=["POST"])
+@login_required
+def transfer(node_id):
+    node, instance, contract = _load_action_context(node_id)
+    if not _check_actionable(node, instance, contract):
+        return redirect(url_for("approvals.list_approvals"))
+
+    db = get_db()
+    target_username = request.form.get("to_username", "").strip()
+    target = db.execute(
+        "SELECT id, display_name FROM user WHERE username = ? AND is_active = 1",
+        (target_username,),
+    ).fetchone()
+    if target is None:
+        flash("未找到该用户，请检查用户名。", "danger")
+        return redirect(url_for("approvals.list_approvals"))
+    if target["id"] == node["approver_id"]:
+        flash("不能转交给当前审批人。", "warning")
+        return redirect(url_for("approvals.list_approvals"))
+
+    now = now_str()
+    reason = request.form.get("comment", "").strip()
+    db.execute(
+        "UPDATE approval_node SET result = 'transferred', comment = ?, acted_at = ? "
+        "WHERE id = ?",
+        (reason, now, node_id),
+    )
+    db.execute(
+        """INSERT INTO approval_node
+             (instance_id, node_order, node_name, approver_id, result, comment, created_at)
+           VALUES (?, ?, ?, ?, 'pending', ?, ?)""",
+        (instance["id"], node["node_order"], node["node_name"],
+         target["id"], f"由 {current_user()['display_name']} 转交", now),
+    )
+    db.commit()
+    advance_instance(instance["id"])
+    log_action("contract", "transfer", object_id=node_id,
+               contract_id=contract["id"],
+               detail=f"{node['node_name']} 转交给 {target['display_name']}")
+    flash(f"已转交给 {target['display_name']}。", "success")
+    return redirect(url_for("approvals.list_approvals"))
