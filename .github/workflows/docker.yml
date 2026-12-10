@@ -58,56 +58,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Keep the source repository private, but make the GHCR package public
-      # so images can be pulled without docker login (also enables CN mirrors).
-      # Requires a PAT with `write:packages` stored as repo secret GH_PAT —
-      # the built-in GITHUB_TOKEN cannot change package visibility (returns 404).
-      # Idempotent. NOTE: a package cannot be made private again once public.
-      - name: Make GHCR package public
-        if: github.event_name != 'pull_request'
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-        run: |
-          if [ -z "${GH_PAT}" ]; then
-            echo "GH_PAT secret not set — skipping visibility update."
-            exit 0
-          fi
-          OWNER="${{ github.repository_owner }}"
-          PKG="${{ github.event.repository.name }}"
-          BODY='{"visibility":"public"}'
-
-          # Diagnose: who is the PAT, and what packages does it see?
-          echo "=== PAT identity ==="
-          curl -s -H "Authorization: Bearer ${GH_PAT}" -H "Accept: application/vnd.github+json" \
-            https://api.github.com/user | python3 -c "import json,sys; d=json.load(sys.stdin); print('login:', d.get('login'), '| msg:', d.get('message'))" 2>/dev/null || echo "(identity check failed)"
-          echo "=== packages visible to PAT ==="
-          curl -s -H "Authorization: Bearer ${GH_PAT}" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/user/packages?package_type=container" | python3 -c "
-          import json,sys
-          d=json.load(sys.stdin)
-          if isinstance(d, list):
-              for p in d: print('  pkgname:', p.get('name'), '| visibility:', p.get('visibility'))
-          else: print('  message:', d.get('message'))
-          " 2>/dev/null || echo "(list failed)"
-
-          ok=0
-          for spec in \
-            "PATCH|https://api.github.com/user/packages/container/${PKG}" \
-            "PUT|https://api.github.com/user/packages/container/${PKG}/visibility" \
-            "PATCH|https://api.github.com/users/${OWNER}/packages/container/${PKG}" \
-            "PUT|https://api.github.com/users/${OWNER}/packages/container/${PKG}/visibility"; do
-            method="${spec%%|*}"; url="${spec#*|}"
-            code=$(curl -s -o /tmp/resp -w "%{http_code}" -X "${method}" \
-              -H "Authorization: Bearer ${GH_PAT}" \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              -d "${BODY}" "$url")
-            echo "${method} ${url} => HTTP ${code}"
-            if [ "${code}" -ge 200 ] && [ "${code}" -lt 300 ]; then ok=1; break; fi
-            head -c 200 /tmp/resp; echo
-          done
-          if [ "${ok}" -ne 1 ]; then
-            echo "::error::Could not make package public. Ensure GH_PAT has write:packages scope."
-            exit 1
-          fi
-          echo "Package is now public."
+      # NOTE: The GHCR package visibility is set to public once via the GitHub
+      # UI (Package settings -> Danger Zone -> Change visibility). This is a
+      # one-time action: all future tags pushed by this workflow inherit it.
+      # GitHub does not expose a visibility API endpoint for personal accounts,
+      # so there is no automatic step here. The source repo stays private.
