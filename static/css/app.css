@@ -622,3 +622,47 @@ textarea.form-control { resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- 审批流程可视化编辑器与进度 ---------- */
+.flow-editor { display: flex; flex-direction: column; gap: 10px; }
+.flow-node { display: flex; align-items: stretch; gap: 14px; }
+.flow-node-rail { flex: 0 0 36px; display: flex; flex-direction: column; align-items: center; }
+.flow-node-index {
+  flex: 0 0 30px; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--app-brand); color: #fff; font-weight: 700; font-size: 13px;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 0 0 4px rgba(79, 70, 229, .12);
+}
+.flow-node:not(:last-child) .flow-node-rail::after {
+  content: ''; flex: 1; width: 2px; margin-top: 4px; min-height: 16px;
+  background: linear-gradient(var(--app-brand-soft, #c7d2fe), var(--app-line-soft));
+}
+.flow-node-card {
+  flex: 1; min-width: 0; padding: 14px 16px; border: 1px solid var(--app-line);
+  border-radius: 12px; background: #fff; box-shadow: var(--app-shadow);
+}
+.flow-node-card:hover { border-color: var(--app-brand); }
+
+.flow-timeline { display: flex; flex-direction: column; gap: 0; }
+.flow-timeline-node { display: flex; gap: 14px; }
+.flow-timeline-rail { flex: 0 0 36px; display: flex; flex-direction: column; align-items: center; }
+.flow-timeline-icon {
+  flex: 0 0 32px; width: 32px; height: 32px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px; background: var(--app-line-soft); color: var(--app-muted);
+}
+.flow-timeline-node.is-current .flow-timeline-icon { background: #0d6efd; color: #fff; box-shadow: 0 0 0 4px rgba(13, 110, 253, .14); }
+.flow-timeline-node.is-approved .flow-timeline-icon { background: #198754; color: #fff; }
+.flow-timeline-node.is-rejected .flow-timeline-icon { background: #dc3545; color: #fff; }
+.flow-timeline-node.is-transferred .flow-timeline-icon { background: #6f42c1; color: #fff; }
+.flow-timeline-node:not(:last-child) .flow-timeline-rail::after {
+  content: ''; flex: 1; width: 2px; min-height: 20px; margin: 4px 0;
+  background: var(--app-line-soft);
+}
+.flow-timeline-body { flex: 1; padding-bottom: 18px; min-width: 0; }
+.flow-timeline-name { font-weight: 650; }
+.flow-timeline-meta { font-size: 12px; color: var(--app-muted); }
+.flow-timeline-comment {
+  margin-top: 6px; padding: 8px 10px; border-left: 3px solid var(--app-line);
+  background: var(--app-bg-soft, #f8f9fc); border-radius: 0 8px 8px 0; font-size: 13px;
+}

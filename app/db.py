@@ -4,6 +4,7 @@ The application uses the stdlib sqlite3 driver directly (no ORM). WAL mode is
 enabled once at initialization so a single gunicorn worker can serve reads
 while a write transaction is in progress.
 """
+import json
 import os
 import sqlite3
 from datetime import datetime
@@ -18,10 +19,26 @@ CREATE TABLE IF NOT EXISTS user (
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
   role TEXT NOT NULL,                -- admin / legal / business / approver / viewer
-  department TEXT,
+  department TEXT,                   -- legacy free text, kept for compatibility
+  department_id INTEGER,             -- FK to department.id (logical, no constraint)
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
+
+-- 部门主数据（支持上级部门与部门负责人）
+CREATE TABLE IF NOT EXISTS department (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  code TEXT UNIQUE,
+  parent_id INTEGER,
+  manager_id INTEGER,
+  description TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_department_parent ON department(parent_id);
 
 -- 合同模板
 CREATE TABLE IF NOT EXISTS contract_template (
@@ -58,7 +75,8 @@ CREATE TABLE IF NOT EXISTS contract (
   start_date TEXT,
   end_date TEXT,
   owner_id INTEGER NOT NULL,
-  department TEXT,
+  department TEXT,                   -- legacy free text, kept for compatibility
+  department_id INTEGER,
   template_id INTEGER,
   source TEXT NOT NULL DEFAULT 'internal',   -- internal / external
   group_name TEXT,                           -- 分组（项目 / 业务线 / 客户群）
@@ -146,6 +164,31 @@ CREATE TABLE IF NOT EXISTS approval_node (
 );
 CREATE INDEX IF NOT EXISTS idx_node_approver_result ON approval_node(approver_id, result);
 CREATE INDEX IF NOT EXISTS idx_node_instance ON approval_node(instance_id, node_order);
+
+-- 审批流程模板（按合同类型配置，节点存于 approval_flow_node）
+-- approver_type: role（按角色）/ department_manager（按部门负责人）
+CREATE TABLE IF NOT EXISTS approval_flow (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  contract_type TEXT NOT NULL UNIQUE,
+  description TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approval_flow_node (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  flow_id INTEGER NOT NULL,
+  node_order INTEGER NOT NULL,
+  node_name TEXT NOT NULL,
+  approver_type TEXT NOT NULL DEFAULT 'role',
+  approver_role TEXT,
+  department_id INTEGER,            -- NULL = contract's own department
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (flow_id) REFERENCES approval_flow(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_flow_node_order ON approval_flow_node(flow_id, node_order);
 
 -- 操作日志
 CREATE TABLE IF NOT EXISTS operation_log (
@@ -237,6 +280,86 @@ def ensure_default_users(conn):
     return True
 
 
+def _migrate_departments(conn, now):
+    """Import legacy free-text department labels into the department master."""
+    for table in ("user", "contract"):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if "department" not in cols:
+            continue
+        names = conn.execute(
+            f"SELECT DISTINCT TRIM(department) AS name FROM {table} "
+            "WHERE department IS NOT NULL AND TRIM(department) != ''"
+        ).fetchall()
+        for row in names:
+            conn.execute(
+                """INSERT OR IGNORE INTO department
+                     (name, code, parent_id, manager_id, description, is_active,
+                      sort_order, created_at, updated_at)
+                   VALUES (?, NULL, NULL, NULL, NULL, 1, 0, ?, ?)""",
+                (row["name"], now, now),
+            )
+        if "department_id" in cols:
+            conn.execute(
+                f"""UPDATE {table} SET department_id = (
+                        SELECT id FROM department WHERE department.name = {table}.department
+                    )
+                    WHERE (department_id IS NULL OR department_id = '')
+                      AND department IS NOT NULL AND TRIM(department) != ''"""
+            )
+
+    # Give the first department a manager so department-manager approval nodes
+    # are resolvable out of the box on a fresh installation.
+    admin = conn.execute("SELECT id FROM user WHERE username = 'admin'").fetchone()
+    if admin and not conn.execute(
+        "SELECT 1 FROM department WHERE manager_id IS NOT NULL LIMIT 1"
+    ).fetchone():
+        dept = conn.execute(
+            "SELECT id FROM department WHERE name = '管理层'"
+        ).fetchone() or conn.execute(
+            "SELECT id FROM department ORDER BY id LIMIT 1"
+        ).fetchone()
+        if dept:
+            conn.execute(
+                "UPDATE department SET manager_id = ?, updated_at = ? WHERE id = ?",
+                (admin["id"], now, dept["id"]),
+            )
+
+
+def _migrate_approval_flows(conn, now, chains_path):
+    """Import the legacy approval_chains.json into database-backed flows."""
+    if conn.execute("SELECT COUNT(*) FROM approval_flow").fetchone()[0] > 0:
+        return
+    if not chains_path or not os.path.exists(chains_path):
+        return
+    with open(chains_path, "r", encoding="utf-8") as handle:
+        chains = json.load(handle)
+    for contract_type, nodes in chains.items():
+        if not isinstance(nodes, list) or not nodes:
+            continue
+        cursor = conn.execute(
+            """INSERT INTO approval_flow
+                 (name, contract_type, description, is_active, created_at, updated_at)
+               VALUES (?, ?, NULL, 1, ?, ?)""",
+            ("默认流程" if contract_type == "default" else contract_type,
+             contract_type, now, now),
+        )
+        flow_id = cursor.lastrowid
+        for order, node in enumerate(nodes, start=1):
+            name = node.get("name") or f"审批节点 {order}"
+            role = (node.get("role") or "").strip()
+            if role and name not in ("部门负责人", "部门主管"):
+                approver_type, approver_role = "role", role
+            else:
+                approver_type, approver_role = "department_manager", None
+            conn.execute(
+                """INSERT INTO approval_flow_node
+                     (flow_id, node_order, node_name, approver_type,
+                      approver_role, department_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, NULL, ?)""",
+                (flow_id, order, name, approver_type, approver_role, now),
+            )
+
+
 def get_db():
     """Return the request-scoped SQLite connection."""
     if "db" not in g:
@@ -262,6 +385,7 @@ def init_db(app=None):
     os.makedirs(config["UPLOAD_FOLDER"], exist_ok=True)
 
     conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
@@ -277,6 +401,10 @@ def init_db(app=None):
             )
         if "group_name" not in columns:
             conn.execute("ALTER TABLE contract ADD COLUMN group_name TEXT")
+        for table in ("user", "contract"):
+            cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if "department_id" not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN department_id INTEGER")
 
         # Import free-text group labels used before contract_group existed.
         # INSERT OR IGNORE keeps manually edited names intact on later starts.
@@ -299,7 +427,8 @@ def init_db(app=None):
         )
         conn.commit()
 
-        if ensure_default_users(conn):
+        seeded = ensure_default_users(conn)
+        if seeded:
             conn.commit()
             hint = (
                 "admin / <ADMIN_PASSWORD>"
@@ -311,5 +440,11 @@ def init_db(app=None):
                 "Login: " + hint,
                 flush=True,
             )
+
+        _migrate_departments(conn, imported_at)
+        _migrate_approval_flows(
+            conn, imported_at, config.get("APPROVAL_CHAINS_PATH")
+        )
+        conn.commit()
     finally:
         conn.close()

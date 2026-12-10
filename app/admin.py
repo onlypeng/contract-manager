@@ -22,9 +22,10 @@ def users():
         password = request.form.get("password", "")
         display_name = request.form.get("display_name", "").strip()
         role = request.form.get("role", "").strip()
-        department = request.form.get("department", "").strip()
+        department_id = request.form.get("department_id", type=int) or None
 
         errors = []
+        department = None
         if not username or not display_name or len(password) < 6:
             errors.append("用户名、姓名必填，密码至少 6 位。")
         elif role not in VALID_ROLES:
@@ -33,20 +34,31 @@ def users():
             "SELECT 1 FROM user WHERE username = ?", (username,)
         ).fetchone():
             errors.append("用户名已存在。")
+        if department_id:
+            dept = db.execute(
+                "SELECT name FROM department WHERE id = ? AND is_active = 1",
+                (department_id,),
+            ).fetchone()
+            if dept:
+                department = dept["name"]
+            else:
+                errors.append("请选择有效的部门。")
         if errors:
             for error in errors:
                 flash(error, "danger")
             return render_template(
-                "admin/user_form.html", roles=VALID_ROLES, form=request.form
+                "admin/user_form.html", roles=VALID_ROLES, form=request.form,
+                user=None, departments=_active_departments(db),
+                action=url_for("admin.users"),
             )
 
         db.execute(
             """INSERT INTO user
                  (username, password_hash, display_name, role, department,
-                  is_active, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?)""",
+                  department_id, is_active, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
             (username, hash_password(password), display_name, role,
-             department or None, now_str()),
+             department, department_id, now_str()),
         )
         db.commit()
         log_action("user", "create", detail=f"创建用户 {username}（{role}）")
@@ -54,9 +66,21 @@ def users():
         return redirect(url_for("admin.users"))
 
     rows = db.execute(
-        "SELECT * FROM user ORDER BY id"
+        """SELECT u.*, d.name AS dept_name
+             FROM user u LEFT JOIN department d ON d.id = u.department_id
+            ORDER BY u.id"""
     ).fetchall()
-    return render_template("admin/users.html", users=rows, roles=VALID_ROLES)
+    return render_template(
+        "admin/users.html", users=rows, roles=VALID_ROLES,
+        departments=_active_departments(db),
+    )
+
+
+def _active_departments(db):
+    return db.execute(
+        "SELECT id, name FROM department WHERE is_active = 1 "
+        "ORDER BY sort_order, name"
+    ).fetchall()
 
 
 @admin_bp.route("/admin/users/new")
@@ -64,7 +88,81 @@ def users():
 def new_user():
     """Standalone create-user form, also used inside the global dialog."""
     return render_template(
-        "admin/user_form.html", roles=VALID_ROLES, form={"role": "business"}
+        "admin/user_form.html", roles=VALID_ROLES, form={"role": "business"},
+        user=None, departments=_active_departments(get_db()),
+        action=url_for("admin.users"),
+    )
+
+
+@admin_bp.route("/admin/users/<int:user_id>/edit", methods=["GET", "POST"])
+@role_required("admin")
+def edit_user(user_id):
+    db = get_db()
+    user = db.execute("SELECT * FROM user WHERE id = ?", (user_id,)).fetchone()
+    if user is None:
+        abort(404)
+
+    if request.method == "POST":
+        form = request.form
+        display_name = form.get("display_name", "").strip()
+        role = form.get("role", "").strip()
+        password = form.get("password", "")
+        department_id = form.get("department_id", type=int) or None
+        errors = []
+        if not display_name:
+            errors.append("姓名不能为空。")
+        elif role not in VALID_ROLES:
+            errors.append("请选择有效的角色。")
+        if password and len(password) < 6:
+            errors.append("密码至少 6 位，留空表示不修改。")
+        department = None
+        if department_id:
+            dept = db.execute(
+                "SELECT name FROM department WHERE id = ? AND is_active = 1",
+                (department_id,),
+            ).fetchone()
+            if dept:
+                department = dept["name"]
+            else:
+                errors.append("请选择有效的部门。")
+        if errors:
+            for error in errors:
+                flash(error, "danger")
+            return render_template(
+                "admin/user_form.html", roles=VALID_ROLES, form=form, user=user,
+                departments=_active_departments(db),
+                action=url_for("admin.edit_user", user_id=user_id),
+            )
+
+        if password:
+            db.execute(
+                """UPDATE user SET display_name = ?, role = ?, password_hash = ?,
+                        department = ?, department_id = ? WHERE id = ?""",
+                (display_name, role, hash_password(password),
+                 department, department_id, user_id),
+            )
+        else:
+            db.execute(
+                """UPDATE user SET display_name = ?, role = ?,
+                        department = ?, department_id = ? WHERE id = ?""",
+                (display_name, role, department, department_id, user_id),
+            )
+        db.commit()
+        log_action("user", "update", object_id=user_id,
+                   detail=f"编辑用户 {user['username']}（{role}）")
+        flash(f"用户 {user['username']} 已更新。", "success")
+        return redirect(url_for("admin.users"))
+
+    return render_template(
+        "admin/user_form.html", roles=VALID_ROLES, user=user,
+        form={
+            "username": user["username"],
+            "display_name": user["display_name"],
+            "role": user["role"],
+            "department_id": user["department_id"] or "",
+        },
+        departments=_active_departments(db),
+        action=url_for("admin.edit_user", user_id=user_id),
     )
 
 

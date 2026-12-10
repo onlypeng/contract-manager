@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}部门管理{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">部门管理</h1>
+    <div class="page-subtitle">维护组织架构、部门负责人；审批流程可按“部门负责人”自动指派审批人</div>
+  </div>
+  <div class="page-actions">
+    {% if can_manage %}
+    <a href="{{ url_for('departments.new_department') }}" data-modal data-modal-title="新建部门" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>新建部门</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="group-note mb-3">
+  <i class="bi bi-info-circle me-1"></i>部门支持上下级与负责人。删除部门前必须把用户、合同、审批节点迁移到其他部门；改名可选择同步已关联记录。
+</div>
+
+<div class="card">
+  <div class="card-header"><i class="bi bi-building me-1"></i>部门列表</div>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle">
+      <thead class="table-light">
+        <tr>
+          <th>部门名称</th><th>编码</th><th>上级部门</th><th>负责人</th>
+          <th class="text-end">用户</th><th class="text-end">合同</th>
+          <th>状态</th><th class="text-end">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for d in departments %}
+        {% set refs = (d['user_count'] or 0) + (d['contract_count'] or 0) %}
+        <tr class="{% if not d['is_active'] %}text-muted{% endif %}">
+          <td class="group-name">
+            <i class="bi bi-building"></i>
+            <span style="padding-left: {{ 0 }}px">{{ d['name'] }}</span>
+          </td>
+          <td class="small text-muted">{{ d['code'] or '-' }}</td>
+          <td class="small">{{ d['parent_name'] or '-' }}</td>
+          <td class="small">{{ d['manager_name'] or '未设置' }}</td>
+          <td class="text-end num-strong">{{ d['user_count'] }}</td>
+          <td class="text-end num-strong">{{ d['contract_count'] }}</td>
+          <td>
+            {% if d['is_active'] %}<span class="badge bg-success-subtle text-success">启用</span>
+            {% else %}<span class="badge bg-secondary-subtle text-secondary">停用</span>{% endif %}
+          </td>
+          <td class="text-end">
+            {% if can_manage %}
+            <div class="btn-group btn-group-sm" role="group">
+              <a class="btn btn-outline-secondary" href="{{ url_for('departments.edit_department', department_id=d['id']) }}" data-modal data-modal-title="编辑部门">编辑</a>
+              <form method="post" action="{{ url_for('departments.toggle_department', department_id=d['id']) }}" class="d-inline">
+                <button type="submit" class="btn btn-outline-warning">{{ '停用' if d['is_active'] else '启用' }}</button>
+              </form>
+              <form method="post" action="{{ url_for('departments.delete_department', department_id=d['id']) }}" class="d-inline"
+                    data-confirm="确定删除部门「{{ d['name'] }}」？">
+                <select name="migrate_to" class="form-select form-select-sm d-inline-block w-auto" aria-label="迁移目标" {% if refs %}required{% endif %}>
+                  <option value="">迁移到…</option>
+                  <option value="__none__">无（清空）</option>
+                  {% for other, _depth in choices if other['id'] != d['id'] %}<option value="{{ other['id'] }}">{{ other['name'] }}</option>{% endfor %}
+                </select>
+                <button type="submit" class="btn btn-outline-danger">删除</button>
+              </form>
+            </div>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8"><div class="empty-hint py-4">暂无部门，点击右上角「新建部门」开始维护。</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

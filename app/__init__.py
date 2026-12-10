@@ -32,6 +32,8 @@ def create_app(config_class=Config):
     from .files import files_bp
     from .templates import templates_bp
     from .groups import groups_bp
+    from .departments import departments_bp
+    from .flows import flows_bp
     from .admin import admin_bp
 
     for blueprint in (
@@ -41,6 +43,8 @@ def create_app(config_class=Config):
         files_bp,
         templates_bp,
         groups_bp,
+        departments_bp,
+        flows_bp,
         admin_bp,
     ):
         app.register_blueprint(blueprint)

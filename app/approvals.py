@@ -15,24 +15,53 @@ def create_approval_instance(contract_id):
     """
     db = get_db()
     contract = db.execute(
-        "SELECT contract_type FROM contract WHERE id = ?", (contract_id,)
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
     ).fetchone()
     if contract is None:
         return None
 
-    chains = load_approval_chains()
-    configured = chains.get(contract["contract_type"]) or chains.get("default", [])
+    # Database-backed flows first; the legacy JSON file is a fallback for
+    # databases that somehow have no flow rows at all.
+    flow = db.execute(
+        "SELECT id FROM approval_flow WHERE contract_type = ? AND is_active = 1",
+        (contract["contract_type"],),
+    ).fetchone()
+    if flow is None:
+        flow = db.execute(
+            "SELECT id FROM approval_flow WHERE contract_type = 'default' AND is_active = 1"
+        ).fetchone()
 
     valid_nodes = []
-    for node_config in configured:
-        approver_id = resolve_approver(node_config, db)
-        if approver_id is None:
-            continue
-        valid_nodes.append((
-            node_config.get("name", "审批节点"),
-            node_config.get("role", ""),
-            approver_id,
-        ))
+    if flow is not None:
+        for node in db.execute(
+            "SELECT * FROM approval_flow_node WHERE flow_id = ? ORDER BY node_order, id",
+            (flow["id"],),
+        ).fetchall():
+            approver_id = resolve_approver(
+                {
+                    "node_name": node["node_name"],
+                    "approver_type": node["approver_type"],
+                    "approver_role": node["approver_role"],
+                    "department_id": node["department_id"],
+                },
+                db,
+                contract,
+            )
+            if approver_id is None:
+                continue
+            valid_nodes.append((node["node_name"], node["approver_type"], approver_id))
+    else:
+        chains = load_approval_chains()
+        configured = chains.get(contract["contract_type"]) or chains.get("default", [])
+        for node_config in configured:
+            approver_id = resolve_approver(node_config, db, contract)
+            if approver_id is None:
+                continue
+            valid_nodes.append((
+                node_config.get("name", "审批节点"),
+                node_config.get("role", ""),
+                approver_id,
+            ))
     if not valid_nodes:
         return None
 

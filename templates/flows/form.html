@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}{{ '设计审批流程' if flow and flow.id else '新建审批流程' }}{% endblock %}
+{% block content %}
+<div class="card form-card">
+  <form method="post" id="flowForm">
+    <div class="card-body">
+      <div class="form-section-title">01 · 流程信息</div>
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label class="form-label">流程名称 <span class="text-danger">*</span></label>
+          <input type="text" name="name" class="form-control" required
+                 value="{{ flow.get('name', '') if flow else '' }}">
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">适用合同类型 <span class="text-danger">*</span></label>
+          <input type="text" name="contract_type" class="form-control" required list="contractTypeOptions"
+                 value="{{ flow.get('contract_type', '') if flow else '' }}" placeholder="如：服务协议 / NDA / default">
+          <datalist id="contractTypeOptions">
+            <option value="default"><option value="服务协议"><option value="NDA"><option value="采购合同"><option value="劳动合同">
+          </datalist>
+          <div class="form-text">新建合同时选择的合同类型需与此一致；<code>default</code> 作为兜底流程。</div>
+        </div>
+        <div class="col-12">
+          <label class="form-label">流程说明</label>
+          <input type="text" name="description" class="form-control"
+                 value="{{ flow.get('description', '') if flow else '' }}" placeholder="可选，简要说明适用范围">
+        </div>
+        <div class="col-12">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" name="is_active" id="flowActive"
+                   {% if not flow or flow.get('is_active') %}checked{% endif %}>
+            <label class="form-check-label" for="flowActive">启用该流程</label>
+          </div>
+        </div>
+      </div>
+
+      <hr class="my-4">
+
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <div>
+          <div class="form-section-title mb-1">02 · 可视化审批节点</div>
+          <div class="small text-muted">从上到下依次审批。可调整顺序、增删节点。</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-primary" id="addNode"><i class="bi bi-plus-lg me-1"></i>添加节点</button>
+      </div>
+
+      <div id="flowNodes" class="flow-editor">
+        {% for node in nodes %}
+        <div class="flow-node">
+          <div class="flow-node-rail"><span class="flow-node-index">{{ loop.index }}</span></div>
+          <div class="flow-node-card">
+            <div class="row g-2 align-items-end">
+              <div class="col-md-4">
+                <label class="form-label small mb-1">节点名称</label>
+                <input type="text" class="form-control form-control-sm node-name" value="{{ node['node_name'] }}">
+              </div>
+              <div class="col-md-4">
+                <label class="form-label small mb-1">审批人来源</label>
+                <select class="form-select form-select-sm node-type">
+                  <option value="role" {% if node['approver_type'] == 'role' %}selected{% endif %}>按角色</option>
+                  <option value="department_manager" {% if node['approver_type'] == 'department_manager' %}selected{% endif %}>按部门负责人</option>
+                </select>
+              </div>
+              <div class="col-md-3 node-role-wrap">
+                <label class="form-label small mb-1">审批角色</label>
+                <select class="form-select form-select-sm node-role">
+                  {% for role in roles %}
+                  <option value="{{ role }}" {% if node['approver_role'] == role %}selected{% endif %}>{{ role_labels.get(role, role) }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-md-3 node-dept-wrap d-none">
+                <label class="form-label small mb-1">指定部门</label>
+                <select class="form-select form-select-sm node-dept">
+                  <option value="">合同所属部门</option>
+                  {% for d in departments %}
+                  <option value="{{ d['id'] }}" {% if node['department_id'] == d['id'] %}selected{% endif %}>{{ d['name'] }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-md-1">
+                <div class="btn-group btn-group-sm" role="group">
+                  <button type="button" class="btn btn-outline-secondary node-up" title="上移"><i class="bi bi-arrow-up"></i></button>
+                  <button type="button" class="btn btn-outline-secondary node-down" title="下移"><i class="bi bi-arrow-down"></i></button>
+                  <button type="button" class="btn btn-outline-danger node-remove" title="删除"><i class="bi bi-trash"></i></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      <input type="hidden" name="nodes_json" id="nodesJson" value="[]">
+    </div>
+    <div class="card-footer d-flex gap-2">
+      <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>保存流程</button>
+      <a href="{{ url_for('flows.list_flows') }}" class="btn btn-outline-secondary">取消</a>
+    </div>
+  </form>
+</div>
+
+<template id="nodeTemplate">
+  <div class="flow-node">
+    <div class="flow-node-rail"><span class="flow-node-index">1</span></div>
+    <div class="flow-node-card">
+      <div class="row g-2 align-items-end">
+        <div class="col-md-4">
+          <label class="form-label small mb-1">节点名称</label>
+          <input type="text" class="form-control form-control-sm node-name" placeholder="如：法务审核">
+        </div>
+        <div class="col-md-4">
+          <label class="form-label small mb-1">审批人来源</label>
+          <select class="form-select form-select-sm node-type">
+            <option value="role">按角色</option>
+            <option value="department_manager">按部门负责人</option>
+          </select>
+        </div>
+        <div class="col-md-3 node-role-wrap">
+          <label class="form-label small mb-1">审批角色</label>
+          <select class="form-select form-select-sm node-role">
+            {% for role in roles %}<option value="{{ role }}">{{ role_labels.get(role, role) }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-md-3 node-dept-wrap d-none">
+          <label class="form-label small mb-1">指定部门</label>
+          <select class="form-select form-select-sm node-dept">
+            <option value="">合同所属部门</option>
+            {% for d in departments %}<option value="{{ d['id'] }}">{{ d['name'] }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-md-1">
+          <div class="btn-group btn-group-sm" role="group">
+            <button type="button" class="btn btn-outline-secondary node-up" title="上移"><i class="bi bi-arrow-up"></i></button>
+            <button type="button" class="btn btn-outline-secondary node-down" title="下移"><i class="bi bi-arrow-down"></i></button>
+            <button type="button" class="btn btn-outline-danger node-remove" title="删除"><i class="bi bi-trash"></i></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const container = document.getElementById('flowNodes');
+  const template = document.getElementById('nodeTemplate');
+  const form = document.getElementById('flowForm');
+  const hidden = document.getElementById('nodesJson');
+
+  function refreshVisibility(node) {
+    const type = node.querySelector('.node-type').value;
+    node.querySelector('.node-role-wrap').classList.toggle('d-none', type !== 'role');
+    node.querySelector('.node-dept-wrap').classList.toggle('d-none', type !== 'department_manager');
+  }
+
+  function renumber() {
+    container.querySelectorAll('.flow-node').forEach((node, index) => {
+      node.querySelector('.flow-node-index').textContent = String(index + 1);
+    });
+  }
+
+  function bind(node) {
+    node.querySelector('.node-type').addEventListener('change', () => refreshVisibility(node));
+    node.querySelector('.node-remove').addEventListener('click', () => {
+      node.remove();
+      renumber();
+    });
+    node.querySelector('.node-up').addEventListener('click', () => {
+      const prev = node.previousElementSibling;
+      if (prev) { container.insertBefore(node, prev); renumber(); }
+    });
+    node.querySelector('.node-down').addEventListener('click', () => {
+      const next = node.nextElementSibling;
+      if (next) { container.insertBefore(next, node); renumber(); }
+    });
+    refreshVisibility(node);
+  }
+
+  document.getElementById('addNode').addEventListener('click', () => {
+    const node = template.content.firstElementChild.cloneNode(true);
+    container.appendChild(node);
+    bind(node);
+    renumber();
+  });
+
+  container.querySelectorAll('.flow-node').forEach(bind);
+  renumber();
+
+  form.addEventListener('submit', () => {
+    const nodes = Array.from(container.querySelectorAll('.flow-node')).map(node => ({
+      node_name: node.querySelector('.node-name').value.trim(),
+      approver_type: node.querySelector('.node-type').value,
+      approver_role: node.querySelector('.node-role').value,
+      department_id: node.querySelector('.node-dept').value
+    }));
+    hidden.value = JSON.stringify(nodes);
+  });
+})();
+</script>
+{% endblock %}

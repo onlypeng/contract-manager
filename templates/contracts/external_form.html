@@ -86,8 +86,11 @@
         </div>
         <div class="col-md-3">
           <label class="form-label">所属部门</label>
-          <input type="text" name="department" class="form-control"
-                 value="{{ form.get('department', '') or current_user['department'] or '' }}">
+          <input type="text" name="department" class="form-control" list="departmentOptions"
+                 value="{{ form.get('department', '') or current_user['department'] or '' }}" placeholder="从部门列表选择">
+          <datalist id="departmentOptions">
+            {% for name in department_options %}<option value="{{ name }}">{% endfor %}
+          </datalist>
         </div>
       </div>
 

@@ -28,9 +28,10 @@
           <td class="font-monospace small">{{ u['username'] }}</td>
           <td><strong>{{ u['display_name'] }}</strong></td>
           <td><span class="badge bg-light">{{ u['role'] }}</span></td>
-          <td>{{ u['department'] or '-' }}</td>
+          <td>{{ u['dept_name'] or u['department'] or '-' }}</td>
           <td>{% if u['is_active'] %}<span class="badge bg-success"><span class="status-dot"></span>启用</span>{% else %}<span class="badge bg-secondary">停用</span>{% endif %}</td>
           <td class="text-nowrap text-end">
+            <a class="btn btn-sm btn-link p-0" href="{{ url_for('admin.edit_user', user_id=u['id']) }}" data-modal data-modal-title="编辑用户">编辑</a>
             <form method="post" action="{{ url_for('admin.toggle_user', user_id=u['id']) }}" class="d-inline">
               <button type="submit" class="btn btn-sm btn-link p-0">{{ '停用' if u['is_active'] else '启用' }}</button>
             </form>

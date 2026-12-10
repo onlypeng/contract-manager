@@ -209,6 +209,45 @@
   </div>
 </div>
 
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-diagram-3 me-1"></i>审批流程进度</span>
+    {% if instance %}
+    <span class="small text-muted">
+      {% if instance['status'] == 'pending' %}进行中 · 当前第 {{ instance['current_node_order'] }} 节点
+      {% elif instance['status'] == 'approved' %}全部通过
+      {% elif instance['status'] == 'rejected' %}已退回
+      {% else %}{{ instance['status'] }}{% endif %}
+    </span>
+    {% endif %}
+  </div>
+  <div class="card-body">
+    {% if nodes %}
+    <div class="flow-timeline">
+      {% for n in nodes %}
+      {% set is_current = instance and instance['status'] == 'pending' and n['result'] == 'pending' and n['node_order'] == instance['current_node_order'] %}
+      {% set state_class = 'is-current' if is_current else ('is-' ~ n['result'] if n['result'] in ['approved', 'rejected', 'transferred'] else '') %}
+      {% set state_icon = 'clock-history' if is_current else ('check-circle-fill' if n['result'] == 'approved' else ('x-circle-fill' if n['result'] == 'rejected' else ('arrow-right-circle-fill' if n['result'] == 'transferred' else 'circle'))) %}
+      {% set state_label = '审批中' if is_current else ({'approved': '已通过', 'rejected': '已退回', 'transferred': '已转交', 'pending': '待处理'}.get(n['result'], n['result'])) %}
+      <div class="flow-timeline-node {{ state_class }}">
+        <div class="flow-timeline-rail"><div class="flow-timeline-icon"><i class="bi bi-{{ state_icon }}"></i></div></div>
+        <div class="flow-timeline-body">
+          <div class="flow-timeline-name">{{ n['node_name'] }} <span class="badge bg-light ms-1">{{ state_label }}</span></div>
+          <div class="flow-timeline-meta">
+            审批人：{{ n['approver_name'] or '-' }}
+            {% if n['acted_at'] %} · {{ n['acted_at'] }}{% endif %}
+          </div>
+          {% if n['comment'] %}<div class="flow-timeline-comment">{{ n['comment'] }}</div>{% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-hint py-3">尚未提交审批，暂无流程进度。</div>
+    {% endif %}
+  </div>
+</div>
+
 <div class="row g-3">
   <div class="col-lg-7">
     <div class="card h-100">

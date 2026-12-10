@@ -58,6 +58,26 @@ def _check_group(name, allowed, errors):
         errors.append(f"分组「{name}」不在有效分组中，请从下拉框选择或在分组管理中创建。")
 
 
+def _department_options(db):
+    """Active department names for the contract form's autocomplete list."""
+    return [
+        row["name"] for row in db.execute(
+            "SELECT name FROM department WHERE is_active = 1 "
+            "ORDER BY sort_order, name"
+        ).fetchall()
+    ]
+
+
+def _department_id(db, name):
+    """Link the (text) department value to its master row when one exists."""
+    if not name:
+        return None
+    row = db.execute(
+        "SELECT id FROM department WHERE name = ?", (name.strip(),)
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def _build_filters(user, args):
     """Translate query-string filters into a safe WHERE clause."""
     scope_sql, scope_params = visible_contract_where(user)
@@ -264,6 +284,7 @@ def new_contract():
                 flash(error, "danger")
             return render_template(
                 "contracts/form.html", contract=None, templates=templates,
+                department_options=_department_options(db),
                 form=form, status_labels=STATUS_LABELS,
                 group_options=group_choices(
                     db, current=form.get("group_name", "").strip(),
@@ -277,16 +298,17 @@ def new_contract():
         cursor = db.execute(
             """INSERT INTO contract
                  (contract_no, title, contract_type, counterparty, amount, currency,
-                  start_date, signed_date, end_date, owner_id, department,
+                  start_date, signed_date, end_date, owner_id, department, department_id,
                   template_id, group_name, status, original_location, remark,
                   created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)""",
             (
                 contract_no, title, contract_type, counterparty, amount,
                 form.get("currency", "CNY").strip() or "CNY",
                 start_date, signed_date, end_date,
                 current_user()["id"],
                 form.get("department", "").strip() or current_user()["department"],
+                _department_id(db, form.get("department", "").strip() or current_user()["department"]),
                 template_id,
                 form.get("group_name", "").strip() or None,
                 form.get("original_location", "").strip() or None,
@@ -303,6 +325,7 @@ def new_contract():
 
     return render_template(
         "contracts/form.html", contract=None, templates=templates,
+                department_options=_department_options(db),
         form={}, status_labels=STATUS_LABELS,
         group_options=group_choices(db, include_inactive=False),
     )
@@ -398,6 +421,7 @@ def new_external_contract():
                 flash(error, "danger")
             return render_template(
                 "contracts/external_form.html", form=form,
+                department_options=_department_options(db),
                 group_options=group_choices(
                     db, current=form.get("group_name", "").strip(),
                     include_inactive=False,
@@ -413,10 +437,10 @@ def new_external_contract():
         cursor = db.execute(
             """INSERT INTO contract
                  (contract_no, title, contract_type, counterparty, amount, currency,
-                  start_date, end_date, owner_id, department, template_id,
+                  start_date, end_date, owner_id, department, department_id, template_id,
                   source, group_name, status, signed_date, signer,
                   original_location, remark, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
                        'external', ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 contract_no, title, contract_type, counterparty, amount,
@@ -425,6 +449,7 @@ def new_external_contract():
                 end_date,
                 current_user()["id"],
                 form.get("department", "").strip() or current_user()["department"],
+                _department_id(db, form.get("department", "").strip() or current_user()["department"]),
                 form.get("group_name", "").strip() or None,
                 status,
                 signed_date,
@@ -462,6 +487,7 @@ def new_external_contract():
 
     return render_template(
         "contracts/external_form.html", form={}, group_options=group_options,
+        department_options=_department_options(db),
         status_labels=STATUS_LABELS,
     )
 
@@ -498,6 +524,7 @@ def edit_contract(contract_id):
                 flash(error, "danger")
             return render_template(
                 "contracts/form.html", contract=contract, templates=templates,
+                department_options=_department_options(db),
                 form=form, status_labels=STATUS_LABELS,
                 group_options=group_choices(
                     db, current=selected_group or contract["group_name"],
@@ -509,7 +536,7 @@ def edit_contract(contract_id):
             """UPDATE contract SET
                  title = ?, contract_type = ?, counterparty = ?, amount = ?,
                  currency = ?, start_date = ?, signed_date = ?, end_date = ?,
-                 department = ?, template_id = ?, group_name = ?,
+                 department = ?, department_id = ?, template_id = ?, group_name = ?,
                  original_location = ?, remark = ?, updated_at = ?
                WHERE id = ?""",
             (
@@ -517,6 +544,7 @@ def edit_contract(contract_id):
                 form.get("currency", "CNY").strip() or "CNY",
                 start_date, signed_date, end_date,
                 form.get("department", "").strip() or None,
+                _department_id(db, form.get("department", "").strip() or None),
                 form.get("template_id", type=int) or None,
                 form.get("group_name", "").strip() or None,
                 form.get("original_location", "").strip() or None,
@@ -532,6 +560,7 @@ def edit_contract(contract_id):
 
     return render_template(
         "contracts/form.html", contract=contract, templates=templates,
+                department_options=_department_options(db),
         form=dict(contract), status_labels=STATUS_LABELS,
         group_options=group_choices(
             db, current=contract["group_name"], include_inactive=False
