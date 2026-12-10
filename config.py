@@ -44,7 +44,10 @@ class Config:
     DAILY_SCAN_HOUR = int(os.environ.get("DAILY_SCAN_HOUR", "9"))
     DAILY_SCAN_MINUTE = int(os.environ.get("DAILY_SCAN_MINUTE", "0"))
 
-    # --- optional e-mail reminders --------------------------------------
+    # --- optional e-mail reminders (legacy fallback only) ----------------
+    # SMTP settings are normally managed in the admin UI and stored in the
+    # app_settings table. These env values are used only as a one-time default
+    # on installations that have never saved settings in the UI.
     SMTP_ENABLED = os.environ.get("SMTP_ENABLED", "0") == "1"
     SMTP_HOST = os.environ.get("SMTP_HOST", "")
     SMTP_PORT = int(os.environ.get("SMTP_PORT", "25"))

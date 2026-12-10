@@ -1,5 +1,7 @@
-"""Administration: users, roles and the operation audit log."""
-from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
+"""Administration: users, roles, e-mail settings and the operation audit log."""
+from flask import (
+    Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
+)
 
 from .db import get_db
 from .permissions import current_user, role_required
@@ -180,4 +182,107 @@ def logs():
             "date_from": date_from,
             "date_to": date_to,
         },
+    )
+
+
+def _settings_from_form(form, previous):
+    """Build a settings dict from the submitted form.
+
+    The password field is intentionally write-only: a blank value means
+    "keep the stored password", so it never leaks back into the page.
+    """
+    password = form.get("smtp_password", "").strip()
+    if not password:
+        password = previous.get("smtp_password", "")
+    try:
+        port = int(form.get("smtp_port", "25").strip() or 25)
+    except ValueError:
+        port = 25
+    return {
+        "smtp_enabled": 1 if form.get("smtp_enabled") else 0,
+        "smtp_host": form.get("smtp_host", "").strip(),
+        "smtp_port": port,
+        "smtp_user": form.get("smtp_user", "").strip(),
+        "smtp_password": password,
+        "smtp_from": form.get("smtp_from", "").strip(),
+        "reminder_recipients": form.get("reminder_recipients", "").strip(),
+        "use_tls": 1 if form.get("use_tls") else 0,
+    }
+
+
+def _save_settings(values):
+    db = get_db()
+    db.execute(
+        """INSERT INTO app_settings
+             (id, smtp_enabled, smtp_host, smtp_port, smtp_user, smtp_password,
+              smtp_from, reminder_recipients, use_tls, updated_at, updated_by)
+           VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             smtp_enabled = excluded.smtp_enabled,
+             smtp_host = excluded.smtp_host,
+             smtp_port = excluded.smtp_port,
+             smtp_user = excluded.smtp_user,
+             smtp_password = excluded.smtp_password,
+             smtp_from = excluded.smtp_from,
+             reminder_recipients = excluded.reminder_recipients,
+             use_tls = excluded.use_tls,
+             updated_at = excluded.updated_at,
+             updated_by = excluded.updated_by""",
+        (
+            values["smtp_enabled"], values["smtp_host"], values["smtp_port"],
+            values["smtp_user"], values["smtp_password"], values["smtp_from"],
+            values["reminder_recipients"], values["use_tls"], now_str(),
+            current_user()["id"],
+        ),
+    )
+    db.commit()
+
+
+@admin_bp.route("/admin/email-settings", methods=["GET", "POST"])
+@role_required("admin")
+def email_settings():
+    """Maintain SMTP settings in the database instead of environment variables."""
+    from .reminders import get_email_settings, parse_recipients, send_email
+
+    db = get_db()
+    previous = get_email_settings(current_app)
+
+    if request.method == "POST":
+        action = request.form.get("action", "save")
+        values = _settings_from_form(request.form, previous)
+
+        if action == "test":
+            # Persist first so the test uses exactly what is on screen, then
+            # send to an optional override address (or the saved recipients).
+            _save_settings(values)
+            override = request.form.get("test_recipient", "").strip()
+            recipients = [override] if override else parse_recipients(
+                values["reminder_recipients"]
+            )
+            ok, message = send_email(
+                current_app,
+                values,
+                "合同管理系统 - 邮件配置测试",
+                "这是一封来自合同管理系统的测试邮件。\n收到此邮件说明 SMTP 配置正确。",
+                recipients,
+            )
+            log_action(
+                "settings", "test_email",
+                detail=f"测试邮件发送{'成功' if ok else '失败'}：{message}",
+            )
+            flash(f"测试邮件{('发送成功' if ok else '发送失败：' + message)}。",
+                  "success" if ok else "danger")
+        else:
+            _save_settings(values)
+            log_action("settings", "update", detail="更新邮件/SMTP 设置")
+            flash("邮件设置已保存。", "success")
+        return redirect(url_for("admin.email_settings"))
+
+    settings = get_email_settings(current_app)
+    return render_template(
+        "admin/email_settings.html",
+        settings=settings,
+        has_saved=db.execute(
+            "SELECT 1 FROM app_settings WHERE id = 1"
+        ).fetchone() is not None,
     )

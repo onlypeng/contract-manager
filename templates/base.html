@@ -36,6 +36,7 @@
           <a class="nav-link dropdown-toggle" href="#" data-nav="admin" role="button" data-bs-toggle="dropdown"><i class="bi bi-sliders2"></i>系统管理</a>
           <ul class="dropdown-menu">
             <li><a class="dropdown-item" href="{{ url_for('admin.users') }}"><i class="bi bi-people me-2"></i>用户与角色</a></li>
+            <li><a class="dropdown-item" href="{{ url_for('admin.email_settings') }}"><i class="bi bi-envelope-gear me-2"></i>邮件设置</a></li>
             <li><a class="dropdown-item" href="{{ url_for('admin.logs') }}"><i class="bi bi-clock-history me-2"></i>操作日志</a></li>
           </ul>
         </li>

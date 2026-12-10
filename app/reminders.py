@@ -1,6 +1,6 @@
 """Daily expiry / sealed-scan reminder scan and optional e-mail delivery."""
 import smtplib
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from email.message import EmailMessage
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -9,6 +9,102 @@ from .db import get_db
 from .utils import now_str
 
 _scheduler = None
+
+# Defaults used only when a fresh database has no saved settings yet. They can
+# be overridden by environment variables (legacy deployments); once the admin
+# saves settings in the UI the database is the single source of truth.
+EMAIL_DEFAULTS = {
+    "smtp_enabled": False,
+    "smtp_host": "",
+    "smtp_port": 25,
+    "smtp_user": "",
+    "smtp_password": "",
+    "smtp_from": "contracts@example.com",
+    "reminder_recipients": "",
+    "use_tls": False,
+}
+
+
+def get_email_settings(app):
+    """Return SMTP settings from app_settings, falling back to env config.
+
+    The fallback keeps existing installations working before the admin has
+    visited the new settings page. No write happens here — saving is explicit.
+    """
+    row = get_db().execute("SELECT * FROM app_settings WHERE id = 1").fetchone()
+    cfg = app.config
+    if row is None:
+        settings = dict(EMAIL_DEFAULTS)
+        settings.update(
+            smtp_enabled=bool(cfg.get("SMTP_ENABLED", False)),
+            smtp_host=cfg.get("SMTP_HOST", ""),
+            smtp_port=int(cfg.get("SMTP_PORT", 25) or 25),
+            smtp_user=cfg.get("SMTP_USER", ""),
+            smtp_password=cfg.get("SMTP_PASSWORD", ""),
+            smtp_from=cfg.get("SMTP_FROM", "contracts@example.com"),
+            reminder_recipients=cfg.get("REMINDER_RECIPIENTS", ""),
+        )
+        return settings
+    return {
+        "smtp_enabled": bool(row["smtp_enabled"]),
+        "smtp_host": row["smtp_host"] or "",
+        "smtp_port": int(row["smtp_port"] or 25),
+        "smtp_user": row["smtp_user"] or "",
+        "smtp_password": row["smtp_password"] or "",
+        "smtp_from": row["smtp_from"] or "contracts@example.com",
+        "reminder_recipients": row["reminder_recipients"] or "",
+        "use_tls": bool(row["use_tls"]),
+        "updated_at": row["updated_at"],
+        "updated_by": row["updated_by"],
+    }
+
+
+def parse_recipients(value):
+    """Split a comma/semicolon/newline separated recipient string."""
+    for sep in (",", ";", "\n"):
+        value = value.replace(sep, " ")
+    return [item for item in value.split() if item]
+
+
+def send_email(app, settings, subject, body, recipients=None):
+    """Send one plain-text e-mail. Returns (ok, message).
+
+    Port 465 uses implicit SSL; otherwise STARTTLS is applied when use_tls is
+    enabled. Authentication is attempted only when a username is configured.
+    """
+    recipients = recipients if recipients is not None else parse_recipients(
+        settings.get("reminder_recipients", "")
+    )
+    if not recipients:
+        return False, "未配置收件人"
+    if not settings.get("smtp_host"):
+        return False, "未配置 SMTP 服务器地址"
+
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = settings.get("smtp_from") or "contracts@example.com"
+    message["To"] = ", ".join(recipients)
+    message.set_content(body)
+
+    host = settings["smtp_host"]
+    port = int(settings.get("smtp_port") or 25)
+    try:
+        if port == 465:
+            smtp = smtplib.SMTP_SSL(host, port, timeout=10)
+        else:
+            smtp = smtplib.SMTP(host, port, timeout=10)
+        with smtp:
+            if settings.get("use_tls") and port != 465:
+                smtp.starttls()
+            if settings.get("smtp_user"):
+                smtp.login(
+                    settings["smtp_user"], settings.get("smtp_password", "")
+                )
+            smtp.send_message(message)
+        return True, "已发送"
+    except Exception as exc:
+        app.logger.exception("Failed to send e-mail")
+        return False, f"发送失败：{exc}"
 
 
 def scan_due_contracts():
@@ -85,13 +181,10 @@ def run_all_scans():
 
 def maybe_send_email(app):
     """Send one digest of pending reminders when SMTP is configured."""
-    if not app.config.get("SMTP_ENABLED"):
+    settings = get_email_settings(app)
+    if not settings["smtp_enabled"]:
         return
-    recipients = [
-        item.strip()
-        for item in app.config.get("REMINDER_RECIPIENTS", "").split(",")
-        if item.strip()
-    ]
+    recipients = parse_recipients(settings["reminder_recipients"])
     if not recipients:
         return
 
@@ -120,31 +213,20 @@ def maybe_send_email(app):
         f"[{labels.get(row['reminder_type'], row['reminder_type'])}]  {row['remind_at']}"
         for row in pending
     ]
-    message = EmailMessage()
-    message["Subject"] = "合同到期与盖章件提醒"
-    message["From"] = app.config.get("SMTP_FROM", "contracts@example.com")
-    message["To"] = ", ".join(recipients)
-    message.set_content("以下合同需要关注：\n\n" + "\n".join(lines))
-
-    try:
-        with smtplib.SMTP(
-            app.config.get("SMTP_HOST", ""),
-            app.config.get("SMTP_PORT", 25),
-            timeout=10,
-        ) as smtp:
-            if app.config.get("SMTP_USER"):
-                smtp.login(
-                    app.config["SMTP_USER"], app.config.get("SMTP_PASSWORD", "")
-                )
-            smtp.send_message(message)
+    ok, _ = send_email(
+        app,
+        settings,
+        "合同到期与盖章件提醒",
+        "以下合同需要关注：\n\n" + "\n".join(lines),
+        recipients,
+    )
+    if ok:
         placeholders = ",".join("?" for _ in pending)
         db.execute(
             f"UPDATE reminder SET status = 'sent' WHERE id IN ({placeholders})",
             [row["id"] for row in pending],
         )
         db.commit()
-    except Exception:
-        app.logger.exception("Failed to send reminder e-mail")
 
 
 def init_scheduler(app):

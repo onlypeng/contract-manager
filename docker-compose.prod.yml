@@ -28,14 +28,8 @@ services:
       DAILY_SCAN_HOUR: "9"
       DAILY_SCAN_MINUTE: "0"
       TZ: Asia/Shanghai
-      # Optional e-mail reminders
-      SMTP_ENABLED: ${SMTP_ENABLED:-0}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-25}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-contracts@example.com}
-      REMINDER_RECIPIENTS: ${REMINDER_RECIPIENTS:-}
+      # E-mail / SMTP settings are configured in the admin UI and stored in
+      # the database — no environment variables needed.
     ports:
       - "8000:8000"
     healthcheck:

@@ -174,6 +174,22 @@ CREATE TABLE IF NOT EXISTS reminder (
   FOREIGN KEY (contract_id) REFERENCES contract(id)
 );
 CREATE INDEX IF NOT EXISTS idx_reminder_contract_type ON reminder(contract_id, reminder_type);
+
+-- 应用设置（单行键值表）。邮件/SMTP 配置在后台维护，不依赖环境变量。
+CREATE TABLE IF NOT EXISTS app_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  smtp_enabled INTEGER NOT NULL DEFAULT 0,
+  smtp_host TEXT NOT NULL DEFAULT '',
+  smtp_port INTEGER NOT NULL DEFAULT 25,
+  smtp_user TEXT NOT NULL DEFAULT '',
+  smtp_password TEXT NOT NULL DEFAULT '',
+  smtp_from TEXT NOT NULL DEFAULT '',
+  reminder_recipients TEXT NOT NULL DEFAULT '',
+  use_tls INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT,
+  updated_by INTEGER,
+  FOREIGN KEY (updated_by) REFERENCES user(id)
+);
 """
 
 
