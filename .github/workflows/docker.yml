@@ -64,10 +64,21 @@ jobs:
       # NOTE: a package cannot be made private again once it is public.
       - name: Make GHCR package public
         if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fsS -X PATCH \
-            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -d '{"visibility":"public"}' \
-            "https://api.github.com/user/packages/container/${{ github.event.repository.name }}"
+          set +e
+          PKG="${{ github.event.repository.name }}"
+          OWNER="${{ github.repository_owner }}"
+          for url in \
+            "https://api.github.com/users/${OWNER}/packages/container/${PKG}" \
+            "https://api.github.com/user/packages/container/${PKG}" \
+            "https://api.github.com/users/${OWNER}/packages/container/${PKG}/visibility"; do
+            code=$(curl -s -o /tmp/resp -w "%{http_code}" -X PATCH \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -d '{"visibility":"public"}' "$url")
+            echo "PATCH ${url} => HTTP ${code}"
+            head -c 200 /tmp/resp; echo
+          done
