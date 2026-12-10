@@ -4,9 +4,9 @@ Usage:
     python seed.py                 # create missing users
     SEED_RESET=1 python seed.py    # also reset seeded users to default passwords
 
-Fresh installations are seeded automatically at startup (see
-``app.db.ensure_default_users``). This script is for adding back demo accounts
-on an existing database.
+On a fresh database the app automatically creates ONLY ``admin`` at startup
+(see ``app.db.ensure_default_users``). Run this script to add the demo accounts
+(legal, zhangsan, finance, viewer) on an existing database.
 
 Default accounts (change them in production):
     admin / Admin@123      (admin)

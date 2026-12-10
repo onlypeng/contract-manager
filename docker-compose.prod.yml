@@ -8,8 +8,9 @@
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
 #
-# First start creates login accounts automatically. Without ADMIN_PASSWORD the
-# demo accounts (admin/Admin@123, ...) are created — change them immediately.
+# First start creates ONLY the admin account automatically (Admin@123 unless
+# ADMIN_PASSWORD is set). Other demo accounts are not created — add them with
+# `python seed.py` inside the container if needed. Change the password at once.
 #
 # The app listens directly on port 8000 — no reverse proxy included.
 # Data lives in ./data and ./uploads and survives container recreation.
@@ -32,9 +33,10 @@ services:
       DAILY_SCAN_HOUR: "9"
       DAILY_SCAN_MINUTE: "0"
       TZ: Asia/Shanghai
-      # First-run accounts. When ADMIN_PASSWORD is set, ONLY `admin` is created
-      # with that password (no weak demo accounts) — recommended for public hosts.
-      # Leave blank to create all five demo accounts (admin/Admin@123, ...).
+      # First-run account: ONLY `admin` is auto-created. Set a strong password
+      # for public hosts; leave blank to use the default Admin@123.
+      # Other demo accounts (legal/zhangsan/finance/viewer) are never created
+      # automatically — run `python seed.py` in the container to add them.
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SEED_AUTO: ${SEED_AUTO:-1}
       # E-mail / SMTP settings are configured in the admin UI and stored in

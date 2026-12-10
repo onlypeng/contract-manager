@@ -193,8 +193,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 """
 
 
-# Accounts for a brand-new installation. Shared with seed.py so the CLI seed
-# script and automatic first-run seeding can never drift apart.
+# Demo accounts used only by the optional `python seed.py` CLI. Automatic
+# first-run seeding deliberately creates ONLY the admin account.
 DEFAULT_USERS = (
     ("admin", "Admin@123", "系统管理员", "admin", "管理层"),
     ("legal", "Legal@123", "李法务", "legal", "法务部"),
@@ -210,9 +210,9 @@ def ensure_default_users(conn):
     Docker deployments mount empty ``data/`` volumes, so without this the app
     starts with an empty ``user`` table and every default credential fails.
 
-    * ``ADMIN_PASSWORD`` set -> create ONLY ``admin`` with that password.
-      Recommended for public deployments: no weak demo accounts are shipped.
-    * ``SEED_AUTO=0`` -> skip automatic seeding entirely.
+    Only the ``admin`` account is created automatically — never the weak demo
+    accounts. Set ``ADMIN_PASSWORD`` to override its default password, or leave
+    it unset to use ``Admin@123``. ``SEED_AUTO=0`` disables seeding entirely.
 
     Returns True when accounts were created.
     """
@@ -224,12 +224,8 @@ def ensure_default_users(conn):
     # Lazy import: app.utils imports get_db from this module.
     from .utils import hash_password, now_str
 
-    admin_password = os.environ.get("ADMIN_PASSWORD", "").strip()
-    users = (
-        [("admin", admin_password, "系统管理员", "admin", "管理层")]
-        if admin_password
-        else DEFAULT_USERS
-    )
+    admin_password = os.environ.get("ADMIN_PASSWORD", "").strip() or "Admin@123"
+    users = [("admin", admin_password, "系统管理员", "admin", "管理层")]
     created_at = now_str()
     for username, password, display_name, role, department in users:
         conn.execute(
@@ -311,7 +307,8 @@ def init_db(app=None):
                 else "admin / Admin@123"
             )
             print(
-                "[contract-manager] Fresh database initialized. Login: " + hint,
+                "[contract-manager] Fresh database: admin account created. "
+                "Login: " + hint,
                 flush=True,
             )
     finally:
