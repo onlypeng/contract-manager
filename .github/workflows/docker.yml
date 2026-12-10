@@ -60,25 +60,36 @@ jobs:
 
       # Keep the source repository private, but make the GHCR package public
       # so images can be pulled without docker login (also enables CN mirrors).
-      # Idempotent: setting an already-public package to public is a no-op.
-      # NOTE: a package cannot be made private again once it is public.
+      # Requires a PAT with `write:packages` stored as repo secret GH_PAT —
+      # the built-in GITHUB_TOKEN cannot change package visibility (returns 404).
+      # Idempotent. NOTE: a package cannot be made private again once public.
       - name: Make GHCR package public
         if: github.event_name != 'pull_request'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_PAT: ${{ secrets.GH_PAT }}
         run: |
-          set +e
+          if [ -z "${GH_PAT}" ]; then
+            echo "GH_PAT secret not set — skipping visibility update."
+            exit 0
+          fi
           PKG="${{ github.event.repository.name }}"
-          OWNER="${{ github.repository_owner }}"
-          for url in \
-            "https://api.github.com/users/${OWNER}/packages/container/${PKG}" \
-            "https://api.github.com/user/packages/container/${PKG}" \
-            "https://api.github.com/users/${OWNER}/packages/container/${PKG}/visibility"; do
-            code=$(curl -s -o /tmp/resp -w "%{http_code}" -X PATCH \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
+          BODY='{"visibility":"public"}'
+          ok=0
+          for spec in \
+            "PUT|https://api.github.com/user/packages/container/${PKG}/visibility" \
+            "PATCH|https://api.github.com/user/packages/container/${PKG}"; do
+            method="${spec%%|*}"; url="${spec#*|}"
+            code=$(curl -s -o /tmp/resp -w "%{http_code}" -X "${method}" \
+              -H "Authorization: Bearer ${GH_PAT}" \
               -H "Accept: application/vnd.github+json" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
-              -d '{"visibility":"public"}' "$url")
-            echo "PATCH ${url} => HTTP ${code}"
+              -d "${BODY}" "$url")
+            echo "${method} ${url} => HTTP ${code}"
+            if [ "${code}" -ge 200 ] && [ "${code}" -lt 300 ]; then ok=1; break; fi
             head -c 200 /tmp/resp; echo
           done
+          if [ "${ok}" -ne 1 ]; then
+            echo "::error::Could not make package public. Ensure GH_PAT has write:packages scope."
+            exit 1
+          fi
+          echo "Package is now public."
