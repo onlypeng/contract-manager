@@ -57,3 +57,17 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Keep the source repository private, but make the GHCR package public
+      # so images can be pulled without docker login (also enables CN mirrors).
+      # Idempotent: setting an already-public package to public is a no-op.
+      # NOTE: a package cannot be made private again once it is public.
+      - name: Make GHCR package public
+        if: github.event_name != 'pull_request'
+        run: |
+          curl -fsS -X PUT \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -d '{"visibility":"public"}' \
+            "https://api.github.com/user/packages/container/${{ github.event.repository.name }}/visibility"
