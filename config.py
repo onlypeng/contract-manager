@@ -22,7 +22,8 @@ class Config:
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", UPLOAD_DIR)
 
     # --- uploads ---------------------------------------------------------
-    # Nginx client_max_body_size must be set to the same value in production.
+    # Max upload size enforced by Flask. If you put an external reverse proxy
+    # in front of the app, set its body-size limit to the same 20 MiB value.
     MAX_CONTENT_LENGTH = 20 * 1024 * 1024  # 20 MiB
     ALLOWED_EXTENSIONS = {"pdf", "jpg", "jpeg", "png"}
     ALLOWED_MIME_TYPES = {

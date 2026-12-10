@@ -7,9 +7,7 @@
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
 #
-# Optional HTTPS/HTTP reverse proxy (nginx.conf, 20 MiB upload limit):
-#   docker compose -f docker-compose.prod.yml --profile with-nginx up -d
-#
+# The app listens directly on port 8000 — no reverse proxy included.
 # Data lives in ./data and ./uploads and survives container recreation.
 
 services:
@@ -39,7 +37,6 @@ services:
       SMTP_FROM: ${SMTP_FROM:-contracts@example.com}
       REMINDER_RECIPIENTS: ${REMINDER_RECIPIENTS:-}
     ports:
-      # Direct access. If you use the nginx profile, tighten to 127.0.0.1:8000:8000
       - "8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/login', timeout=3)"]
@@ -47,25 +44,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-  nginx:
-    image: nginx:alpine
-    container_name: contract-manager-nginx
-    ports:
-      - "80:80"
-    volumes:
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
-    depends_on:
-      app:
-        condition: service_healthy
-    profiles:
-      - with-nginx
     restart: unless-stopped
     logging:
       driver: json-file
