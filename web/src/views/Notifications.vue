@@ -1,8 +1,8 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api } from "../api";
+import { api, refreshUnread } from "../api";
 
 const router = useRouter();
 const loading = ref(false);
@@ -18,7 +18,6 @@ const filtered = computed(() => {
   const keyword = query.keyword.trim().toLowerCase();
   return items.value.filter((item) => {
     if (query.unreadOnly && item.is_read) return false;
-    if (query.type !== "all" && item.notify_type !== query.type) return false;
     if (!keyword) return true;
     return (
       (item.title || "").toLowerCase().includes(keyword) ||
@@ -28,10 +27,18 @@ const filtered = computed(() => {
   });
 });
 
+function searchPath() {
+  const params = new URLSearchParams();
+  if (query.type !== "all") params.set("type", query.type);
+  if (query.unreadOnly) params.set("unread", "1");
+  const qs = params.toString();
+  return `/notifications${qs ? `?${qs}` : ""}`;
+}
+
 async function load() {
   loading.value = true;
   try {
-    const response = await api.get("/notifications");
+    const response = await api.get(searchPath());
     items.value = response.data.items || [];
     unreadCount.value = response.data.unread_count || 0;
     unreadTodos.value = response.data.unread_todos || 0;
@@ -50,6 +57,7 @@ async function markRead(row) {
     row.read_at = new Date().toISOString().slice(0, 19).replace("T", " ");
     unreadCount.value = Math.max(0, unreadCount.value - 1);
     if (isTodo(row)) unreadTodos.value = Math.max(0, unreadTodos.value - 1);
+    await refreshUnread();
   } catch (error) {
     ElMessage.error(error.message);
   }
@@ -60,7 +68,7 @@ async function markAll() {
   try {
     const response = await api.post("/notifications/read-all", {});
     ElMessage.success(response.message);
-    await load();
+    await Promise.all([load(), refreshUnread()]);
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -68,16 +76,17 @@ async function markAll() {
   }
 }
 
-function openContract(row) {
-  markRead(row);
+async function openContract(row) {
+  await markRead(row);
   if (row.contract_id) router.push(`/contracts/${row.contract_id}`);
 }
 
-function goApprovals(row) {
-  markRead(row);
+async function goApprovals(row) {
+  await markRead(row);
   router.push("/approvals");
 }
 
+watch(() => [query.type, query.unreadOnly], load);
 onMounted(load);
 </script>
 

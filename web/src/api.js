@@ -9,6 +9,12 @@ export const session = reactive({
   loading: false,
 });
 
+// Shared, reactive unread counters so every screen sees badge updates the
+// moment a notification is produced or acknowledged, without waiting for the
+// header's periodic poll.
+export const unread = reactive({ count: 0, todos: 0 });
+
+
 function setToken(token) {
   session.token = token || "";
   if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -19,7 +25,21 @@ export function logout(redirect = true) {
   setToken("");
   session.user = null;
   session.meta = null;
+  unread.count = 0;
+  unread.todos = 0;
   if (redirect) window.location.assign("/login");
+}
+
+/** Refresh the shared unread counters (safe to call from any screen). */
+export async function refreshUnread() {
+  if (!session.token) return;
+  try {
+    const data = await api.get("/notifications/unread-count");
+    unread.count = data.data.count || 0;
+    unread.todos = data.data.todos || 0;
+  } catch (error) {
+    // Badge refresh is best-effort.
+  }
 }
 
 export function withToken(path) {
@@ -98,6 +118,8 @@ export async function loadBootstrap(force = false) {
     const data = await api.get("/meta/bootstrap");
     session.meta = data.data;
     session.user = data.data.user;
+    unread.count = data.data.unread_notifications || 0;
+    unread.todos = data.data.unread_todos || 0;
     return session.meta;
   } finally {
     session.loading = false;

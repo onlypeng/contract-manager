@@ -928,6 +928,9 @@ def terminate_contract(contract_id):
         (now_str(), contract_id),
     )
     db.commit()
+    # Drop stale todo reminders if the flow is still pending at termination.
+    from .notifications import clear_todos_for_contract
+    clear_todos_for_contract(db, contract_id)
     log_action("contract", "terminate", object_id=contract_id,
                contract_id=contract_id, detail=f"终止合同，原因：{reason}")
     flash("合同已终止。", "success")

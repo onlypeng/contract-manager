@@ -5,7 +5,7 @@ from ..approvals import advance_instance
 from ..db import get_db
 from ..notifications import (
     notify_approval_completed, prepare_recipients, read_recipient_selection,
-    save_recipient_selection,
+    save_recipient_selection, sync_todo_notifications,
 )
 from ..utils import log_action, now_str
 from ._helpers import (
@@ -163,8 +163,7 @@ def approve(node_id):
         delivery = None
         if recipients["user_ids"] or recipients["emails_all"]:
             delivery = notify_approval_completed(
-                current_app._get_current_object(),
-                contract, instance["id"], recipients, saved_message,
+                current_app, contract, instance["id"], recipients, saved_message,
             )
 
         message = "审批全部通过，合同已进入「已通过」状态。"
@@ -215,7 +214,6 @@ def reject(node_id):
     )
     db.commit()
     # Clear any outstanding todo reminder since the flow has ended.
-    from ..notifications import sync_todo_notifications
     sync_todo_notifications(db, instance["id"])
     log_action("contract", "reject", object_id=node_id,
                contract_id=contract["id"],

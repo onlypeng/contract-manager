@@ -227,7 +227,7 @@ def ensure_todo_notification(db, contract, instance, node):
     makes repeated calls safe, so flow re-syncs never produce duplicates.
     """
     approver = db.execute(
-        "SELECT id, display_name FROM user WHERE id = ?",
+        "SELECT id FROM user WHERE id = ? AND is_active = 1",
         (node["approver_id"],),
     ).fetchone()
     if approver is None:
@@ -300,3 +300,18 @@ def sync_todo_notifications(db, instance_id):
         created = ensure_todo_notification(db, contract, instance, active_node)
     db.commit()
     return {"cleared": cleared, "created": created}
+
+
+def clear_todos_for_contract(db, contract_id):
+    """Mark every unread todo for a contract as read.
+
+    Used when a contract leaves the approval lifecycle mid-flow (e.g. it is
+    terminated while still approving) so stale reminders never linger.
+    """
+    cursor = db.execute(
+        "UPDATE notification SET is_read = 1, read_at = ? "
+        "WHERE contract_id = ? AND notify_type = 'approval_todo' AND is_read = 0",
+        (now_str(), contract_id),
+    )
+    db.commit()
+    return cursor.rowcount

@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api } from "../api";
+import { api, refreshUnread } from "../api";
 
 const router = useRouter();
 const loading = ref(false);
@@ -50,7 +50,7 @@ function open(node, action) {
   form.to_username = "";
   form.notify_user_ids = [...(node.notify_user_ids || [])];
   form.notify_emails = [...(node.notify_emails || [])];
-  form.notify_message = "";
+  form.notify_message = node.notify_message || "";
   dialogOpen.value = true;
 }
 
@@ -77,7 +77,9 @@ async function submit() {
     const response = await api.post(path, payload);
     ElMessage.success(response.message);
     dialogOpen.value = false;
-    await load();
+    // The current user's own todo is cleared by this action; refresh the
+    // shared badge immediately instead of waiting for the header poll.
+    await Promise.all([load(), refreshUnread()]);
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {

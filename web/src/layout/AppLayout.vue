@@ -2,13 +2,13 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessageBox, ElNotification } from "element-plus";
-import { api, session, logout } from "../api";
+import { session, unread, logout, refreshUnread } from "../api";
 
 const route = useRoute();
 const router = useRouter();
 const collapsed = ref(false);
-const unreadCount = ref(0);
-const unreadTodos = ref(0);
+const unreadCount = computed(() => unread.count);
+const unreadTodos = computed(() => unread.todos);
 let unreadTimer = null;
 let notifiedTodos = null; // last todo count we popped a notification for
 
@@ -45,28 +45,22 @@ function go(path) {
 }
 
 async function loadUnread(notify = false) {
-  try {
-    const response = await api.get("/notifications/unread-count");
-    const todos = response.data.todos || 0;
-    const previous = notifiedTodos;
-    unreadCount.value = response.data.count || 0;
-    unreadTodos.value = todos;
+  const previous = notifiedTodos;
+  await refreshUnread();
+  const todos = unread.todos;
 
-    // Pop a reminder the moment approval reaches the current user. Skip the
-    // very first load so a fresh login doesn't spam an alert for old items.
-    if (notify && previous !== null && todos > previous) {
-      ElNotification({
-        title: "新的待审批提醒",
-        message: `你有 ${todos} 条合同等待审批，请及时处理。`,
-        type: "warning",
-        duration: 6000,
-        onClick: () => router.push("/approvals"),
-      });
-    }
-    notifiedTodos = todos;
-  } catch (error) {
-    // Ignore badge refresh failures; navigation still works.
+  // Pop a reminder the moment approval reaches the current user. Skip the
+  // very first load so a fresh login doesn't spam an alert for old items.
+  if (notify && previous !== null && todos > previous) {
+    ElNotification({
+      title: "新的待审批提醒",
+      message: `你有 ${todos} 条合同等待审批，请及时处理。`,
+      type: "warning",
+      duration: 6000,
+      onClick: () => router.push("/approvals"),
+    });
   }
+  notifiedTodos = todos;
 }
 
 onMounted(() => {

@@ -20,7 +20,9 @@ from ..db import get_db
 from ..dictionaries import dict_default, dict_label, dict_options
 from ..files import has_current_sealed_scan, save_contract_file
 from ..groups import active_group_names, group_choices
-from ..notifications import read_recipient_selection, resolve_recipient_ids
+from ..notifications import (
+    clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids,
+)
 from ..permissions import (
     can_edit_contract, can_manage_contract, can_view_contract,
 )
@@ -475,6 +477,9 @@ def terminate_contract(contract_id):
         (now_str(), contract_id),
     )
     db.commit()
+    # A contract may be terminated while an approval flow is still pending;
+    # drop any unread todo reminders so they don't linger for approvers.
+    clear_todos_for_contract(db, contract_id)
     log_action("contract", "terminate", object_id=contract_id,
                contract_id=contract_id, detail=f"终止合同，原因：{reason}")
     return ok({"status": "terminated"}, message="合同已终止。")

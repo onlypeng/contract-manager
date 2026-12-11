@@ -2,6 +2,7 @@
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
 from .db import get_db
+from .notifications import sync_todo_notifications
 from .permissions import current_user, login_required
 from .utils import load_approval_chains, log_action, now_str, resolve_approver
 
@@ -83,7 +84,6 @@ def create_approval_instance(contract_id):
     db.commit()
 
     # Immediately remind the first approver that a contract awaits them.
-    from .notifications import sync_todo_notifications
     sync_todo_notifications(db, instance_id)
     return instance_id
 
@@ -113,7 +113,6 @@ def advance_instance(instance_id):
             )
             db.commit()
             # No active node remains: clear any outstanding todo reminders.
-            from .notifications import sync_todo_notifications
             sync_todo_notifications(db, instance_id)
         return all_approved
 
@@ -123,7 +122,6 @@ def advance_instance(instance_id):
     )
     db.commit()
     # Remind the approver of the newly-active node.
-    from .notifications import sync_todo_notifications
     sync_todo_notifications(db, instance_id)
     return False
 
@@ -264,7 +262,6 @@ def reject(node_id):
     )
     db.commit()
     # Flow ended with a rejection: clear the outstanding todo reminder.
-    from .notifications import sync_todo_notifications
     sync_todo_notifications(db, instance["id"])
     log_action("contract", "reject", object_id=node_id,
                contract_id=contract["id"],

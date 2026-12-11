@@ -3,10 +3,11 @@ from ..db import get_db
 from ..notifications import notify_count, todo_unread_count
 from ..utils import now_str
 from ._helpers import (
-    api_bp, api_login_required, arg_int, as_list, fail, ok, resolve_user,
+    api_bp, api_login_required, arg, arg_int, as_list, fail, ok, resolve_user,
 )
 
 LIMIT = 200
+VALID_TYPES = {"approval_todo", "approval_completed"}
 
 
 @api_bp.get("/notifications")
@@ -15,17 +16,25 @@ def list_notifications():
     db = get_db()
     user = resolve_user()
     unread_only = arg_int("unread", 0) == 1
-    where = "user_id = ? AND is_read = 0" if unread_only else "user_id = ?"
+    notify_type = arg("type")
+    clauses = ["n.user_id = ?"]
+    params = [user["id"]]
+    if unread_only:
+        clauses.append("n.is_read = 0")
+    if notify_type in VALID_TYPES:
+        clauses.append("n.notify_type = ?")
+        params.append(notify_type)
+    where = " AND ".join(clauses)
     rows = db.execute(
         f"""SELECT n.id, n.contract_id, n.instance_id, n.notify_type,
                    n.title, n.body, n.link, n.is_read, n.created_at, n.read_at,
                    c.contract_no, c.status AS contract_status
               FROM notification n
               LEFT JOIN contract c ON c.id = n.contract_id
-             WHERE n.{where}
+             WHERE {where}
              ORDER BY n.is_read, n.created_at DESC, n.id DESC
              LIMIT ?""",
-        (user["id"], LIMIT),
+        (*params, LIMIT),
     ).fetchall()
     return ok({
         "items": as_list(rows),
