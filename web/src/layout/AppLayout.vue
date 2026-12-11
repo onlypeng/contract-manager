@@ -1,13 +1,16 @@
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessageBox } from "element-plus";
+import { ElMessageBox, ElNotification } from "element-plus";
 import { api, session, logout } from "../api";
 
 const route = useRoute();
 const router = useRouter();
 const collapsed = ref(false);
 const unreadCount = ref(0);
+const unreadTodos = ref(0);
+let unreadTimer = null;
+let notifiedTodos = null; // last todo count we popped a notification for
 
 const user = computed(() => session.user || {});
 const meta = computed(() => session.meta || {});
@@ -41,17 +44,41 @@ function go(path) {
   router.push(path);
 }
 
-async function loadUnread() {
+async function loadUnread(notify = false) {
   try {
     const response = await api.get("/notifications/unread-count");
+    const todos = response.data.todos || 0;
+    const previous = notifiedTodos;
     unreadCount.value = response.data.count || 0;
+    unreadTodos.value = todos;
+
+    // Pop a reminder the moment approval reaches the current user. Skip the
+    // very first load so a fresh login doesn't spam an alert for old items.
+    if (notify && previous !== null && todos > previous) {
+      ElNotification({
+        title: "新的待审批提醒",
+        message: `你有 ${todos} 条合同等待审批，请及时处理。`,
+        type: "warning",
+        duration: 6000,
+        onClick: () => router.push("/approvals"),
+      });
+    }
+    notifiedTodos = todos;
   } catch (error) {
     // Ignore badge refresh failures; navigation still works.
   }
 }
 
-onMounted(loadUnread);
-watch(() => route.fullPath, loadUnread);
+onMounted(() => {
+  loadUnread();
+  // Poll so a just-approved contract surfaces on the approver's screen
+  // without requiring a manual refresh.
+  unreadTimer = window.setInterval(() => loadUnread(true), 15000);
+});
+onUnmounted(() => {
+  if (unreadTimer) window.clearInterval(unreadTimer);
+});
+watch(() => route.fullPath, () => loadUnread());
 </script>
 
 <template>
@@ -131,7 +158,8 @@ watch(() => route.fullPath, loadUnread);
             <el-icon><Plus /></el-icon>新建合同
           </el-button>
           <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99" class="notice-bell">
-            <el-button text circle @click="go('/notifications')" title="通知中心">
+            <el-button text circle @click="go('/notifications')"
+                       :title="unreadTodos ? `通知中心 · ${unreadTodos} 条待你审批` : '通知中心'">
               <el-icon><Bell /></el-icon>
             </el-button>
           </el-badge>

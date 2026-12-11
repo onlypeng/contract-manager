@@ -214,6 +214,9 @@ def reject(node_id):
         (now, contract["id"]),
     )
     db.commit()
+    # Clear any outstanding todo reminder since the flow has ended.
+    from ..notifications import sync_todo_notifications
+    sync_todo_notifications(db, instance["id"])
     log_action("contract", "reject", object_id=node_id,
                contract_id=contract["id"],
                detail=f"{node['node_name']} 退回，意见：{comment}")

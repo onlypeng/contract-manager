@@ -209,3 +209,94 @@ def notify_count(db, user_id):
         "SELECT COUNT(*) AS c FROM notification WHERE user_id = ? AND is_read = 0",
         (user_id,),
     ).fetchone()["c"]
+
+
+def todo_unread_count(db, user_id):
+    """Number of unread 'awaiting my approval' reminders for a user."""
+    return db.execute(
+        "SELECT COUNT(*) AS c FROM notification "
+        "WHERE user_id = ? AND is_read = 0 AND notify_type = 'approval_todo'",
+        (user_id,),
+    ).fetchone()["c"]
+
+
+def ensure_todo_notification(db, contract, instance, node):
+    """Create (once) an unread todo reminder for the node's current approver.
+
+    The partial unique index on (instance_id, node_id, user_id, notify_type)
+    makes repeated calls safe, so flow re-syncs never produce duplicates.
+    """
+    approver = db.execute(
+        "SELECT id, display_name FROM user WHERE id = ?",
+        (node["approver_id"],),
+    ).fetchone()
+    if approver is None:
+        return 0
+
+    title = f"待你审批：{contract['title']}"
+    body_parts = [
+        f"合同编号：{contract['contract_no']}",
+        f"相对方：{contract['counterparty']}",
+        f"审批节点：{node['node_name']}（第 {node['node_order']} 步）",
+        "请尽快登录系统处理该审批。",
+    ]
+    cursor = db.execute(
+        """INSERT OR IGNORE INTO notification
+             (user_id, contract_id, instance_id, node_id, notify_type,
+              title, body, link, is_read, created_at)
+           VALUES (?, ?, ?, ?, 'approval_todo', ?, ?, ?, 0, ?)""",
+        (
+            approver["id"], contract["id"], instance["id"], node["id"],
+            title, "\n".join(body_parts), "/approvals", now_str(),
+        ),
+    )
+    return cursor.rowcount if cursor.rowcount > 0 else 0
+
+
+def sync_todo_notifications(db, instance_id):
+    """Reconcile a flow's unread todos with its current active node.
+
+    Todos pointing at nodes that are no longer active are marked read, and a
+    todo for the current node's approver is ensured. Safe to call on submit,
+    approve, reject and transfer from both the SPA and legacy UI.
+    """
+    instance = db.execute(
+        "SELECT * FROM approval_instance WHERE id = ?", (instance_id,)
+    ).fetchone()
+    if instance is None:
+        return {"cleared": 0, "created": 0}
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (instance["contract_id"],)
+    ).fetchone()
+    if contract is None:
+        return {"cleared": 0, "created": 0}
+
+    active_node = None
+    if instance["status"] == "pending" and instance["current_node_order"] is not None:
+        active_node = db.execute(
+            "SELECT * FROM approval_node WHERE instance_id = ? AND node_order = ? "
+            "AND result = 'pending' ORDER BY id LIMIT 1",
+            (instance_id, instance["current_node_order"]),
+        ).fetchone()
+
+    now = now_str()
+    if active_node is not None:
+        cur = db.execute(
+            "UPDATE notification SET is_read = 1, read_at = ? "
+            "WHERE instance_id = ? AND notify_type = 'approval_todo' "
+            "AND is_read = 0 AND node_id != ?",
+            (now, instance_id, active_node["id"]),
+        )
+    else:
+        cur = db.execute(
+            "UPDATE notification SET is_read = 1, read_at = ? "
+            "WHERE instance_id = ? AND notify_type = 'approval_todo' AND is_read = 0",
+            (now, instance_id),
+        )
+    cleared = cur.rowcount
+
+    created = 0
+    if active_node is not None:
+        created = ensure_todo_notification(db, contract, instance, active_node)
+    db.commit()
+    return {"cleared": cleared, "created": created}

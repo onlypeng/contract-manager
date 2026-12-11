@@ -4,7 +4,7 @@ from ..db import get_db
 from ..departments import department_choices
 from ..dictionaries import dict_options
 from ..groups import group_choices
-from ..notifications import notify_count
+from ..notifications import notify_count, todo_unread_count
 from ._helpers import api_bp, api_login_required, ok, resolve_user
 
 ROLE_LABELS = {
@@ -103,6 +103,7 @@ def bootstrap():
             ).fetchall()
         ],
         "unread_notifications": notify_count(db, user["id"]),
+        "unread_todos": todo_unread_count(db, user["id"]),
         "permissions": {
             "is_admin": user["role"] == "admin",
             "is_privileged": user["role"] in ("admin", "legal"),

@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS notification (
   user_id INTEGER NOT NULL,
   contract_id INTEGER,
   instance_id INTEGER,
+  node_id INTEGER,                   -- approval_node.id when this is a todo reminder
   notify_type TEXT NOT NULL DEFAULT 'approval_completed',
   title TEXT NOT NULL,
   body TEXT,
@@ -557,6 +558,19 @@ def init_db(app=None):
                 conn.execute(
                     f"ALTER TABLE approval_instance ADD COLUMN {column} TEXT"
                 )
+
+        # Todo reminders link back to the approval node they refer to. Create
+        # the column first, then the dedupe index (which needs the column).
+        notif_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(notification)"
+        )}
+        if "node_id" not in notif_cols:
+            conn.execute("ALTER TABLE notification ADD COLUMN node_id INTEGER")
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_todo
+                 ON notification(instance_id, node_id, user_id, notify_type)
+               WHERE notify_type = 'approval_todo'"""
+        )
 
         # Import free-text group labels used before contract_group existed.
         # INSERT OR IGNORE keeps manually edited names intact on later starts.

@@ -81,6 +81,10 @@ def create_approval_instance(contract_id):
             (instance_id, order, name, approver_id, now),
         )
     db.commit()
+
+    # Immediately remind the first approver that a contract awaits them.
+    from .notifications import sync_todo_notifications
+    sync_todo_notifications(db, instance_id)
     return instance_id
 
 
@@ -108,6 +112,9 @@ def advance_instance(instance_id):
                 (now_str(), instance_id),
             )
             db.commit()
+            # No active node remains: clear any outstanding todo reminders.
+            from .notifications import sync_todo_notifications
+            sync_todo_notifications(db, instance_id)
         return all_approved
 
     db.execute(
@@ -115,6 +122,9 @@ def advance_instance(instance_id):
         (pending[0]["node_order"], instance_id),
     )
     db.commit()
+    # Remind the approver of the newly-active node.
+    from .notifications import sync_todo_notifications
+    sync_todo_notifications(db, instance_id)
     return False
 
 
@@ -253,6 +263,9 @@ def reject(node_id):
         (now, contract["id"]),
     )
     db.commit()
+    # Flow ended with a rejection: clear the outstanding todo reminder.
+    from .notifications import sync_todo_notifications
+    sync_todo_notifications(db, instance["id"])
     log_action("contract", "reject", object_id=node_id,
                contract_id=contract["id"],
                detail=f"{node['node_name']} 退回，意见：{comment}")

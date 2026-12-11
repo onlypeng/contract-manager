@@ -1,6 +1,6 @@
 """Personal notification inbox."""
 from ..db import get_db
-from ..notifications import notify_count
+from ..notifications import notify_count, todo_unread_count
 from ..utils import now_str
 from ._helpers import (
     api_bp, api_login_required, arg_int, as_list, fail, ok, resolve_user,
@@ -30,6 +30,7 @@ def list_notifications():
     return ok({
         "items": as_list(rows),
         "unread_count": notify_count(db, user["id"]),
+        "unread_todos": todo_unread_count(db, user["id"]),
     })
 
 
@@ -37,7 +38,11 @@ def list_notifications():
 @api_login_required
 def unread_count():
     db = get_db()
-    return ok({"count": notify_count(db, resolve_user()["id"])})
+    user_id = resolve_user()["id"]
+    return ok({
+        "count": notify_count(db, user_id),
+        "todos": todo_unread_count(db, user_id),
+    })
 
 
 @api_bp.post("/notifications/<int:notification_id>/read")

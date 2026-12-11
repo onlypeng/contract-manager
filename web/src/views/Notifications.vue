@@ -9,12 +9,16 @@ const loading = ref(false);
 const busy = ref(false);
 const items = ref([]);
 const unreadCount = ref(0);
-const query = reactive({ keyword: "", unreadOnly: false });
+const unreadTodos = ref(0);
+const query = reactive({ keyword: "", unreadOnly: false, type: "all" });
+
+const isTodo = (item) => item.notify_type === "approval_todo";
 
 const filtered = computed(() => {
   const keyword = query.keyword.trim().toLowerCase();
   return items.value.filter((item) => {
     if (query.unreadOnly && item.is_read) return false;
+    if (query.type !== "all" && item.notify_type !== query.type) return false;
     if (!keyword) return true;
     return (
       (item.title || "").toLowerCase().includes(keyword) ||
@@ -30,6 +34,7 @@ async function load() {
     const response = await api.get("/notifications");
     items.value = response.data.items || [];
     unreadCount.value = response.data.unread_count || 0;
+    unreadTodos.value = response.data.unread_todos || 0;
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -44,6 +49,7 @@ async function markRead(row) {
     row.is_read = 1;
     row.read_at = new Date().toISOString().slice(0, 19).replace("T", " ");
     unreadCount.value = Math.max(0, unreadCount.value - 1);
+    if (isTodo(row)) unreadTodos.value = Math.max(0, unreadTodos.value - 1);
   } catch (error) {
     ElMessage.error(error.message);
   }
@@ -63,7 +69,13 @@ async function markAll() {
 }
 
 function openContract(row) {
+  markRead(row);
   if (row.contract_id) router.push(`/contracts/${row.contract_id}`);
+}
+
+function goApprovals(row) {
+  markRead(row);
+  router.push("/approvals");
 }
 
 onMounted(load);
@@ -74,7 +86,10 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">通知中心</h1>
-        <div class="page-subtitle">审批完成等事项的个人消息 · 未读 {{ unreadCount }} 条</div>
+        <div class="page-subtitle">
+          待审批与审批完成等个人消息 · 未读 {{ unreadCount }} 条
+          <span v-if="unreadTodos" class="todo-count-badge">{{ unreadTodos }} 条待你审批</span>
+        </div>
       </div>
       <div class="page-actions">
         <el-button :loading="busy" :disabled="!unreadCount" @click="markAll">
@@ -88,7 +103,12 @@ onMounted(load);
       <div class="panel-head">
         <span class="panel-title"><el-icon><Bell /></el-icon>我的通知</span>
         <div class="notice-tools">
-          <el-input v-model="query.keyword" clearable placeholder="搜索标题 / 内容 / 合同编号" style="width: 260px" />
+          <el-radio-group v-model="query.type" size="small">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="approval_todo">待我审批</el-radio-button>
+            <el-radio-button value="approval_completed">审批完成</el-radio-button>
+          </el-radio-group>
+          <el-input v-model="query.keyword" clearable placeholder="搜索标题 / 内容 / 合同编号" style="width: 240px" />
           <el-checkbox v-model="query.unreadOnly">只看未读</el-checkbox>
         </div>
       </div>
@@ -98,14 +118,16 @@ onMounted(load);
           v-for="item in filtered"
           :key="item.id"
           class="notice-row"
-          :class="{ unread: !item.is_read }"
+          :class="{ unread: !item.is_read, 'is-todo': isTodo(item) }"
           @click="markRead(item)"
         >
-          <div class="notice-icon">
-            <el-icon><Message /></el-icon>
+          <div class="notice-icon" :class="isTodo(item) ? 'todo' : ''">
+            <el-icon><component :is="isTodo(item) ? 'Clock' : 'CircleCheckFilled'" /></el-icon>
           </div>
           <div class="notice-main">
             <div class="notice-head">
+              <el-tag v-if="isTodo(item)" size="small" type="warning" effect="light">待审批</el-tag>
+              <el-tag v-else size="small" type="success" effect="light">审批完成</el-tag>
               <strong>{{ item.title }}</strong>
               <span v-if="!item.is_read" class="notice-dot"></span>
             </div>
@@ -117,7 +139,10 @@ onMounted(load);
             </div>
           </div>
           <div class="notice-action">
-            <el-button v-if="item.contract_id" link type="primary" @click.stop="openContract(item)">查看合同</el-button>
+            <el-button v-if="isTodo(item)" type="warning" size="small" plain @click.stop="goApprovals(item)">
+              <el-icon><EditPen /></el-icon>去审批
+            </el-button>
+            <el-button v-else-if="item.contract_id" link type="primary" @click.stop="openContract(item)">查看合同</el-button>
           </div>
         </div>
       </div>
@@ -137,10 +162,16 @@ onMounted(load);
 .notice-row:last-child { border-bottom: none; }
 .notice-row:hover { background: var(--app-bg-soft, #f8f9fc); }
 .notice-row.unread { background: rgba(99, 102, 241, .05); }
+.notice-row.is-todo.unread { background: rgba(245, 158, 11, .07); }
 .notice-icon {
   width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px;
   display: grid; place-items: center; color: var(--app-brand, #4f46e5);
   background: rgba(99, 102, 241, .1);
+}
+.notice-icon.todo { color: #d97706; background: rgba(245, 158, 11, .14); }
+.todo-count-badge {
+  display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px;
+  background: #fef3c7; color: #b45309; font-weight: 650;
 }
 .notice-main { flex: 1; min-width: 0; }
 .notice-head { display: flex; gap: 8px; align-items: center; font-size: 14px; }
