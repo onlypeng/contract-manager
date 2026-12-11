@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}{{ '编辑字典选项' if entry else '新增字典选项' }}{% endblock %}
+{% block content %}
+<div class="card form-card">
+  <form method="post">
+    <div class="card-body">
+      <div class="form-section-title">01 · 字典选项</div>
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label class="form-label">字典类型 <span class="text-danger">*</span></label>
+          <select name="type_code" class="form-select" required {% if entry %}disabled{% endif %}>
+            {% for t in types %}
+            <option value="{{ t['code'] }}" {% if (form.get('type_code') or '') == t['code'] %}selected{% endif %}>{{ t['name'] }}（{{ t['code'] }}）</option>
+            {% endfor %}
+          </select>
+          {% if entry %}<input type="hidden" name="type_code" value="{{ entry['type_code'] }}">{% endif %}
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">选项值 <span class="text-danger">*</span></label>
+          <input type="text" name="value" class="form-control font-monospace" required
+                 value="{{ form.get('value', '') or '' }}" {% if entry %}readonly{% endif %}
+                 placeholder="实际存储的值，如 CNY">
+          <div class="form-text">创建后不可修改，避免已有数据失效。</div>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">显示名称 <span class="text-danger">*</span></label>
+          <input type="text" name="label" class="form-control" required
+                 value="{{ form.get('label', '') or '' }}" placeholder="如 人民币 (CNY)">
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">排序</label>
+          <input type="number" name="sort_order" class="form-control"
+                 value="{{ form.get('sort_order', 0) or 0 }}">
+        </div>
+        <div class="col-md-3 d-flex align-items-end">
+          <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" name="is_active" id="entryActive"
+                   {% if form.get('is_active', 1) %}checked{% endif %}>
+            <label class="form-check-label" for="entryActive">启用</label>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" name="is_default" id="entryDefault"
+                   {% if form.get('is_default') %}checked{% endif %}>
+            <label class="form-check-label" for="entryDefault">设为默认值</label>
+          </div>
+        </div>
+        <div class="col-md-9">
+          <label class="form-label">备注</label>
+          <input type="text" name="remark" class="form-control"
+                 value="{{ form.get('remark', '') or '' }}" placeholder="可选">
+        </div>
+      </div>
+    </div>
+    <div class="card-footer d-flex gap-2">
+      <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>{{ '保存修改' if entry else '添加选项' }}</button>
+      <a href="{{ url_for('dictionaries.list_dictionaries') }}" class="btn btn-outline-secondary">取消</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

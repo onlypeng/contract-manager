@@ -31,7 +31,7 @@
             {% endfor %}
           </select>
         </div>
-        <div class="col-12">
+        <div class="col-md-6">
           <label class="form-label">部门</label>
           <select name="department_id" class="form-select">
             <option value="">（未分配部门）</option>
@@ -40,6 +40,27 @@
             {% endfor %}
           </select>
           <div class="form-text">部门负责人可在“部门管理”中设置；审批流程的“部门负责人”节点据此自动指派。</div>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label">性别</label>
+          <select name="gender" class="form-select">
+            <option value="">未指定</option>
+            {% for opt in gender_options %}
+            <option value="{{ opt['value'] }}" {% if (form.get('gender') or '') == opt['value'] %}selected{% endif %}>{{ opt['label'] }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text">选项来自“数据字典 · 性别”。</div>
+        </div>
+      </div>
+
+      <div class="form-section-title mt-4">02 · 归档默认值</div>
+      <div class="row g-3">
+        <div class="col-12">
+          <label class="form-label">纸质原件存放位置（默认）</label>
+          <input type="text" name="original_location" class="form-control"
+                 value="{{ form.get('original_location', '') or '' }}"
+                 placeholder="例如：3 号档案柜 A 区 / 第 2 层">
+          <div class="form-text">该账号新建或登记合同时，纸质原件存放位置会自动带入此值，用户无需也不能自行填写。留空时按“部门 / 姓名（纸质原件）”自动生成。</div>
         </div>
       </div>
     </div>

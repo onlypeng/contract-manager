@@ -4,6 +4,7 @@ from flask import (
 )
 
 from .db import get_db
+from .dictionaries import dict_options
 from .permissions import current_user, role_required
 from .utils import hash_password, log_action, now_str
 
@@ -23,6 +24,8 @@ def users():
         display_name = request.form.get("display_name", "").strip()
         role = request.form.get("role", "").strip()
         department_id = request.form.get("department_id", type=int) or None
+        gender = request.form.get("gender", "").strip() or None
+        original_location = request.form.get("original_location", "").strip() or None
 
         errors = []
         department = None
@@ -43,22 +46,27 @@ def users():
                 department = dept["name"]
             else:
                 errors.append("请选择有效的部门。")
+        if gender and gender not in {
+            row["value"] for row in dict_options(db, "gender", include_inactive=True)
+        }:
+            errors.append("请选择有效的性别选项。")
         if errors:
             for error in errors:
                 flash(error, "danger")
             return render_template(
                 "admin/user_form.html", roles=VALID_ROLES, form=request.form,
                 user=None, departments=_active_departments(db),
+                gender_options=dict_options(db, "gender"),
                 action=url_for("admin.users"),
             )
 
         db.execute(
             """INSERT INTO user
                  (username, password_hash, display_name, role, department,
-                  department_id, is_active, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
+                  department_id, gender, original_location, is_active, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
             (username, hash_password(password), display_name, role,
-             department, department_id, now_str()),
+             department, department_id, gender, original_location, now_str()),
         )
         db.commit()
         log_action("user", "create", detail=f"创建用户 {username}（{role}）")
@@ -73,6 +81,12 @@ def users():
     return render_template(
         "admin/users.html", users=rows, roles=VALID_ROLES,
         departments=_active_departments(db),
+        gender_map={
+            row["value"]: row["label"]
+            for row in db.execute(
+                "SELECT value, label FROM dict_entry WHERE type_code = 'gender'"
+            ).fetchall()
+        },
     )
 
 
@@ -90,6 +104,7 @@ def new_user():
     return render_template(
         "admin/user_form.html", roles=VALID_ROLES, form={"role": "business"},
         user=None, departments=_active_departments(get_db()),
+        gender_options=dict_options(get_db(), "gender"),
         action=url_for("admin.users"),
     )
 
@@ -108,6 +123,8 @@ def edit_user(user_id):
         role = form.get("role", "").strip()
         password = form.get("password", "")
         department_id = form.get("department_id", type=int) or None
+        gender = form.get("gender", "").strip() or None
+        original_location = form.get("original_location", "").strip() or None
         errors = []
         if not display_name:
             errors.append("姓名不能为空。")
@@ -125,27 +142,35 @@ def edit_user(user_id):
                 department = dept["name"]
             else:
                 errors.append("请选择有效的部门。")
+        if gender and gender not in {
+            row["value"] for row in dict_options(db, "gender", include_inactive=True)
+        }:
+            errors.append("请选择有效的性别选项。")
         if errors:
             for error in errors:
                 flash(error, "danger")
             return render_template(
                 "admin/user_form.html", roles=VALID_ROLES, form=form, user=user,
                 departments=_active_departments(db),
+                gender_options=dict_options(db, "gender"),
                 action=url_for("admin.edit_user", user_id=user_id),
             )
 
         if password:
             db.execute(
                 """UPDATE user SET display_name = ?, role = ?, password_hash = ?,
-                        department = ?, department_id = ? WHERE id = ?""",
+                        department = ?, department_id = ?, gender = ?,
+                        original_location = ? WHERE id = ?""",
                 (display_name, role, hash_password(password),
-                 department, department_id, user_id),
+                 department, department_id, gender, original_location, user_id),
             )
         else:
             db.execute(
                 """UPDATE user SET display_name = ?, role = ?,
-                        department = ?, department_id = ? WHERE id = ?""",
-                (display_name, role, department, department_id, user_id),
+                        department = ?, department_id = ?, gender = ?,
+                        original_location = ? WHERE id = ?""",
+                (display_name, role, department, department_id, gender,
+                 original_location, user_id),
             )
         db.commit()
         log_action("user", "update", object_id=user_id,
@@ -160,8 +185,11 @@ def edit_user(user_id):
             "display_name": user["display_name"],
             "role": user["role"],
             "department_id": user["department_id"] or "",
+            "gender": user["gender"] or "",
+            "original_location": user["original_location"] or "",
         },
         departments=_active_departments(db),
+        gender_options=dict_options(db, "gender"),
         action=url_for("admin.edit_user", user_id=user_id),
     )
 

@@ -9,6 +9,7 @@ import json
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
 from .db import get_db
+from .dictionaries import dict_options
 from .permissions import login_required, role_required
 from .utils import log_action, now_str
 
@@ -33,6 +34,7 @@ def _editor_context(db, flow=None, nodes=None):
         ).fetchall(),
         "roles": ROLES,
         "role_labels": ROLE_LABELS,
+        "type_options": dict_options(db, "contract_type"),
         "flow": flow,
         "nodes": nodes or [],
     }
@@ -65,6 +67,10 @@ def new_flow():
         errors = []
         if not name or not contract_type:
             errors.append("流程名称与适用合同类型必填。")
+        elif contract_type != "default" and contract_type not in {
+            row["value"] for row in dict_options(db, "contract_type")
+        }:
+            errors.append("适用合同类型不在启用字典中，请从下拉框选择。")
         elif db.execute(
             "SELECT 1 FROM approval_flow WHERE contract_type = ?",
             (contract_type,),
@@ -151,8 +157,13 @@ def edit_flow(flow_id):
         name = form.get("name", "").strip()
         contract_type = form.get("contract_type", "").strip()
         errors = []
+        valid_types = {row["value"] for row in dict_options(db, "contract_type")}
+        valid_types.add("default")
+        valid_types.add(flow["contract_type"])  # keep historical flows editable
         if not name or not contract_type:
             errors.append("流程名称与适用合同类型必填。")
+        elif contract_type not in valid_types:
+            errors.append("适用合同类型不在启用字典中，请从下拉框选择。")
         elif db.execute(
             "SELECT 1 FROM approval_flow WHERE contract_type = ? AND id != ?",
             (contract_type, flow_id),

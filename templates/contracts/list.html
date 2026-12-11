@@ -64,11 +64,12 @@
       </div>
       <div class="col-md-2">
         <label class="form-label small mb-1">合同类型</label>
-        <input type="text" name="contract_type" class="form-control form-control-sm"
-               list="type-options" value="{{ filters.contract_type }}" placeholder="全部类型">
-        <datalist id="type-options">
-          {% for t in types %}<option value="{{ t['contract_type'] }}">{% endfor %}
-        </datalist>
+        <select name="contract_type" class="form-select form-select-sm">
+          <option value="">全部类型</option>
+          {% for t in types %}
+          <option value="{{ t['value'] }}" {% if filters.contract_type == t['value'] %}selected{% endif %}>{{ t['label'] }}</option>
+          {% endfor %}
+        </select>
       </div>
       <div class="col-md-2">
         <label class="form-label small mb-1">结束日期从</label>

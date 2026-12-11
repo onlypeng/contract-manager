@@ -10,6 +10,7 @@ from openpyxl import Workbook
 
 from .approvals import create_approval_instance
 from .db import get_db
+from .dictionaries import active_dict_values, dict_default, dict_options
 from .files import has_current_sealed_scan, save_contract_file
 from .groups import active_group_names, group_choices
 from .permissions import (
@@ -76,6 +77,57 @@ def _department_id(db, name):
         "SELECT id FROM department WHERE name = ?", (name.strip(),)
     ).fetchone()
     return row["id"] if row else None
+
+
+def auto_original_location(user):
+    """Paper-original storage location assigned from the logged-in user.
+
+    Admins maintain each user's default location in user management. When a
+    user has none configured, a stable label derived from their department and
+    name is used so the field is always filled and never user-editable.
+    """
+    configured = (user["original_location"] or "").strip()
+    if configured:
+        return configured
+    department = (user["department"] or "").strip()
+    owner = user["display_name"]
+    return f"{department} / {owner}（纸质原件）" if department else f"{owner}（纸质原件）"
+
+
+def _dict_form_options(db, contract_type=None, currency=None):
+    """Build dictionary-backed select options for contract forms."""
+    return {
+        "type_options": dict_options(db, "contract_type", current=contract_type),
+        "currency_options": dict_options(db, "currency", current=currency),
+    }
+
+
+def _check_contract_enums(db, form, errors, current=None):
+    """Validate contract type / currency against active dictionary values.
+
+    On edit the previously stored value is always accepted so historical rows
+    remain editable even if their option was later removed from the dictionary.
+    """
+    contract_type_raw = (form.get("contract_type", "") or "").strip()
+    legacy_type = current["contract_type"] if current else None
+    allowed_types = active_dict_values(db, "contract_type")
+    if legacy_type:
+        allowed_types.add(legacy_type)
+    contract_type = contract_type_raw
+    if not contract_type:
+        errors.append("合同类型不能为空，请在字典维护中添加选项。")
+    elif contract_type not in allowed_types:
+        errors.append(f"合同类型「{contract_type}」不在启用字典中，请从下拉框选择。")
+
+    currency_raw = (form.get("currency", "") or "").strip() or dict_default(db, "currency", "CNY")
+    legacy_currency = current["currency"] if current else None
+    allowed_currencies = active_dict_values(db, "currency")
+    if legacy_currency:
+        allowed_currencies.add(legacy_currency)
+    currency = currency_raw
+    if currency not in allowed_currencies:
+        errors.append(f"币种「{currency}」不在启用字典中，请从下拉框选择。")
+    return contract_type, currency
 
 
 def _build_filters(user, args):
@@ -237,9 +289,7 @@ def list_contracts():
     )
 
     db = get_db()
-    types = db.execute(
-        "SELECT DISTINCT contract_type FROM contract ORDER BY contract_type"
-    ).fetchall()
+    types = dict_options(db, "contract_type", include_inactive=True)
     return render_template(
         "contracts/list.html",
         contracts=rows,
@@ -268,10 +318,10 @@ def new_contract():
         form = request.form
         title = form.get("title", "").strip()
         counterparty = form.get("counterparty", "").strip()
-        contract_type = form.get("contract_type", "").strip()
         errors = []
-        if not (title and counterparty and contract_type):
-            errors.append("标题、相对方和合同类型均为必填项。")
+        if not (title and counterparty):
+            errors.append("标题和相对方均为必填项。")
+        contract_type, currency = _check_contract_enums(db, form, errors)
         amount = parse_amount(form.get("amount", ""), errors)
         start_date = parse_form_date(form.get("start_date", ""), "开始日期", errors)
         signed_date = parse_form_date(form.get("signed_date", ""), "签订日期", errors)
@@ -290,11 +340,15 @@ def new_contract():
                     db, current=form.get("group_name", "").strip(),
                     include_inactive=False,
                 ),
+                **_dict_form_options(db, contract_type, currency),
             )
 
         template_id = form.get("template_id", type=int) or None
         now = now_str()
         contract_no = generate_contract_no(db)
+        # The paper-original location is assigned from the logged-in user's
+        # profile, never from a form field.
+        location = auto_original_location(current_user())
         cursor = db.execute(
             """INSERT INTO contract
                  (contract_no, title, contract_type, counterparty, amount, currency,
@@ -303,15 +357,14 @@ def new_contract():
                   created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)""",
             (
-                contract_no, title, contract_type, counterparty, amount,
-                form.get("currency", "CNY").strip() or "CNY",
+                contract_no, title, contract_type, counterparty, amount, currency,
                 start_date, signed_date, end_date,
                 current_user()["id"],
                 form.get("department", "").strip() or current_user()["department"],
                 _department_id(db, form.get("department", "").strip() or current_user()["department"]),
                 template_id,
                 form.get("group_name", "").strip() or None,
-                form.get("original_location", "").strip() or None,
+                location,
                 form.get("remark", "").strip() or None,
                 now, now,
             ),
@@ -325,9 +378,14 @@ def new_contract():
 
     return render_template(
         "contracts/form.html", contract=None, templates=templates,
-                department_options=_department_options(db),
-        form={}, status_labels=STATUS_LABELS,
+        department_options=_department_options(db),
+        form={
+            "currency": dict_default(db, "currency", "CNY"),
+            "original_location": auto_original_location(current_user()),
+        },
+        status_labels=STATUS_LABELS,
         group_options=group_choices(db, include_inactive=False),
+        **_dict_form_options(db),
     )
 
 
@@ -404,12 +462,12 @@ def new_external_contract():
         form = request.form
         title = form.get("title", "").strip()
         counterparty = form.get("counterparty", "").strip()
-        contract_type = form.get("contract_type", "").strip()
         raw_signed = form.get("signed_date", "").strip()
         raw_end = form.get("end_date", "").strip()
         errors = []
-        if not (title and counterparty and contract_type and raw_signed and raw_end):
-            errors.append("标题、合同类型、相对方、签订日期和到期日期均为必填项。")
+        if not (title and counterparty and raw_signed and raw_end):
+            errors.append("标题、相对方、签订日期和到期日期均为必填项。")
+        contract_type, currency = _check_contract_enums(db, form, errors)
         signed_date = parse_form_date(raw_signed, "签订日期", errors)
         end_date = parse_form_date(raw_end, "到期日期", errors)
         amount = parse_amount(form.get("amount", ""), errors)
@@ -427,6 +485,7 @@ def new_external_contract():
                     include_inactive=False,
                 ),
                 status_labels=STATUS_LABELS,
+                **_dict_form_options(db, contract_type, currency),
             )
 
         sealed = request.files.get("sealed_scan")
@@ -434,6 +493,7 @@ def new_external_contract():
         status = "signed" if has_sealed else "approved"
         now = now_str()
         contract_no = generate_contract_no(db)
+        location = auto_original_location(current_user())
         cursor = db.execute(
             """INSERT INTO contract
                  (contract_no, title, contract_type, counterparty, amount, currency,
@@ -443,8 +503,7 @@ def new_external_contract():
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
                        'external', ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
-                contract_no, title, contract_type, counterparty, amount,
-                form.get("currency", "CNY").strip() or "CNY",
+                contract_no, title, contract_type, counterparty, amount, currency,
                 form.get("start_date", "").strip() or None,
                 end_date,
                 current_user()["id"],
@@ -454,7 +513,7 @@ def new_external_contract():
                 status,
                 signed_date,
                 form.get("signer", "").strip() or current_user()["display_name"],
-                form.get("original_location", "").strip() or None,
+                location,
                 form.get("remark", "").strip() or None,
                 now, now,
             ),
@@ -486,9 +545,15 @@ def new_external_contract():
         return redirect(url_for("contracts.detail", contract_id=contract_id))
 
     return render_template(
-        "contracts/external_form.html", form={}, group_options=group_options,
+        "contracts/external_form.html", form={
+            "currency": dict_default(db, "currency", "CNY"),
+            "signer": current_user()["display_name"],
+            "original_location": auto_original_location(current_user()),
+        },
+        group_options=group_options,
         department_options=_department_options(db),
         status_labels=STATUS_LABELS,
+        **_dict_form_options(db),
     )
 
 
@@ -505,10 +570,10 @@ def edit_contract(contract_id):
         form = request.form
         title = form.get("title", "").strip()
         counterparty = form.get("counterparty", "").strip()
-        contract_type = form.get("contract_type", "").strip()
         errors = []
-        if not (title and counterparty and contract_type):
-            errors.append("标题、相对方和合同类型均为必填项。")
+        if not (title and counterparty):
+            errors.append("标题和相对方均为必填项。")
+        contract_type, currency = _check_contract_enums(db, form, errors, current=contract)
         amount = parse_amount(form.get("amount", ""), errors)
         start_date = parse_form_date(form.get("start_date", ""), "开始日期", errors)
         signed_date = parse_form_date(form.get("signed_date", ""), "签订日期", errors)
@@ -530,8 +595,17 @@ def edit_contract(contract_id):
                     db, current=selected_group or contract["group_name"],
                     include_inactive=False,
                 ),
+                **_dict_form_options(db, contract_type, currency),
             )
 
+        # Keep the stored location stable on edit; it was assigned from the
+        # creator and is never user-editable. Backfill legacy empty values.
+        location = contract["original_location"]
+        if not location:
+            owner = db.execute(
+                "SELECT * FROM user WHERE id = ?", (contract["owner_id"],)
+            ).fetchone()
+            location = auto_original_location(owner) if owner else None
         db.execute(
             """UPDATE contract SET
                  title = ?, contract_type = ?, counterparty = ?, amount = ?,
@@ -541,13 +615,13 @@ def edit_contract(contract_id):
                WHERE id = ?""",
             (
                 title, contract_type, counterparty, amount,
-                form.get("currency", "CNY").strip() or "CNY",
+                currency,
                 start_date, signed_date, end_date,
                 form.get("department", "").strip() or None,
                 _department_id(db, form.get("department", "").strip() or None),
                 form.get("template_id", type=int) or None,
                 form.get("group_name", "").strip() or None,
-                form.get("original_location", "").strip() or None,
+                location,
                 form.get("remark", "").strip() or None,
                 now_str(), contract_id,
             ),
@@ -560,11 +634,12 @@ def edit_contract(contract_id):
 
     return render_template(
         "contracts/form.html", contract=contract, templates=templates,
-                department_options=_department_options(db),
+        department_options=_department_options(db),
         form=dict(contract), status_labels=STATUS_LABELS,
         group_options=group_choices(
             db, current=contract["group_name"], include_inactive=False
         ),
+        **_dict_form_options(db, contract["contract_type"], contract["currency"]),
     )
 
 

@@ -666,3 +666,14 @@ textarea.form-control { resize: vertical; }
   margin-top: 6px; padding: 8px 10px; border-left: 3px solid var(--app-line);
   background: var(--app-bg-soft, #f8f9fc); border-radius: 0 8px 8px 0; font-size: 13px;
 }
+
+/* Data dictionary + auto-assigned archive location */
+.dict-card .card-header { background: var(--app-bg-soft, #f8f9fc); }
+.auto-location-box {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 12px; border: 1px dashed var(--app-brand-soft, #c7d2fe);
+  border-radius: 10px; background: var(--app-bg-soft, #f8f9fc);
+}
+.auto-location-box i.bi { color: var(--app-brand); font-size: 18px; margin-top: 2px; }
+.auto-location-value { font-weight: 650; word-break: break-all; }
+.auto-location-hint { font-size: 12px; color: var(--app-muted); margin-top: 2px; }

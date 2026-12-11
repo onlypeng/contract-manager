@@ -9,7 +9,7 @@
   <div>
     <h1 class="page-title">{{ contract['title'] }}</h1>
     <div class="page-subtitle">
-      <span class="font-monospace">{{ contract['contract_no'] }}</span> · {{ contract['contract_type'] }}
+      <span class="font-monospace">{{ contract['contract_no'] }}</span> · {{ dict_label('contract_type', contract['contract_type']) }}
       {% if contract['source'] == 'external' %}<span class="badge bg-info ms-1">外部登记</span>{% endif %}
     </div>
   </div>
@@ -58,7 +58,7 @@
       </div>
       <div class="info-item"><div class="info-label">分组</div><div class="info-value">{{ contract['group_name'] or '-' }}</div></div>
       <div class="info-item"><div class="info-label">相对方</div><div class="info-value">{{ contract['counterparty'] }}</div></div>
-      <div class="info-item"><div class="info-label">金额</div><div class="info-value num-strong">{{ '%.2f'|format(contract['amount']) ~ ' ' ~ contract['currency'] if contract['amount'] is not none else '-' }}</div></div>
+      <div class="info-item"><div class="info-label">金额</div><div class="info-value num-strong">{{ '%.2f'|format(contract['amount']) ~ ' ' ~ dict_label('currency', contract['currency']) if contract['amount'] is not none else '-' }}</div></div>
       <div class="info-item"><div class="info-label">合同期限</div><div class="info-value">{{ contract['start_date'] or '-' }} 至 {{ contract['end_date'] or '-' }}
         {% if days_left is not none %}
           {% if days_left < 0 %}<span class="badge bg-danger ms-2">已逾期 {{ -days_left }} 天</span>

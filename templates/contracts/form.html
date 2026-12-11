@@ -24,11 +24,12 @@
         </div>
         <div class="col-md-4">
           <label class="form-label">合同类型 <span class="text-danger">*</span></label>
-          <input type="text" name="contract_type" class="form-control" list="type-list" required
-                 value="{{ form.get('contract_type', '') or '' }}">
-          <datalist id="type-list">
-            <option value="服务协议"><option value="NDA"><option value="采购合同"><option value="劳动合同">
-          </datalist>
+          <select name="contract_type" class="form-select" required>
+            <option value="">请选择</option>
+            {% for opt in type_options %}
+            <option value="{{ opt['value'] }}" {% if (form.get('contract_type') or '') == opt['value'] %}selected{% endif %}>{{ opt['label'] }}</option>
+            {% endfor %}
+          </select>
         </div>
         <div class="col-md-6">
           <label class="form-label">相对方 <span class="text-danger">*</span></label>
@@ -42,8 +43,11 @@
         </div>
         <div class="col-md-3">
           <label class="form-label">币种</label>
-          <input type="text" name="currency" class="form-control"
-                 value="{{ form.get('currency', '') or 'CNY' }}">
+          <select name="currency" class="form-select">
+            {% for opt in currency_options %}
+            <option value="{{ opt['value'] }}" {% if (form.get('currency') or 'CNY') == opt['value'] %}selected{% endif %}>{{ opt['label'] }}</option>
+            {% endfor %}
+          </select>
         </div>
       </div>
 
@@ -100,8 +104,13 @@
       <div class="row g-3">
         <div class="col-md-6">
           <label class="form-label">纸质原件存放位置</label>
-          <input type="text" name="original_location" class="form-control"
-                 value="{{ form.get('original_location', '') or '' }}">
+          <div class="auto-location-box">
+            <i class="bi bi-archive"></i>
+            <div>
+              <div class="auto-location-value">{{ form.get('original_location') or '未指定' }}</div>
+              <div class="auto-location-hint">根据当前登录账号自动指定，不可手动修改。需要调整请联系管理员在「用户与角色」中维护默认位置。</div>
+            </div>
+          </div>
         </div>
         <div class="col-md-6">
           <label class="form-label">备注</label>

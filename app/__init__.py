@@ -20,10 +20,12 @@ def create_app(config_class=Config):
     init_db(app)
     app.teardown_appcontext(close_db)
 
-    # Inject `current_user` into every template.
+    # Inject `current_user` and dictionary helpers into every template.
     from .permissions import inject_current_user
+    from .dictionaries import inject_dictionary_helpers
 
     app.context_processor(inject_current_user)
+    app.context_processor(inject_dictionary_helpers)
 
     # Register blueprints.
     from .auth import auth_bp
@@ -34,6 +36,7 @@ def create_app(config_class=Config):
     from .groups import groups_bp
     from .departments import departments_bp
     from .flows import flows_bp
+    from .dictionaries import dictionaries_bp
     from .admin import admin_bp
 
     for blueprint in (
@@ -45,6 +48,7 @@ def create_app(config_class=Config):
         groups_bp,
         departments_bp,
         flows_bp,
+        dictionaries_bp,
         admin_bp,
     ):
         app.register_blueprint(blueprint)

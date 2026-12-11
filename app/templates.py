@@ -8,6 +8,7 @@ from flask import (
 )
 
 from .db import get_db
+from .dictionaries import dict_options
 from .permissions import current_user, role_required
 from .utils import log_action, now_str
 
@@ -41,7 +42,10 @@ def list_templates():
         if errors:
             for error in errors:
                 flash(error, "danger")
-            return render_template("templates/form.html", form=request.form)
+            return render_template(
+                "templates/form.html", form=request.form,
+                type_options=dict_options(db, "contract_type"),
+            )
 
         ext = upload.filename.rsplit(".", 1)[-1].lower()
         relative = os.path.join("templates", f"{uuid.uuid4().hex}.{ext}")
@@ -79,7 +83,10 @@ def list_templates():
 @role_required("legal", "admin")
 def new_template():
     """Standalone upload form, also used inside the global dialog."""
-    return render_template("templates/form.html", form={})
+    return render_template(
+        "templates/form.html", form={},
+        type_options=dict_options(get_db(), "contract_type"),
+    )
 
 
 @templates_bp.route("/templates/<int:template_id>/toggle", methods=["POST"])

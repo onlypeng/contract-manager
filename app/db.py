@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS user (
   role TEXT NOT NULL,                -- admin / legal / business / approver / viewer
   department TEXT,                   -- legacy free text, kept for compatibility
   department_id INTEGER,             -- FK to department.id (logical, no constraint)
+  gender TEXT,                       -- code from dict_entry (category 'gender')
+  original_location TEXT,            -- default paper-original storage location
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
@@ -218,6 +220,34 @@ CREATE TABLE IF NOT EXISTS reminder (
 );
 CREATE INDEX IF NOT EXISTS idx_reminder_contract_type ON reminder(contract_id, reminder_type);
 
+-- 数据字典：合同类型 / 币种 / 性别等枚举值统一在此维护。
+-- 外键用 code 文本关联，兼容历史自由文本数据。
+CREATE TABLE IF NOT EXISTS dict_type (
+  code TEXT PRIMARY KEY,             -- 如 contract_type / currency / gender
+  name TEXT NOT NULL,                -- 中文名称，如 合同类型
+  description TEXT,
+  is_system INTEGER NOT NULL DEFAULT 0,  -- 系统内置类型不可删除
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dict_entry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type_code TEXT NOT NULL,           -- -> dict_type.code
+  value TEXT NOT NULL,               -- 存储值（合同表里保存的就是它）
+  label TEXT NOT NULL,               -- 展示文案
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  remark TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (type_code, value),
+  FOREIGN KEY (type_code) REFERENCES dict_type(code)
+);
+CREATE INDEX IF NOT EXISTS idx_dict_entry_type ON dict_entry(type_code, is_active, sort_order);
+
 -- 应用设置（单行键值表）。邮件/SMTP 配置在后台维护，不依赖环境变量。
 CREATE TABLE IF NOT EXISTS app_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -245,6 +275,85 @@ DEFAULT_USERS = (
     ("finance", "Fin@123", "王财务", "approver", "财务部"),
     ("viewer", "View@123", "观察员", "viewer", "销售部"),
 )
+
+
+# Built-in dictionary types. ``entries`` are (value, label, is_default).
+# contract_type values intentionally equal their labels so legacy free-text
+# contract rows (e.g. "服务协议") keep rendering without a data migration.
+DEFAULT_DICTIONARIES = (
+    ("contract_type", "合同类型", "合同台账、模板、审批流程共用的合同类型", 10, (
+        ("服务协议", "服务协议", 1),
+        ("采购合同", "采购合同", 0),
+        ("销售合同", "销售合同", 0),
+        ("NDA", "NDA（保密协议）", 0),
+        ("劳动合同", "劳动合同", 0),
+        ("租赁合同", "租赁合同", 0),
+    )),
+    ("currency", "币种", "合同金额使用的货币币种", 20, (
+        ("CNY", "人民币 (CNY)", 1),
+        ("USD", "美元 (USD)", 0),
+        ("EUR", "欧元 (EUR)", 0),
+        ("HKD", "港币 (HKD)", 0),
+        ("JPY", "日元 (JPY)", 0),
+        ("GBP", "英镑 (GBP)", 0),
+    )),
+    ("gender", "性别", "用户档案中的性别选项", 30, (
+        ("male", "男", 1),
+        ("female", "女", 0),
+        ("unknown", "未知", 0),
+    )),
+)
+
+
+def _seed_dictionaries(conn, now):
+    """Insert built-in dictionary types/entries idempotently.
+
+    Existing rows are never overwritten so admin customisations (renamed
+    labels, newly added entries) survive restarts. Historical values found in
+    the contract table are imported as extra entries so old contracts can
+    still be edited through a dictionary-backed select.
+    """
+    for code, name, description, order, entries in DEFAULT_DICTIONARIES:
+        conn.execute(
+            """INSERT OR IGNORE INTO dict_type
+                 (code, name, description, is_system, sort_order, created_at, updated_at)
+               VALUES (?, ?, ?, 1, ?, ?, ?)""",
+            (code, name, description, order, now, now),
+        )
+        for index, (value, label, is_default) in enumerate(entries):
+            conn.execute(
+                """INSERT OR IGNORE INTO dict_entry
+                     (type_code, value, label, sort_order, is_active, is_default,
+                      remark, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 1, ?, NULL, ?, ?)""",
+                (code, value, label, order + index, is_default, now, now),
+            )
+
+    # Pull distinct legacy values used by real data into the dictionary.
+    # ``default`` is an approval-flow fallback key, not a real contract type.
+    for table, column, type_code in (
+        ("contract", "contract_type", "contract_type"),
+        ("contract_template", "contract_type", "contract_type"),
+        ("approval_flow", "contract_type", "contract_type"),
+        ("contract", "currency", "currency"),
+    ):
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            continue
+        for row in conn.execute(
+            f"SELECT DISTINCT TRIM({column}) AS v FROM {table} "
+            f"WHERE {column} IS NOT NULL AND TRIM({column}) != ''"
+        ).fetchall():
+            value = row["v"]
+            if type_code == "contract_type" and value == "default":
+                continue
+            conn.execute(
+                """INSERT OR IGNORE INTO dict_entry
+                     (type_code, value, label, sort_order, is_active, is_default,
+                      remark, created_at, updated_at)
+                   VALUES (?, ?, ?, 100, 1, 0, '历史数据导入', ?, ?)""",
+                (type_code, value, value, now, now),
+            )
 
 
 def ensure_default_users(conn):
@@ -406,6 +515,13 @@ def init_db(app=None):
             if "department_id" not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN department_id INTEGER")
 
+        # User profile fields used by the dictionary / auto-location features.
+        user_cols = {row[1] for row in conn.execute("PRAGMA table_info(user)")}
+        if "gender" not in user_cols:
+            conn.execute("ALTER TABLE user ADD COLUMN gender TEXT")
+        if "original_location" not in user_cols:
+            conn.execute("ALTER TABLE user ADD COLUMN original_location TEXT")
+
         # Import free-text group labels used before contract_group existed.
         # INSERT OR IGNORE keeps manually edited names intact on later starts.
         imported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -445,6 +561,7 @@ def init_db(app=None):
         _migrate_approval_flows(
             conn, imported_at, config.get("APPROVAL_CHAINS_PATH")
         )
+        _seed_dictionaries(conn, imported_at)
         conn.commit()
     finally:
         conn.close()

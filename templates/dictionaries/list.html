@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}数据字典{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1 class="page-title">数据字典</h1>
+    <div class="page-subtitle">统一维护合同类型、币种、性别等枚举值，供台账、表单与统计共用</div>
+  </div>
+  <div class="page-actions">
+    {% if can_manage %}
+    <a href="{{ url_for('dictionaries.new_entry') }}" data-modal data-modal-title="新增选项" class="btn btn-sm btn-outline-primary"><i class="bi bi-plus-lg me-1"></i>新增选项</a>
+    <a href="{{ url_for('dictionaries.new_type') }}" data-modal data-modal-title="新建字典类型" class="btn btn-sm btn-primary"><i class="bi bi-collection-plus me-1"></i>新建类型</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="group-note mb-3">
+  <i class="bi bi-info-circle me-1"></i>选项的“值”是实际存储内容（如 <code>CNY</code>），“显示名称”用于界面展示。停用后不再出现在下拉框中，已有数据不受影响；被数据引用的选项只能停用、不能删除。系统内置类型不可删除。
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-6 col-md-4">
+    <div class="card stat-card"><div class="card-body"><div class="stat-label">字典类型</div><div class="stat-value">{{ types|length }}</div></div></div>
+  </div>
+  <div class="col-6 col-md-4">
+    <div class="card stat-card"><div class="card-body"><div class="stat-label">启用选项</div><div class="stat-value text-success">{{ types|sum(attribute='active_count') }}</div></div></div>
+  </div>
+  <div class="col-6 col-md-4">
+    <div class="card stat-card"><div class="card-body"><div class="stat-label">选项总数</div><div class="stat-value">{{ types|sum(attribute='entry_count') }}</div></div></div>
+  </div>
+</div>
+
+{% for t in types %}
+<div class="card mb-3 dict-card">
+  <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <span>
+      <i class="bi bi-list-nested me-1"></i><strong>{{ t['name'] }}</strong>
+      <code class="ms-2 small">{{ t['code'] }}</code>
+      {% if t['is_system'] %}<span class="badge bg-light text-secondary ms-1">系统内置</span>{% endif %}
+      <span class="small text-muted ms-2">{{ t['active_count'] or 0 }} / {{ t['entry_count'] }} 项启用</span>
+    </span>
+    {% if can_manage %}
+    <span class="btn-group btn-group-sm" role="group">
+      <a class="btn btn-outline-primary" href="{{ url_for('dictionaries.new_entry', type=t['code']) }}" data-modal data-modal-title="新增{{ t['name'] }}选项"><i class="bi bi-plus-lg me-1"></i>添加选项</a>
+      <a class="btn btn-outline-secondary" href="{{ url_for('dictionaries.edit_type', code=t['code']) }}" data-modal data-modal-title="编辑字典类型">编辑类型</a>
+      {% if not t['is_system'] %}
+      <form method="post" action="{{ url_for('dictionaries.delete_type', code=t['code']) }}" class="d-inline" data-confirm="确定删除字典类型「{{ t['name'] }}」？需先清空其下选项。">
+        <button type="submit" class="btn btn-outline-danger">删除类型</button>
+      </form>
+      {% endif %}
+    </span>
+    {% endif %}
+  </div>
+  {% if t['description'] %}
+  <div class="card-body py-2 small text-muted border-bottom">{{ t['description'] }}</div>
+  {% endif %}
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle mb-0">
+      <thead class="table-light">
+        <tr><th>显示名称</th><th>值</th><th>排序</th><th>默认</th><th>状态</th><th>备注</th>{% if can_manage %}<th class="text-end">操作</th>{% endif %}</tr>
+      </thead>
+      <tbody>
+        {% for e in grouped.get(t['code'], []) %}
+        <tr class="{% if not e['is_active'] %}text-muted{% endif %}">
+          <td><strong>{{ e['label'] }}</strong></td>
+          <td class="font-monospace small">{{ e['value'] }}</td>
+          <td class="small">{{ e['sort_order'] }}</td>
+          <td>{% if e['is_default'] %}<span class="badge bg-primary-subtle text-primary">默认</span>{% else %}-{% endif %}</td>
+          <td>
+            {% if e['is_active'] %}<span class="badge bg-success-subtle text-success">启用</span>
+            {% else %}<span class="badge bg-secondary-subtle text-secondary">停用</span>{% endif %}
+          </td>
+          <td class="small text-muted">{{ e['remark'] or '-' }}</td>
+          {% if can_manage %}
+          <td class="text-nowrap text-end">
+            <a class="btn btn-sm btn-link p-0" href="{{ url_for('dictionaries.edit_entry', entry_id=e['id']) }}" data-modal data-modal-title="编辑选项">编辑</a>
+            <form method="post" action="{{ url_for('dictionaries.toggle_entry', entry_id=e['id']) }}" class="d-inline">
+              <button type="submit" class="btn btn-sm btn-link p-0">{{ '停用' if e['is_active'] else '启用' }}</button>
+            </form>
+            <form method="post" action="{{ url_for('dictionaries.delete_entry', entry_id=e['id']) }}" class="d-inline" data-confirm="确定删除选项「{{ e['label'] }}」？">
+              <button type="submit" class="btn btn-sm btn-link p-0 text-danger">删除</button>
+            </form>
+          </td>
+          {% endif %}
+        </tr>
+        {% else %}
+        <tr><td colspan="{% if can_manage %}7{% else %}6{% endif %}"><div class="empty-hint py-3">该类型暂无选项。</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="card"><div class="card-body"><div class="empty-hint py-4">暂无字典类型。</div></div></div>
+{% endfor %}
+{% endblock %}

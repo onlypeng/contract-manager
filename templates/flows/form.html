@@ -13,12 +13,13 @@
         </div>
         <div class="col-md-6">
           <label class="form-label">适用合同类型 <span class="text-danger">*</span></label>
-          <input type="text" name="contract_type" class="form-control" required list="contractTypeOptions"
-                 value="{{ flow.get('contract_type', '') if flow else '' }}" placeholder="如：服务协议 / NDA / default">
-          <datalist id="contractTypeOptions">
-            <option value="default"><option value="服务协议"><option value="NDA"><option value="采购合同"><option value="劳动合同">
-          </datalist>
-          <div class="form-text">新建合同时选择的合同类型需与此一致；<code>default</code> 作为兜底流程。</div>
+          <select name="contract_type" class="form-select" required>
+            <option value="default" {% if (flow.get('contract_type') if flow else '') == 'default' %}selected{% endif %}>default（兜底流程）</option>
+            {% for opt in type_options %}
+            <option value="{{ opt['value'] }}" {% if (flow.get('contract_type') if flow else '') == opt['value'] %}selected{% endif %}>{{ opt['label'] }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text">新建合同时选择的合同类型需与此一致；<code>default</code> 作为兜底流程。选项来自数据字典。</div>
         </div>
         <div class="col-12">
           <label class="form-label">流程说明</label>
