@@ -290,6 +290,10 @@ def list_contracts():
 
     db = get_db()
     types = dict_options(db, "contract_type", include_inactive=True)
+    # Only non-empty filters are echoed back, so chip removal links stay clean.
+    active_filters = {k: v for k, v in filters.items() if v}
+    if active_filters.get("sort") == "updated_desc":
+        active_filters.pop("sort")
     return render_template(
         "contracts/list.html",
         contracts=rows,
@@ -297,6 +301,7 @@ def list_contracts():
         page=page,
         total_pages=total_pages,
         filters=filters,
+        active_filters=active_filters,
         types=types,
         group_options=group_choices(
             db, current=filters["group_name"], include_inactive=True
@@ -703,6 +708,11 @@ def detail(contract_id):
         except ValueError:
             pass
 
+    owner = db.execute(
+        "SELECT display_name FROM user WHERE id = ?", (contract["owner_id"],)
+    ).fetchone()
+    owner_name = owner["display_name"] if owner else None
+
     has_sealed = has_current_sealed_scan(contract_id)
     privileged = user["role"] in ("admin", "legal")
     is_owner = contract["owner_id"] == user["id"]
@@ -717,6 +727,7 @@ def detail(contract_id):
         logs=logs,
         managers=managers,
         all_users=all_users,
+        owner_name=owner_name,
         has_sealed=has_sealed,
         days_left=days_left,
         privileged=privileged,

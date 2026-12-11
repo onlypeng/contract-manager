@@ -1,3 +1,12 @@
+# ---------- stage 1: build the Vue SPA ----------
+FROM node:20-slim AS web-build
+WORKDIR /web
+COPY web/package.json web/package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+COPY web/ ./
+RUN npm run build
+
+# ---------- stage 2: python runtime ----------
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -10,6 +19,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+# The SPA bundle is produced in stage 1; Flask serves it from web/dist.
+COPY --from=web-build /web/dist ./web/dist
 RUN mkdir -p /app/data /app/uploads
 
 EXPOSE 8000

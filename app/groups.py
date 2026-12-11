@@ -80,6 +80,8 @@ def list_groups():
         groups=rows,
         unassigned=unassigned,
         all_groups=all_groups,
+        # Plain list for the delete dialog's migrate-target picker.
+        group_options=[{"id": row["id"], "name": row["name"]} for row in all_groups],
         can_manage=user["role"] in MANAGERS,
     )
 

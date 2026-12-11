@@ -106,6 +106,8 @@ def list_departments():
         "departments/list.html",
         departments=rows,
         choices=choices,
+        # Plain list for the delete dialog's migrate-target picker.
+        dept_options=[{"id": row["id"], "name": row["name"]} for row, _d in choices],
         can_manage=current_user()["role"] == "admin",
     )
 

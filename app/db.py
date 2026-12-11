@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS user (
   department_id INTEGER,             -- FK to department.id (logical, no constraint)
   gender TEXT,                       -- code from dict_entry (category 'gender')
   original_location TEXT,            -- default paper-original storage location
+  email TEXT,                        -- contact address for approval notifications
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
@@ -146,6 +147,9 @@ CREATE TABLE IF NOT EXISTS approval_instance (
   current_node_order INTEGER,
   created_at TEXT NOT NULL,
   finished_at TEXT,
+  notify_user_ids TEXT,              -- JSON list of internally notified user ids
+  notify_emails TEXT,                -- JSON list of external e-mail addresses
+  notify_message TEXT,               -- optional message included in the notice
   FOREIGN KEY (contract_id) REFERENCES contract(id)
 );
 CREATE INDEX IF NOT EXISTS idx_instance_contract ON approval_instance(contract_id);
@@ -166,6 +170,25 @@ CREATE TABLE IF NOT EXISTS approval_node (
 );
 CREATE INDEX IF NOT EXISTS idx_node_approver_result ON approval_node(approver_id, result);
 CREATE INDEX IF NOT EXISTS idx_node_instance ON approval_node(instance_id, node_order);
+
+-- 站内通知：审批完成等事件产生的个人消息
+CREATE TABLE IF NOT EXISTS notification (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  contract_id INTEGER,
+  instance_id INTEGER,
+  notify_type TEXT NOT NULL DEFAULT 'approval_completed',
+  title TEXT NOT NULL,
+  body TEXT,
+  link TEXT,
+  is_read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  read_at TEXT,
+  FOREIGN KEY (user_id) REFERENCES user(id),
+  FOREIGN KEY (contract_id) REFERENCES contract(id)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_user_read
+  ON notification(user_id, is_read, created_at DESC);
 
 -- 审批流程模板（按合同类型配置，节点存于 approval_flow_node）
 -- approver_type: role（按角色）/ department_manager（按部门负责人）
@@ -521,6 +544,19 @@ def init_db(app=None):
             conn.execute("ALTER TABLE user ADD COLUMN gender TEXT")
         if "original_location" not in user_cols:
             conn.execute("ALTER TABLE user ADD COLUMN original_location TEXT")
+        if "email" not in user_cols:
+            conn.execute("ALTER TABLE user ADD COLUMN email TEXT")
+
+        # Approval recipients are recorded on the instance so the audit trail
+        # shows exactly who was notified when the flow completed.
+        instance_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(approval_instance)"
+        )}
+        for column in ("notify_user_ids", "notify_emails", "notify_message"):
+            if column not in instance_cols:
+                conn.execute(
+                    f"ALTER TABLE approval_instance ADD COLUMN {column} TEXT"
+                )
 
         # Import free-text group labels used before contract_group existed.
         # INSERT OR IGNORE keeps manually edited names intact on later starts.

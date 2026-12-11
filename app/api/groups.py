@@ -1,0 +1,223 @@
+"""Contract groups (project / business line / customer group)."""
+from ..db import get_db
+from ..groups import MANAGERS, active_group_names, group_choices
+from ..permissions import visible_contract_where
+from ..utils import log_action, now_str
+from ._helpers import (
+    api_bp, api_login_required, api_role_required, as_list, body, fail, ok,
+    resolve_user,
+)
+
+
+@api_bp.get("/groups")
+@api_login_required
+def list_groups():
+    db = get_db()
+    user = resolve_user()
+    scope_sql, scope_params = visible_contract_where(user)
+    rows = db.execute(
+        f"""SELECT g.*, COUNT(c.id) AS contract_count,
+                   SUM(CASE WHEN c.status NOT IN ('archived', 'terminated')
+                            THEN 1 ELSE 0 END) AS active_count,
+                   SUM(CASE WHEN c.source = 'external' THEN 1 ELSE 0 END) AS external_count,
+                   SUM(COALESCE(c.amount, 0)) AS amount_sum
+              FROM contract_group g
+              LEFT JOIN contract c ON c.group_name = g.name AND ({scope_sql})
+             GROUP BY g.id
+             ORDER BY g.is_active DESC, g.sort_order, g.name""",
+        scope_params,
+    ).fetchall()
+    unassigned = db.execute(
+        f"""SELECT COUNT(*) AS total, SUM(COALESCE(amount, 0)) AS amount_sum
+              FROM contract c
+             WHERE ({scope_sql}) AND (c.group_name IS NULL OR c.group_name = '')""",
+        scope_params,
+    ).fetchone()
+    return ok({
+        "items": as_list(rows),
+        "unassigned": dict(unassigned),
+        "all_groups": as_list(db.execute(
+            "SELECT id, name FROM contract_group ORDER BY sort_order, name"
+        ).fetchall()),
+        "can_manage": user["role"] in MANAGERS,
+    })
+
+
+@api_bp.post("/groups")
+@api_role_required(*MANAGERS)
+def create_group():
+    db = get_db()
+    payload = body()
+    name = (payload.get("name") or "").strip()
+    errors = []
+    if not name:
+        errors.append("分组名称不能为空。")
+    elif len(name) > 50:
+        errors.append("分组名称不能超过 50 个字符。")
+    elif name == "未分组":
+        errors.append("「未分组」是系统保留名称，不能用作分组名。")
+    elif db.execute("SELECT 1 FROM contract_group WHERE name = ?", (name,)).fetchone():
+        errors.append("分组名称已存在，请换一个名称。")
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+
+    now = now_str()
+    cursor = db.execute(
+        """INSERT INTO contract_group
+             (name, description, is_active, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (name, (payload.get("description") or "").strip() or None,
+         1 if payload.get("is_active", True) else 0,
+         int(payload.get("sort_order") or 0), now, now),
+    )
+    db.commit()
+    log_action("group", "create", object_id=cursor.lastrowid,
+               detail=f"新建分组 {name}")
+    return ok({"id": cursor.lastrowid}, message=f"分组「{name}」已创建。")
+
+
+@api_bp.put("/groups/<int:group_id>")
+@api_role_required(*MANAGERS)
+def update_group(group_id):
+    db = get_db()
+    group = db.execute(
+        "SELECT * FROM contract_group WHERE id = ?", (group_id,)
+    ).fetchone()
+    if group is None:
+        return fail("分组不存在。", 404)
+
+    payload = body()
+    name = (payload.get("name") or "").strip()
+    errors = []
+    if not name:
+        errors.append("分组名称不能为空。")
+    elif len(name) > 50:
+        errors.append("分组名称不能超过 50 个字符。")
+    elif name == "未分组":
+        errors.append("「未分组」是系统保留名称，不能用作分组名。")
+    elif db.execute(
+        "SELECT 1 FROM contract_group WHERE name = ? AND id != ?", (name, group_id)
+    ).fetchone():
+        errors.append("分组名称已存在，请换一个名称。")
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+
+    linked = db.execute(
+        "SELECT COUNT(*) AS c FROM contract WHERE group_name = ?", (group["name"],)
+    ).fetchone()["c"]
+    renamed = name != group["name"]
+    synced = 0
+    if renamed and linked and payload.get("sync_contracts"):
+        synced = linked
+        db.execute(
+            "UPDATE contract SET group_name = ?, updated_at = ? WHERE group_name = ?",
+            (name, now_str(), group["name"]),
+        )
+
+    db.execute(
+        """UPDATE contract_group SET
+             name = ?, description = ?, is_active = ?, sort_order = ?, updated_at = ?
+           WHERE id = ?""",
+        (name, (payload.get("description") or "").strip() or None,
+         1 if payload.get("is_active", True) else 0,
+         int(payload.get("sort_order") or 0), now_str(), group_id),
+    )
+    db.commit()
+    detail = f"编辑分组 {group['name']} → {name}"
+    if synced:
+        detail += f"，同步 {synced} 个合同"
+    log_action("group", "update", object_id=group_id, detail=detail)
+    return ok({
+        "id": group_id,
+        "synced": synced,
+        "linked": linked,
+    }, message="分组已更新" + (f"，并同步了 {synced} 个合同。" if synced else "。"))
+
+
+@api_bp.get("/groups/<int:group_id>")
+@api_role_required(*MANAGERS)
+def group_detail(group_id):
+    db = get_db()
+    group = db.execute(
+        "SELECT * FROM contract_group WHERE id = ?", (group_id,)
+    ).fetchone()
+    if group is None:
+        return fail("分组不存在。", 404)
+    linked = db.execute(
+        "SELECT COUNT(*) AS c FROM contract WHERE group_name = ?", (group["name"],)
+    ).fetchone()["c"]
+    return ok({"group": dict(group), "linked": linked})
+
+
+@api_bp.post("/groups/<int:group_id>/toggle")
+@api_role_required(*MANAGERS)
+def toggle_group(group_id):
+    db = get_db()
+    group = db.execute(
+        "SELECT id, name, is_active FROM contract_group WHERE id = ?", (group_id,)
+    ).fetchone()
+    if group is None:
+        return fail("分组不存在。", 404)
+    new_value = 0 if group["is_active"] else 1
+    db.execute(
+        "UPDATE contract_group SET is_active = ?, updated_at = ? WHERE id = ?",
+        (new_value, now_str(), group_id),
+    )
+    db.commit()
+    log_action("group", "toggle", object_id=group_id,
+               detail=f"分组 {group['name']} 设为{'启用' if new_value else '停用'}")
+    return ok({"is_active": bool(new_value)},
+              message=f"分组「{group['name']}」已{'启用' if new_value else '停用'}。")
+
+
+@api_bp.delete("/groups/<int:group_id>")
+@api_role_required(*MANAGERS)
+def delete_group(group_id):
+    db = get_db()
+    group = db.execute(
+        "SELECT id, name FROM contract_group WHERE id = ?", (group_id,)
+    ).fetchone()
+    if group is None:
+        return fail("分组不存在。", 404)
+
+    linked = db.execute(
+        "SELECT COUNT(*) AS c FROM contract WHERE group_name = ?", (group["name"],)
+    ).fetchone()["c"]
+    payload = body()
+    migrate_to = (payload.get("migrate_to") or "").strip()
+    target_name = None
+    if linked:
+        if not migrate_to:
+            return fail(f"该分组下还有 {linked} 个合同，请先选择迁移目标。", 422)
+        if migrate_to != "__none__":
+            try:
+                target_id = int(migrate_to)
+            except (TypeError, ValueError):
+                return fail("迁移目标无效。", 422)
+            target = db.execute(
+                "SELECT name FROM contract_group WHERE id = ? AND id != ?",
+                (target_id, group_id),
+            ).fetchone()
+            if target is None:
+                return fail("迁移目标不存在。", 422)
+            target_name = target["name"]
+        db.execute(
+            "UPDATE contract SET group_name = ?, updated_at = ? WHERE group_name = ?",
+            (target_name, now_str(), group["name"]),
+        )
+    db.execute("DELETE FROM contract_group WHERE id = ?", (group_id,))
+    db.commit()
+    log_action("group", "delete", object_id=group_id,
+               detail=f"删除分组 {group['name']}"
+                      + (f"，{linked} 个合同迁移到 {target_name or '未分组'}" if linked else ""))
+    return ok({"migrated": linked}, message=f"分组「{group['name']}」已删除。")
+
+
+@api_bp.get("/groups/options")
+@api_login_required
+def group_options():
+    db = get_db()
+    return ok([
+        {"id": row["id"], "name": row["name"], "is_active": bool(row["is_active"])}
+        for row in group_choices(db, include_inactive=False)
+    ])

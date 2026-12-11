@@ -141,7 +141,8 @@ def upload_file(contract_id):
         flash(error, "danger")
     else:
         flash("文件已上传。", "success")
-    return redirect(url_for("contracts.detail", contract_id=contract_id))
+    # ``tab`` tells the detail page to reopen the files pane after the redirect.
+    return redirect(url_for("contracts.detail", contract_id=contract_id, tab="files"))
 
 
 @files_bp.route("/contracts/<int:contract_id>/files/<int:file_id>")

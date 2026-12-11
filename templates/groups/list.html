@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}分组管理{% endblock %}
 {% block content %}
+
 <div class="page-heading">
   <div>
     <h1 class="page-title">分组管理</h1>
@@ -9,13 +10,13 @@
   <div class="page-actions">
     <a href="{{ url_for('contracts.groups') }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-bar-chart me-1"></i>分组汇总</a>
     {% if can_manage %}
-    <a href="{{ url_for('groups.new_group') }}" data-modal data-modal-title="新建分组" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>新建分组</a>
+    <a href="{{ url_for('groups.new_group') }}" data-modal data-modal-title="新建分组" data-modal-size="lg" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg me-1"></i>新建分组</a>
     {% endif %}
   </div>
 </div>
 
 <div class="group-note mb-3">
-  <i class="bi bi-info-circle me-1"></i>改名时可同步更新已关联合同；删除分组前必须先把合同迁移到其他分组或“未分组”。停用后不再出现在合同录入下拉框中，已有合同不受影响。
+  <i class="bi bi-info-circle me-1"></i>改名时可同步更新已关联合同；删除分组前必须先把合同迁移到其他分组或「未分组」。停用后不再出现在合同录入下拉框中，已有合同不受影响。
 </div>
 
 <div class="row g-3 mb-3">
@@ -34,7 +35,10 @@
 </div>
 
 <div class="card">
-  <div class="card-header"><i class="bi bi-diagram-3"></i>分组列表</div>
+  <div class="card-toolbar">
+    <span class="toolbar-title"><i class="bi bi-diagram-3"></i>分组列表</span>
+    <span class="tool-hint">共 {{ groups|length }} 个分组</span>
+  </div>
   <div class="table-responsive">
     <table class="table table-hover align-middle">
       <thead class="table-light">
@@ -51,48 +55,56 @@
           <td class="group-name"><i class="bi bi-collection"></i>{{ g['name'] }}</td>
           <td class="small text-muted">{{ g['description'] or '-' }}</td>
           <td>
-            {% if g['is_active'] %}<span class="badge bg-success-subtle text-success">启用</span>
-            {% else %}<span class="badge bg-secondary-subtle text-secondary">停用</span>{% endif %}
+            {% if g['is_active'] %}<span class="badge bg-success">启用</span>
+            {% else %}<span class="badge bg-secondary">停用</span>{% endif %}
           </td>
           <td class="text-end num-strong">{{ g['contract_count'] }}</td>
           <td class="text-end num-strong">{{ g['active_count'] or 0 }}</td>
           <td class="text-end num-strong">{{ g['external_count'] or 0 }}</td>
           <td class="text-end num-strong">{{ '%.2f'|format(g['amount_sum'] or 0) }}</td>
           <td class="text-end">
-            <div class="btn-group btn-group-sm" role="group">
-              <a class="btn btn-outline-primary" href="{{ url_for('contracts.list_contracts', group_name=g['name']) }}">查看</a>
+            <div class="table-actions">
+              <a class="btn btn-sm btn-outline-primary" href="{{ url_for('contracts.list_contracts', group_name=g['name']) }}">查看</a>
               {% if can_manage %}
-              <a class="btn btn-outline-secondary" href="{{ url_for('groups.edit_group', group_id=g['id']) }}" data-modal data-modal-title="编辑分组">编辑</a>
-              <form method="post" action="{{ url_for('groups.toggle_group', group_id=g['id']) }}" class="d-inline">
-                <button type="submit" class="btn btn-outline-warning">{{ '停用' if g['is_active'] else '启用' }}</button>
-              </form>
-              {% if g['contract_count'] %}
-              <form method="post" action="{{ url_for('groups.delete_group', group_id=g['id']) }}" class="d-inline"
-                    data-confirm="删除分组「{{ g['name'] }}」？该分组下的 {{ g['contract_count'] }} 个合同将迁至所选目标。">
-                <select name="migrate_to" class="form-select form-select-sm d-inline-block w-auto" aria-label="迁移目标" required>
-                  <option value="">迁移到…</option>
-                  <option value="__none__">未分组</option>
-                  {% for other in all_groups if other['id'] != g['id'] %}<option value="{{ other['id'] }}">{{ other['name'] }}</option>{% endfor %}
-                </select>
-                <button type="submit" class="btn btn-outline-danger">删除</button>
-              </form>
-              {% else %}
-              <form method="post" action="{{ url_for('groups.delete_group', group_id=g['id']) }}" class="d-inline"
-                    data-confirm="确定删除空分组「{{ g['name'] }}」？">
-                <button type="submit" class="btn btn-outline-danger">删除</button>
-              </form>
-              {% endif %}
+              <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                  更多
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                  <li><a class="dropdown-item" href="{{ url_for('groups.edit_group', group_id=g['id']) }}" data-modal data-modal-title="编辑分组" data-modal-size="lg"><i class="bi bi-pencil me-2"></i>编辑分组</a></li>
+                  <li>
+                    <form method="post" action="{{ url_for('groups.toggle_group', group_id=g['id']) }}"
+                          data-confirm="确定{{ '停用' if g['is_active'] else '启用' }}分组「{{ g['name'] }}」？"
+                          data-confirm-title="{{ '停用分组' if g['is_active'] else '启用分组' }}"
+                          data-confirm-tone="{{ 'warning' if g['is_active'] else 'primary' }}"
+                          data-confirm-ok="{{ '停用' if g['is_active'] else '启用' }}">
+                      <button type="submit" class="dropdown-item"><i class="bi bi-power me-2"></i>{{ '停用分组' if g['is_active'] else '启用分组' }}</button>
+                    </form>
+                  </li>
+                  <li><hr class="dropdown-divider"></li>
+                  <li>
+                    <button type="button" class="dropdown-item text-danger"
+                            data-group-delete
+                            data-action="{{ url_for('groups.delete_group', group_id=g['id']) }}"
+                            data-id="{{ g['id'] }}"
+                            data-name="{{ g['name'] }}"
+                            data-count="{{ g['contract_count'] or 0 }}">
+                      <i class="bi bi-trash3 me-2"></i>删除分组
+                    </button>
+                  </li>
+                </ul>
+              </div>
               {% endif %}
             </div>
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="8"><div class="empty-hint py-4">暂无分组，点击右上角「新建分组」开始维护。</div></td></tr>
+        <tr><td colspan="8"><div class="empty-state"><i class="bi bi-diagram-3"></i>暂无分组，点击右上角「新建分组」开始维护</div></td></tr>
         {% endfor %}
         <tr class="table-light">
           <td class="group-name"><i class="bi bi-inbox"></i>未分组</td>
           <td class="small text-muted">尚未归属任何分组的合同</td>
-          <td><span class="badge bg-light text-secondary">系统保留</span></td>
+          <td><span class="badge bg-light">系统保留</span></td>
           <td class="text-end num-strong">{{ unassigned['total'] or 0 }}</td>
           <td class="text-end num-strong">-</td><td class="text-end num-strong">-</td>
           <td class="text-end num-strong">{{ '%.2f'|format(unassigned['amount_sum'] or 0) }}</td>
@@ -102,4 +114,85 @@
     </table>
   </div>
 </div>
+
+{% if can_manage %}
+<div class="modal fade modal-shell" id="groupDeleteModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" id="groupDeleteForm" action="">
+        <div class="modal-header">
+          <div>
+            <h5 class="modal-title text-danger"><i class="bi bi-trash3 me-2"></i>删除分组</h5>
+            <div class="modal-subtitle" id="groupDeleteSubtitle"></div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+        </div>
+        <div class="modal-body">
+          <div class="modal-note mb-3" id="groupDeleteNote"></div>
+          <div id="groupMigrateWrap">
+            <label class="form-label" for="groupMigrateTo">迁移到 <span class="text-danger">*</span></label>
+            <select name="migrate_to" id="groupMigrateTo" class="form-select">
+              <option value="">请选择目标分组…</option>
+              <option value="__none__">未分组</option>
+            </select>
+            <div class="form-text">该分组下的合同将全部迁移到所选分组。</div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+          <button type="submit" class="btn btn-danger">确认删除</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="groupData">{{ group_options|tojson }}</script>
+<script>
+  (function () {
+    var modalEl = document.getElementById("groupDeleteModal");
+    var form = document.getElementById("groupDeleteForm");
+    if (!modalEl || !form) return;
+
+    var dataEl = document.getElementById("groupData");
+    var groups = [];
+    try { groups = JSON.parse(dataEl.textContent || "[]"); } catch (e) { groups = []; }
+
+    var subtitle = document.getElementById("groupDeleteSubtitle");
+    var note = document.getElementById("groupDeleteNote");
+    var select = document.getElementById("groupMigrateTo");
+    var migrateWrap = document.getElementById("groupMigrateWrap");
+
+    document.querySelectorAll("[data-group-delete]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-id");
+        var name = btn.getAttribute("data-name");
+        var count = parseInt(btn.getAttribute("data-count"), 10) || 0;
+
+        form.setAttribute("action", btn.getAttribute("data-action"));
+        subtitle.textContent = name;
+        note.innerHTML = count
+          ? "该分组下还有 <strong>" + count + "</strong> 份合同，删除前请选择迁移目标。"
+          : "该分组下没有合同，删除后不可恢复。";
+
+        select.innerHTML = '<option value="">请选择目标分组…</option><option value="__none__">未分组</option>';
+        groups.forEach(function (g) {
+          if (String(g.id) === String(id)) return;
+          var opt = document.createElement("option");
+          opt.value = g.id;
+          opt.textContent = g.name;
+          select.appendChild(opt);
+        });
+        select.value = "";
+        select.required = count > 0;
+        migrateWrap.hidden = count === 0;
+
+        window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
+      });
+    });
+  })();
+</script>
 {% endblock %}

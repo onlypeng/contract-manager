@@ -7,14 +7,20 @@ from .db import get_db
 
 
 def current_user():
-    """Return the logged-in user row (cached per request) or ``None``."""
+    """Return the logged-in user row (cached per request) or ``None``.
+
+    The JSON API authenticates with a bearer token and stores the resolved row
+    on ``g._api_user``; the legacy Jinja UI still uses the session cookie. Both
+    paths land here so every permission helper works unchanged.
+    """
     if not hasattr(g, "_current_user"):
-        user = None
-        user_id = session.get("user_id")
-        if user_id is not None:
-            user = get_db().execute(
-                "SELECT * FROM user WHERE id = ? AND is_active = 1", (user_id,)
-            ).fetchone()
+        user = getattr(g, "_api_user", None)
+        if user is None:
+            user_id = session.get("user_id")
+            if user_id is not None:
+                user = get_db().execute(
+                    "SELECT * FROM user WHERE id = ? AND is_active = 1", (user_id,)
+                ).fetchone()
         g._current_user = user
     return g._current_user
 

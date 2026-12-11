@@ -1,58 +1,74 @@
 {% extends "base.html" %}
 {% block title %}我的待办{% endblock %}
 {% block content %}
+{% set result_badge = {'approved': 'success', 'rejected': 'danger', 'transferred': 'secondary'} %}
+{% set result_label = {'approved': '已通过', 'rejected': '已退回', 'transferred': '已转交'} %}
+
 <div class="page-heading">
   <div>
     <h1 class="page-title">我的待办</h1>
-    <div class="page-subtitle">待我审批 {{ todos|length }} 项 · 通过、退回与意见均会留痕</div>
+    <div class="page-subtitle">待我审批 {{ todos|length }} 项 · 通过、退回与转交均会留痕</div>
   </div>
-</div>
-
-<div class="card mb-3">
-  <div class="card-header d-flex justify-content-between align-items-center">
-    <span><i class="bi bi-inbox"></i>待我审批</span>
+  {% if todos %}
+  <div class="page-actions">
     <span class="badge bg-warning">{{ todos|length }} 项待处理</span>
   </div>
-  <div class="list-group list-group-flush">
-    {% for n in todos %}
-    <div class="todo-item">
-      <div class="todo-head">
-        <div class="min-w-0">
-          <p class="todo-title">{{ n['title'] }}</p>
-          <div class="todo-meta">
-            <span class="font-monospace">{{ n['contract_no'] }}</span> · {{ n['counterparty'] }} · 状态 {{ n['contract_status'] }}
-          </div>
-          <div class="mt-2"><span class="node-chip"><i class="bi bi-signpost-2"></i>节点 {{ n['node_order'] }}：{{ n['node_name'] }}</span></div>
-        </div>
-        <a class="btn btn-sm btn-outline-primary flex-none" href="{{ url_for('contracts.detail', contract_id=n['contract_id']) }}"><i class="bi bi-eye me-1"></i>查看合同</a>
-      </div>
-      <form method="post" class="todo-form row g-2 align-items-start">
-        <div class="col-md-5">
-          <textarea name="comment" class="form-control form-control-sm" rows="2" placeholder="审批意见（通过 / 退回时留痕）"></textarea>
-        </div>
-        <div class="col-md-3">
-          <select name="to_username" class="form-select form-select-sm">
-            <option value="">选择转交人…</option>
-            {% for u in users %}
-            <option value="{{ u['username'] }}">{{ u['display_name'] }}（{{ u['username'] }}）</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="col-md-4 d-flex gap-2 flex-wrap justify-content-md-end">
-          <button type="submit" class="btn btn-sm btn-success" formaction="{{ url_for('approvals.approve', node_id=n['id']) }}"><i class="bi bi-check2 me-1"></i>通过</button>
-          <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('approvals.reject', node_id=n['id']) }}"><i class="bi bi-x-lg me-1"></i>退回</button>
-          <button type="submit" class="btn btn-sm btn-outline-secondary" formaction="{{ url_for('approvals.transfer', node_id=n['id']) }}"><i class="bi bi-arrow-right me-1"></i>转交</button>
-        </div>
-      </form>
-    </div>
-    {% else %}
-    <div class="empty-hint"><i class="bi bi-check2-circle"></i>当前没有待办审批，处理完毕。</div>
-    {% endfor %}
-  </div>
+  {% endif %}
 </div>
 
+{% if todos %}
+<div class="mb-4">
+  {% for n in todos %}
+  <div class="todo-card">
+    <div class="todo-card-head">
+      <div class="min-w-0">
+        <p class="todo-title mb-1">{{ n['title'] }}</p>
+        <div class="todo-meta">
+          <span class="font-monospace">{{ n['contract_no'] }}</span> · {{ n['counterparty'] }}
+        </div>
+        <div class="mt-2 d-flex flex-wrap gap-2 align-items-center">
+          <span class="node-chip"><i class="bi bi-signpost-2"></i>节点 {{ n['node_order'] }}：{{ n['node_name'] }}</span>
+          <span class="tool-hint">发起于 {{ n['instance_created'] }}</span>
+        </div>
+      </div>
+      <div class="todo-actions">
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('contracts.detail', contract_id=n['contract_id']) }}">
+          <i class="bi bi-eye me-1"></i>查看合同
+        </a>
+        <button class="btn btn-sm btn-success" type="button"
+                data-approval data-mode="approve"
+                data-action="{{ url_for('approvals.approve', node_id=n['id']) }}"
+                data-title="{{ n['title'] }}" data-node="{{ n['node_name'] }}">
+          <i class="bi bi-check2 me-1"></i>通过
+        </button>
+        <button class="btn btn-sm btn-outline-danger" type="button"
+                data-approval data-mode="reject"
+                data-action="{{ url_for('approvals.reject', node_id=n['id']) }}"
+                data-title="{{ n['title'] }}" data-node="{{ n['node_name'] }}">
+          <i class="bi bi-x-lg me-1"></i>退回
+        </button>
+        <button class="btn btn-sm btn-outline-secondary" type="button"
+                data-approval data-mode="transfer"
+                data-action="{{ url_for('approvals.transfer', node_id=n['id']) }}"
+                data-title="{{ n['title'] }}" data-node="{{ n['node_name'] }}">
+          <i class="bi bi-arrow-right me-1"></i>转交
+        </button>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card mb-4">
+  <div class="empty-state py-5"><i class="bi bi-check2-circle"></i>当前没有待办审批，处理完毕。</div>
+</div>
+{% endif %}
+
 <div class="card">
-  <div class="card-header"><i class="bi bi-clock-history"></i>我已审批（最近 100 条）</div>
+  <div class="card-toolbar">
+    <span class="toolbar-title"><i class="bi bi-clock-history"></i>我已审批</span>
+    <span class="tool-hint">最近 100 条</span>
+  </div>
   <div class="table-responsive">
     <table class="table table-sm table-hover align-middle">
       <thead class="table-light">
@@ -64,15 +80,114 @@
           <td class="small font-monospace">{{ d['contract_no'] }}</td>
           <td><strong>{{ d['title'] }}</strong></td>
           <td>{{ d['node_name'] }}</td>
-          <td class="small">{{ d['result'] }}</td>
+          <td><span class="badge bg-{{ result_badge.get(d['result'], 'secondary') }}">{{ result_label.get(d['result'], d['result']) }}</span></td>
           <td class="small">{{ d['comment'] or '-' }}</td>
-          <td class="small">{{ d['acted_at'] or '-' }}</td>
+          <td class="small text-nowrap">{{ d['acted_at'] or '-' }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="6"><div class="empty-hint py-3">暂无已审批记录</div></td></tr>
+        <tr><td colspan="6"><div class="empty-state py-4"><i class="bi bi-inbox"></i>暂无已审批记录</div></td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </div>
+
+<div class="modal fade modal-shell" id="approvalModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" id="approvalForm" action="">
+        <div class="modal-header">
+          <div>
+            <h5 class="modal-title" id="approvalTitle">审批</h5>
+            <div class="modal-subtitle" id="approvalSubtitle"></div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+        </div>
+        <div class="modal-body">
+          <div class="modal-note mb-3" id="approvalNote"></div>
+          <div class="mb-3">
+            <label class="form-label" for="approvalComment">审批意见</label>
+            <textarea name="comment" id="approvalComment" class="form-control" rows="3"
+                      placeholder="填写审批意见，将记录在流程中"></textarea>
+          </div>
+          <div id="transferWrap" hidden>
+            <label class="form-label" for="approvalTarget">转交给 <span class="text-danger">*</span></label>
+            <select name="to_username" id="approvalTarget" class="form-select">
+              <option value="">请选择接收人…</option>
+              {% for u in users %}
+              <option value="{{ u['username'] }}">{{ u['display_name'] }}（{{ u['username'] }}）</option>
+              {% endfor %}
+            </select>
+            <div class="form-text">转交后该节点由新审批人处理，原节点记录为「已转交」。</div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">取消</button>
+          <button type="submit" class="btn btn-success" id="approvalSubmit">确认通过</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var modalEl = document.getElementById("approvalModal");
+    var form = document.getElementById("approvalForm");
+    if (!modalEl || !form || !window.bootstrap) return;
+
+    var titleEl = document.getElementById("approvalTitle");
+    var subtitleEl = document.getElementById("approvalSubtitle");
+    var noteEl = document.getElementById("approvalNote");
+    var submitEl = document.getElementById("approvalSubmit");
+    var commentEl = document.getElementById("approvalComment");
+    var transferWrap = document.getElementById("transferWrap");
+    var targetEl = document.getElementById("approvalTarget");
+
+    var MODES = {
+      approve: {
+        title: "通过审批",
+        note: "通过后流程自动流转到下一节点；若这是最后一个节点，合同状态将更新为「已通过」。",
+        btn: "btn-success",
+        btnText: "确认通过"
+      },
+      reject: {
+        title: "退回合同",
+        note: "退回后合同回到「草稿」状态，发起人可修改后重新提交。建议填写退回原因。",
+        btn: "btn-danger",
+        btnText: "确认退回"
+      },
+      transfer: {
+        title: "转交审批",
+        note: "转交后当前节点由新的审批人处理，请选择接收人并说明转交原因。",
+        btn: "btn-primary",
+        btnText: "确认转交"
+      }
+    };
+
+    document.querySelectorAll("[data-approval]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var mode = btn.getAttribute("data-mode") || "approve";
+        var cfg = MODES[mode] || MODES.approve;
+        form.setAttribute("action", btn.getAttribute("data-action"));
+        titleEl.textContent = cfg.title;
+        subtitleEl.textContent = btn.getAttribute("data-title") + " · " + btn.getAttribute("data-node");
+        noteEl.textContent = cfg.note;
+        submitEl.className = "btn " + cfg.btn;
+        submitEl.textContent = cfg.btnText;
+        commentEl.value = "";
+        commentEl.placeholder = mode === "reject"
+          ? "请说明退回原因（必填）"
+          : "填写审批意见，将记录在流程中";
+        commentEl.required = mode === "reject";
+        transferWrap.hidden = mode !== "transfer";
+        targetEl.required = mode === "transfer";
+        if (mode !== "transfer") targetEl.value = "";
+        window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
+      });
+    });
+  })();
+</script>
 {% endblock %}

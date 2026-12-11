@@ -12,8 +12,8 @@
 </div>
 
 <div class="card">
-  <div class="card-header d-flex justify-content-between align-items-center">
-    <span><i class="bi bi-people"></i>用户列表</span>
+  <div class="card-toolbar">
+    <span class="toolbar-title"><i class="bi bi-people"></i>用户列表</span>
     <span class="tool-hint">共 {{ users|length }} 个账号</span>
   </div>
   <div class="table-responsive">
@@ -33,11 +33,31 @@
           <td class="small">{{ u['original_location'] or '-' }}</td>
           <td>{% if u['is_active'] %}<span class="badge bg-success"><span class="status-dot"></span>启用</span>{% else %}<span class="badge bg-secondary">停用</span>{% endif %}</td>
           <td class="text-nowrap text-end">
-            <a class="btn btn-sm btn-link p-0" href="{{ url_for('admin.edit_user', user_id=u['id']) }}" data-modal data-modal-title="编辑用户">编辑</a>
-            <form method="post" action="{{ url_for('admin.toggle_user', user_id=u['id']) }}" class="d-inline">
-              <button type="submit" class="btn btn-sm btn-link p-0">{{ '停用' if u['is_active'] else '启用' }}</button>
-            </form>
-            <a class="btn btn-sm btn-link p-0" href="{{ url_for('admin.reset_password_form', user_id=u['id']) }}" data-modal data-modal-title="重置密码">重置密码</a>
+            <div class="table-actions">
+              <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin.edit_user', user_id=u['id']) }}"
+                 data-modal data-modal-title="编辑用户" data-modal-size="lg">编辑</a>
+              <div class="dropdown">
+                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">更多</button>
+                <ul class="dropdown-menu dropdown-menu-end">
+                  <li>
+                    <a class="dropdown-item" href="{{ url_for('admin.reset_password_form', user_id=u['id']) }}"
+                       data-modal data-modal-title="重置密码" data-modal-size="sm"><i class="bi bi-key me-2"></i>重置密码</a>
+                  </li>
+                  <li><hr class="dropdown-divider"></li>
+                  <li>
+                    <form method="post" action="{{ url_for('admin.toggle_user', user_id=u['id']) }}"
+                          data-confirm="{{ '停用后该账号将无法登录，历史数据保留。' if u['is_active'] else '启用后该账号可以重新登录系统。' }}确定{{ '停用' if u['is_active'] else '启用' }}「{{ u['display_name'] }}」？"
+                          data-confirm-title="{{ '停用账号' if u['is_active'] else '启用账号' }}"
+                          data-confirm-tone="{{ 'warning' if u['is_active'] else 'primary' }}"
+                          data-confirm-ok="{{ '停用' if u['is_active'] else '启用' }}">
+                      <button type="submit" class="dropdown-item {% if u['is_active'] %}text-danger{% endif %}">
+                        <i class="bi bi-power me-2"></i>{{ '停用账号' if u['is_active'] else '启用账号' }}
+                      </button>
+                    </form>
+                  </li>
+                </ul>
+              </div>
+            </div>
           </td>
         </tr>
         {% endfor %}

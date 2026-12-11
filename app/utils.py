@@ -4,7 +4,7 @@ import json
 import os
 import uuid
 from datetime import date, datetime
-from flask import current_app, has_request_context, request, session
+from flask import current_app, g, has_request_context, request, session
 
 from .db import get_db
 
@@ -124,7 +124,8 @@ def log_action(object_type, action, object_id=None, contract_id=None, detail=Non
     operator_id = None
     ip = None
     if has_request_context():
-        operator_id = session.get("user_id")
+        # API requests authenticate by token, the legacy UI by session.
+        operator_id = getattr(g, "_api_user_id", None) or session.get("user_id")
         ip = request.remote_addr
     db.execute(
         """INSERT INTO operation_log

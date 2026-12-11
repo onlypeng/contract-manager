@@ -1,0 +1,169 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { api, session } from "../api";
+
+const router = useRouter();
+const loading = ref(false);
+const rows = ref([]);
+const options = ref({ contract_types: [], departments: [], roles: [] });
+const dialogOpen = ref(false);
+const busy = ref(false);
+const form = reactive({ name: "", contract_type: "", description: "" });
+
+const types = computed(() => options.value.contract_types || []);
+
+async function load() {
+  loading.value = true;
+  try {
+    const response = await api.get("/flows");
+    rows.value = response.data.items;
+    options.value = response.data.options;
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function openCreate() {
+  Object.assign(form, { name: "", contract_type: "", description: "" });
+  dialogOpen.value = true;
+}
+
+async function save() {
+  if (!form.name.trim() || !form.contract_type) {
+    ElMessage.warning("请填写流程名称并选择合同类型");
+    return;
+  }
+  busy.value = true;
+  try {
+    const response = await api.post("/flows", {
+      name: form.name.trim(),
+      contract_type: form.contract_type,
+      description: form.description,
+    });
+    ElMessage.success(response.message);
+    dialogOpen.value = false;
+    router.push(`/admin/flows/${response.data.id}`);
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function toggle(row) {
+  try {
+    const response = await api.post(`/flows/${row.id}/toggle`, {});
+    ElMessage.success(response.message);
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+async function remove(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除流程「${row.name}」？已发起的审批不受影响。`,
+      "删除流程",
+      { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch (error) {
+    return;
+  }
+  try {
+    const response = await api.del(`/flows/${row.id}`);
+    ElMessage.success(response.message);
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div v-loading="loading">
+    <div class="page-heading">
+      <div>
+        <h1 class="page-title">审批流程</h1>
+        <div class="page-subtitle">按合同类型配置审批节点；审批人按角色或部门负责人自动指派</div>
+      </div>
+      <div class="page-actions">
+        <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建流程</el-button>
+      </div>
+    </div>
+
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      title="流程按「合同类型」匹配（default 为兜底流程）。节点按顺序依次审批；停用后新提交的合同将回退到 default 流程。修改流程不影响已发起的审批。"
+      style="margin-bottom: 14px"
+    />
+
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title"><el-icon><Share /></el-icon>流程列表</span>
+        <span class="tool-hint">共 {{ rows.length }} 个流程</span>
+      </div>
+      <el-table :data="rows" empty-text="暂无流程">
+        <el-table-column prop="name" label="流程名称" min-width="170">
+          <template #default="{ row }"><strong>{{ row.name }}</strong></template>
+        </el-table-column>
+        <el-table-column label="适用合同类型" width="170">
+          <template #default="{ row }">
+            <code class="mono">{{ row.contract_type }}</code>
+            <el-tag v-if="row.contract_type === 'default'" size="small" type="warning" effect="plain" style="margin-left: 6px">兜底</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="说明" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.description || "-" }}</template>
+        </el-table-column>
+        <el-table-column label="节点数" width="90" align="right">
+          <template #default="{ row }"><span class="num-strong">{{ row.node_count }}</span></template>
+        </el-table-column>
+        <el-table-column label="部门节点" width="100" align="right">
+          <template #default="{ row }"><span class="num-strong">{{ row.dept_node_count || 0 }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="210" align="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="router.push(`/admin/flows/${row.id}`)">设计流程</el-button>
+            <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+            <el-button link type="danger" @click="remove(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <el-dialog v-model="dialogOpen" title="新建审批流程" width="520px">
+      <el-form label-position="top">
+        <el-form-item label="流程名称" required>
+          <el-input v-model="form.name" placeholder="例如：采购合同审批流程" />
+        </el-form-item>
+        <el-form-item label="适用合同类型" required>
+          <el-select v-model="form.contract_type" placeholder="请选择" style="width: 100%">
+            <el-option label="default（兜底流程）" value="default" />
+            <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="save">创建并配置节点</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
