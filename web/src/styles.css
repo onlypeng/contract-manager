@@ -114,7 +114,7 @@ a { color: var(--app-primary); text-decoration: none; }
 }
 
 .app-menu { border-right: 0; padding: 10px 8px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
-.app-menu.el-menu--collapse .el-sub-menu__icon-arrow { display: none; }
+.app-menu.el-menu--collapse .el-sub-menu__icon-arrow { display: none !important; }
 .app-menu .el-menu-item,
 .app-menu .el-sub-menu__title {
   height: 42px;
