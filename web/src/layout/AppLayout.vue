@@ -163,7 +163,16 @@ function runTabMenuCommand(command) {
       class="app-aside"
       :class="{ 'is-mobile': isMobile, 'is-open': isMobile && !collapsed, 'is-collapsed': collapsed }"
     >
-      <div class="brand">
+      <div
+        class="brand"
+        role="button"
+        tabindex="0"
+        :title="collapsed ? '展开导航' : '收起导航'"
+        :aria-label="collapsed ? '展开导航' : '收起导航'"
+        @click="toggleAside"
+        @keydown.enter.prevent="toggleAside"
+        @keydown.space.prevent="toggleAside"
+      >
         <span class="brand-mark"><el-icon><DocumentChecked /></el-icon></span>
         <span v-show="!collapsed" class="brand-text">
           <span class="brand-title">合同管理</span>
@@ -251,14 +260,15 @@ function runTabMenuCommand(command) {
       <el-header class="app-header">
         <div class="header-left">
           <button
+            v-if="!collapsed"
             type="button"
             class="header-aside-toggle"
-            :title="collapsed ? '展开导航' : '收起导航'"
-            :aria-label="collapsed ? '展开导航' : '收起导航'"
-            :aria-expanded="!collapsed"
+            title="收起导航"
+            aria-label="收起导航"
+            :aria-expanded="true"
             @click="toggleAside"
           >
-            <el-icon><component :is="collapsed ? 'Expand' : 'Fold'" /></el-icon>
+            <el-icon><Fold /></el-icon>
           </button>
           <div class="header-titles">
             <div class="header-title">{{ pageTitle }}</div>
