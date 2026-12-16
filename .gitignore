@@ -14,6 +14,9 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+.coverage
+.coverage.*
+htmlcov/
 
 # Environment & secrets
 .env

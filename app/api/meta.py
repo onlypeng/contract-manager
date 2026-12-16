@@ -1,10 +1,13 @@
 """Bootstrap payload: enumerations and lookups shared by every screen."""
-from ..contracts import SORT_LABELS, STATUS_LABELS
+from ..company import company_has_seal, read_company
+from ..contracts import SORT_LABELS, STATUS_LABELS, unified_archive_location
+from ..counterparties import counterparty_choices
 from ..db import get_db
 from ..departments import department_choices
 from ..dictionaries import dict_options
 from ..groups import group_choices
 from ..notifications import notify_count, todo_unread_count
+from ..permission_catalog import PERMISSION_GROUPS, user_permission_keys
 from ._helpers import api_bp, api_login_required, ok, resolve_user
 
 ROLE_LABELS = {
@@ -40,6 +43,79 @@ def bootstrap():
         for row, depth in department_choices(db)
     ]
 
+    position_id = user["position_id"] if "position_id" in user.keys() else None
+    position_name = None
+    if position_id:
+        row = db.execute(
+            "SELECT name FROM position WHERE id = ?", (position_id,)
+        ).fetchone()
+        position_name = row["name"] if row else None
+
+    perm_keys = user_permission_keys(db, user)
+
+    def can(key):
+        return key in perm_keys
+
+    # Least-privilege bootstrap: viewers/approvers get selection labels only,
+    # not counterparty bank/tax contacts, full user directory or company bank
+    # details. Contract authors keep the fields needed by the live auto-fill
+    # panel in the editor.
+    authoring = bool(perm_keys & {
+        "contract_create", "contract_edit", "contract_external",
+        "contract_signed_entry", "template_manage", "menu_templates",
+    })
+    sensitive_counterparty = authoring or bool(perm_keys & {
+        "counterparty_manage", "menu_counterparties",
+    })
+    counterparty_rows = []
+    for row in counterparty_choices(db, include_inactive=False):
+        if sensitive_counterparty:
+            counterparty_rows.append({
+                "id": row["id"],
+                "name": row["name"],
+                "category": row["category"],
+                "contact_person": row.get("contact_person"),
+                "contact_phone": row.get("contact_phone"),
+                "email": row.get("email"),
+                "address": row.get("address"),
+                "tax_no": row.get("tax_no"),
+                "bank_name": row.get("bank_name"),
+                "bank_account": row.get("bank_account"),
+            })
+        else:
+            counterparty_rows.append({
+                "id": row["id"],
+                "name": row["name"],
+                "category": row["category"],
+            })
+
+    company_profile = read_company(db)
+    if not (authoring or perm_keys & {"company_manage", "menu_company"}):
+        company_profile = {"company_name": company_profile.get("company_name", "")}
+    company_payload = {**company_profile, "has_seal": company_has_seal(db)}
+
+    # The full directory is only returned to roles that manage people /
+    # organisation data; business users don't need it (managers are picked in
+    # the contract detail screen which has its own endpoint).
+    directory_ok = bool(perm_keys & {
+        "user_manage", "menu_users", "department_manage", "menu_departments",
+        "position_manage", "menu_positions", "flow_manage", "menu_flows",
+    })
+    user_rows = []
+    if directory_ok:
+        user_rows = [
+            {
+                "id": row["id"],
+                "username": row["username"],
+                "display_name": row["display_name"],
+                "department": row["department"],
+            }
+            for row in db.execute(
+                "SELECT id, username, display_name, department FROM user "
+                "WHERE is_active = 1 ORDER BY display_name"
+            ).fetchall()
+        ]
+
     return ok({
         "user": {
             "id": user["id"],
@@ -49,8 +125,11 @@ def bootstrap():
             "role_label": ROLE_LABELS.get(user["role"], user["role"]),
             "department": user["department"],
             "department_id": user["department_id"],
+            "position_id": user["position_id"] if "position_id" in user.keys() else None,
+            "position_name": position_name,
             "original_location": user["original_location"],
         },
+        "archive_location": unified_archive_location(),
         "statuses": [
             {"value": key, "label": label} for key, label in STATUS_LABELS.items()
         ],
@@ -77,20 +156,12 @@ def bootstrap():
             }
             for row in group_choices(db, include_inactive=True)
         ],
+        # Least-privilege choice list; sensitive fields are gated above.
+        "counterparties": counterparty_rows,
+        # Our own company profile powers the fixed template variables.
+        "company": company_payload,
         "departments": departments,
-        "users": [
-            {
-                "id": row["id"],
-                "username": row["username"],
-                "display_name": row["display_name"],
-                "role": row["role"],
-                "department": row["department"],
-            }
-            for row in db.execute(
-                "SELECT id, username, display_name, role, department FROM user "
-                "WHERE is_active = 1 ORDER BY display_name"
-            ).fetchall()
-        ],
+        "users": user_rows,
         "templates": [
             {
                 "id": row["id"],
@@ -104,13 +175,65 @@ def bootstrap():
         ],
         "unread_notifications": notify_count(db, user["id"]),
         "unread_todos": todo_unread_count(db, user["id"]),
+        "positions": [
+            {"id": row["id"], "name": row["name"], "code": row["code"],
+             "department_id": row["department_id"]}
+            for row in db.execute(
+                "SELECT id, name, code, department_id FROM position "
+                "WHERE is_active = 1 ORDER BY sort_order, name"
+            ).fetchall()
+        ],
+        "permission_catalog": PERMISSION_GROUPS,
         "permissions": {
             "is_admin": user["role"] == "admin",
             "is_privileged": user["role"] in ("admin", "legal"),
-            "can_manage_groups": user["role"] in ("admin", "legal"),
-            "can_manage_templates": user["role"] in ("admin", "legal"),
-            "can_create_contract": user["role"] in ("admin", "legal", "business"),
-            "can_manage_dicts": user["role"] == "admin",
-            "can_manage_flows": user["role"] == "admin",
+            "keys": sorted(perm_keys),
+            "menus": {
+                "dashboard": can("menu_dashboard"),
+                "contracts": can("menu_contracts"),
+                "signed_contracts": can("menu_signed_contracts"),
+                "approvals": can("menu_approvals"),
+                "notifications": can("menu_notifications"),
+                "groups": can("menu_groups"),
+                "group_summary": can("menu_group_summary"),
+                "counterparties": can("menu_counterparties"),
+                "templates": can("menu_templates"),
+                "template_guide": can("menu_template_guide"),
+                "users": can("menu_users"),
+                "departments": can("menu_departments"),
+                "positions": can("menu_positions"),
+                "flows": can("menu_flows"),
+                "dictionaries": can("menu_dictionaries"),
+                "company": can("menu_company"),
+                "email": can("menu_email"),
+                "logs": can("menu_logs"),
+            },
+            "can_manage_groups": can("group_manage"),
+            "can_manage_counterparties": can("counterparty_manage"),
+            "can_manage_templates": can("template_manage"),
+            "can_create_contract": can("contract_create"),
+            "can_external_contract": can("contract_external"),
+            "can_signed_entry": can("contract_signed_entry"),
+            "can_import_contracts": can("contract_import"),
+            "can_export_contracts": can("contract_export"),
+            "can_edit_contract": can("contract_edit"),
+            "can_submit_contract": can("contract_submit"),
+            "can_sign_contract": can("contract_sign"),
+            "can_renew_contract": can("contract_renew"),
+            "can_archive_contract": can("contract_archive"),
+            "can_terminate_contract": can("contract_terminate"),
+            "can_manage_files": can("contract_manage_files"),
+            "can_grant_manager": can("contract_grant"),
+            "can_approve": can("contract_approve"),
+            "can_manage_payments": can("payment_manage"),
+            "can_manage_supplements": can("supplement_manage"),
+            "can_manage_dicts": can("dict_manage"),
+            "can_manage_flows": can("flow_manage"),
+            "can_manage_company": can("company_manage"),
+            "can_manage_users": can("user_manage"),
+            "can_manage_departments": can("department_manage"),
+            "can_manage_positions": can("position_manage"),
+            "can_manage_email": can("email_manage"),
+            "can_view_logs": can("logs_view"),
         },
     })

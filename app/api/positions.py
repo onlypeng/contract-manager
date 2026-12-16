@@ -1,0 +1,217 @@
+"""Position (岗位) master data with menu / button permission rules."""
+from ..db import get_db
+from ..org_hierarchy import department_ancestor_ids
+from ..permission_catalog import forbidden_rule_keys, normalize_rules, serialize_rules
+from ..utils import log_action, now_str
+from ._helpers import (
+    api_bp, api_login_required, api_permission_required, as_list, body, fail,
+    ok, resolve_user,
+)
+
+
+def _validate(db, payload, position_id=None):
+    errors = []
+    name = (payload.get("name") or "").strip()
+    code = (payload.get("code") or "").strip() or None
+    raw_department = payload.get("department_id")
+    try:
+        department_id = (
+            int(raw_department)
+            if raw_department not in (None, "", "null", 0, "0")
+            else None
+        )
+    except (TypeError, ValueError):
+        department_id = None
+    if department_id and not db.execute(
+        "SELECT 1 FROM department WHERE id = ?", (department_id,)
+    ).fetchone():
+        errors.append("所属部门不存在。")
+        department_id = None
+    if not name:
+        errors.append("岗位名称不能为空。")
+    elif len(name) > 50:
+        errors.append("岗位名称不能超过 50 个字符。")
+    elif db.execute(
+        "SELECT 1 FROM position WHERE name = ? AND id IS NOT ?", (name, position_id)
+    ).fetchone():
+        errors.append("岗位名称已存在，请换一个名称。")
+    if code and db.execute(
+        "SELECT 1 FROM position WHERE code = ? AND id IS NOT ?", (code, position_id)
+    ).fetchone():
+        errors.append("岗位编码已存在，请换一个编码。")
+    return errors, name, code, department_id
+
+
+@api_bp.get("/positions")
+@api_login_required
+def list_positions():
+    db = get_db()
+    user = resolve_user()
+    rows = db.execute(
+        """SELECT p.*, d.name AS department_name,
+                  (SELECT COUNT(*) FROM user u WHERE u.position_id = p.id) AS user_count
+             FROM position p
+             LEFT JOIN department d ON d.id = p.department_id
+            ORDER BY p.is_active DESC, p.sort_order, p.name"""
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["permissions"] = normalize_rules(item.get("permissions"))
+        item["is_active"] = bool(item["is_active"])
+        items.append(item)
+    from ..permission_catalog import user_permission_keys
+    perm_keys = user_permission_keys(db, user)
+    can_manage = "position_manage" in perm_keys
+    can_view_rules = can_manage or "menu_positions" in perm_keys
+    return ok({"items": items, "can_manage": can_manage}) if can_view_rules else ok({
+        "items": [{k: v for k, v in item.items() if k != "permissions"} for item in items],
+        "can_manage": can_manage,
+    })
+
+
+@api_bp.post("/positions")
+@api_permission_required("position_manage")
+def create_position():
+    db = get_db()
+    caller = resolve_user()
+    payload = body()
+    errors, name, code, department_id = _validate(db, payload)
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+    forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
+    if forbidden:
+        return fail(
+            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
+        )
+    now = now_str()
+    cursor = db.execute(
+        """INSERT INTO position
+             (name, code, department_id, description, permissions, is_active,
+              sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            name, code, department_id,
+            (payload.get("description") or "").strip() or None,
+            serialize_rules(payload.get("permissions")),
+            1 if payload.get("is_active", True) else 0,
+            int(payload.get("sort_order") or 0), now, now,
+        ),
+    )
+    db.commit()
+    log_action("position", "create", object_id=cursor.lastrowid,
+               detail=f"新建岗位 {name}")
+    return ok({"id": cursor.lastrowid}, message=f"岗位「{name}」已创建。")
+
+
+@api_bp.put("/positions/<int:position_id>")
+@api_permission_required("position_manage")
+def update_position(position_id):
+    db = get_db()
+    caller = resolve_user()
+    position = db.execute(
+        "SELECT * FROM position WHERE id = ?", (position_id,)
+    ).fetchone()
+    if position is None:
+        return fail("岗位不存在。", 404)
+    if (caller["role"] != "admin"
+            and caller["position_id"] == position_id):
+        return fail("不能修改本人所属岗位，请联系管理员。", 403)
+    payload = body()
+    errors, name, code, department_id = _validate(db, payload, position_id)
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+    forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
+    if forbidden:
+        return fail(
+            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
+        )
+    if department_id:
+        users = db.execute(
+            "SELECT id, department_id FROM user WHERE position_id = ?",
+            (position_id,),
+        ).fetchall()
+        mismatched = sum(
+            1 for row in users
+            if not row["department_id"]
+            or department_id not in department_ancestor_ids(db, row["department_id"])
+        )
+        if mismatched:
+            owner = db.execute(
+                "SELECT name FROM department WHERE id = ?", (department_id,)
+            ).fetchone()
+            owner_name = owner["name"] if owner else "目标部门"
+            return fail(
+                f"该岗位下仍有 {mismatched} 名用户不在「{owner_name}」及其下级部门，"
+                "请先调整用户部门或岗位后再变更所属部门。",
+                422,
+            )
+    db.execute(
+        """UPDATE position SET name = ?, code = ?, department_id = ?, description = ?,
+                permissions = ?, is_active = ?, sort_order = ?, updated_at = ?
+            WHERE id = ?""",
+        (
+            name, code, department_id,
+            (payload.get("description") or "").strip() or None,
+            serialize_rules(payload.get("permissions")),
+            1 if payload.get("is_active", True) else 0,
+            int(payload.get("sort_order") or 0), now_str(), position_id,
+        ),
+    )
+    db.commit()
+    log_action("position", "update", object_id=position_id,
+               detail=f"编辑岗位 {position['name']} → {name}")
+    return ok({"id": position_id}, message="岗位已更新。")
+
+
+@api_bp.post("/positions/<int:position_id>/toggle")
+@api_permission_required("position_manage")
+def toggle_position(position_id):
+    db = get_db()
+    caller = resolve_user()
+    position = db.execute(
+        "SELECT id, name, is_active FROM position WHERE id = ?", (position_id,)
+    ).fetchone()
+    if position is None:
+        return fail("岗位不存在。", 404)
+    if (caller["role"] != "admin"
+            and caller["position_id"] == position_id):
+        return fail("不能停用或启用本人所属岗位，请联系管理员。", 403)
+    new_value = 0 if position["is_active"] else 1
+    db.execute(
+        "UPDATE position SET is_active = ?, updated_at = ? WHERE id = ?",
+        (new_value, now_str(), position_id),
+    )
+    db.commit()
+    log_action("position", "toggle", object_id=position_id,
+               detail=f"岗位 {position['name']} 设为{'启用' if new_value else '停用'}")
+    return ok({"is_active": bool(new_value)},
+              message=f"岗位「{position['name']}」已{'启用' if new_value else '停用'}。")
+
+
+@api_bp.delete("/positions/<int:position_id>")
+@api_permission_required("position_manage")
+def delete_position(position_id):
+    db = get_db()
+    caller = resolve_user()
+    position = db.execute(
+        "SELECT * FROM position WHERE id = ?", (position_id,)
+    ).fetchone()
+    if position is None:
+        return fail("岗位不存在。", 404)
+    if (caller["role"] != "admin"
+            and caller["position_id"] == position_id):
+        return fail("不能删除本人所属岗位，请联系管理员。", 403)
+    count = db.execute(
+        "SELECT COUNT(*) AS c FROM user WHERE position_id = ?", (position_id,)
+    ).fetchone()["c"]
+    if count:
+        return fail(
+            f"岗位「{position['name']}」仍被 {count} 个用户使用，请先调整用户岗位再删除。",
+            422,
+        )
+    db.execute("DELETE FROM position WHERE id = ?", (position_id,))
+    db.commit()
+    log_action("position", "delete", object_id=position_id,
+               detail=f"删除岗位 {position['name']}")
+    return ok({"message": f"岗位「{position['name']}」已删除。"})

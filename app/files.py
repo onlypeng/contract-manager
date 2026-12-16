@@ -12,6 +12,7 @@ from .permissions import (
 )
 from .utils import (
     allowed_file, file_sha256, log_action, make_stored_path, now_str,
+    safe_upload_path,
 )
 
 files_bp = Blueprint("files", __name__)
@@ -83,7 +84,9 @@ def save_contract_file(contract_id, storage, category, file_type=None, remark=No
     )
 
     relative_path = make_stored_path(contract_id, storage.filename)
-    abs_path = os.path.join(current_app.config["UPLOAD_FOLDER"], relative_path)
+    abs_path = safe_upload_path(relative_path)
+    if not abs_path:
+        return None, "文件存储路径无效。"
     os.makedirs(os.path.dirname(abs_path), exist_ok=True)
     storage.save(abs_path)
 
@@ -127,10 +130,18 @@ def upload_file(contract_id):
         return redirect(url_for("contracts.detail", contract_id=contract_id))
 
     category = request.form.get("file_category", "attachment")
-    if category not in ("draft", "attachment", "sealed_scan"):
-        category = "attachment"
+    if category not in ("attachment", "sealed_scan"):
+        flash("不支持的文件类别，仅可上传附件或盖章扫描件。", "danger")
+        return redirect(url_for("contracts.detail", contract_id=contract_id))
     file_type = request.form.get("file_type", "").strip() or None
-    if category != "sealed_scan":
+    if category == "sealed_scan":
+        import re as _re
+        if not file_type:
+            file_type = "main"
+        if not _re.match(r"^(main|page[1-9]\d*)$", file_type):
+            flash("盖章扫描件页码类型无效。", "danger")
+            return redirect(url_for("contracts.detail", contract_id=contract_id))
+    else:
         file_type = None
     remark = request.form.get("remark", "").strip() or None
 
@@ -167,10 +178,8 @@ def download_file(contract_id, file_id):
     if file_row is None:
         abort(404)
 
-    abs_path = os.path.join(
-        current_app.config["UPLOAD_FOLDER"], file_row["stored_path"]
-    )
-    if not os.path.isfile(abs_path):
+    abs_path = safe_upload_path(file_row["stored_path"])
+    if not abs_path or not os.path.isfile(abs_path):
         abort(404)
 
     log_action("file", "download", object_id=file_id, contract_id=contract_id,

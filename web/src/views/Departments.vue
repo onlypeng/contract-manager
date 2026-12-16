@@ -1,8 +1,11 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api } from "../api";
+import { api, session } from "../api";
+import PermissionPicker from "../components/PermissionPicker.vue";
 
+const router = useRouter();
 const loading = ref(false);
 const rows = ref([]);
 const choices = ref([]);
@@ -14,7 +17,11 @@ const busy = ref(false);
 const form = reactive({
   id: null, name: "", code: "", parent_id: null, manager_id: null,
   description: "", is_active: true, sort_order: 0, sync_names: false,
+  permissions: [],
 });
+
+const perms = computed(() => session.meta?.permissions || {});
+const canManage = computed(() => Boolean(perms.value.can_manage_departments));
 
 const deleteOpen = ref(false);
 const deleting = ref(null);
@@ -45,6 +52,7 @@ function openCreate() {
   Object.assign(form, {
     id: null, name: "", code: "", parent_id: null, manager_id: null,
     description: "", is_active: true, sort_order: 0, sync_names: false,
+    permissions: [],
   });
   dialogOpen.value = true;
 }
@@ -61,6 +69,7 @@ function openEdit(row) {
     is_active: Boolean(row.is_active),
     sort_order: row.sort_order || 0,
     sync_names: false,
+    permissions: [...(row.permissions || [])],
   });
   dialogOpen.value = true;
 }
@@ -81,6 +90,7 @@ async function save() {
       is_active: form.is_active,
       sort_order: Number(form.sort_order) || 0,
       sync_names: form.sync_names,
+      permissions: form.permissions,
     };
     const response = dialogMode.value === "create"
       ? await api.post("/departments", payload)
@@ -156,10 +166,10 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">部门管理</h1>
-        <div class="page-subtitle">维护组织架构与部门负责人；审批流程可按「部门负责人」自动指派审批人</div>
+        <div class="page-subtitle">组织架构与部门权限维护 · 部门树自上而下继承规则，岗位适用于所属部门及下级部门；用户权限 = 角色默认 → 上级部门 → 本部门 → 岗位 → 个人特例</div>
       </div>
       <div class="page-actions">
-        <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建部门</el-button>
+        <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建部门</el-button>
       </div>
     </div>
 
@@ -167,7 +177,7 @@ onMounted(load);
       type="info"
       :closable="false"
       show-icon
-      title="部门支持上下级与负责人。删除部门前必须把用户、合同、审批节点迁移到其他部门；改名可选择同步已关联记录。"
+      title="部门支持上下级、负责人与专属岗位；上级部门的权限规则会自动向下级部门继承叠加，下级部门可再覆盖。归属本部门的岗位适用于本部门及其下级部门。删除部门前必须把用户、合同、审批节点迁移到其他部门（部门下岗位将随迁移目标调整或转为通用岗位）；改名可选择同步已关联记录。"
       style="margin-bottom: 14px"
     />
 
@@ -179,8 +189,10 @@ onMounted(load);
       <el-table :data="rows" empty-text="暂无部门">
         <el-table-column label="部门名称" min-width="180">
           <template #default="{ row }">
-            <strong>{{ row.name }}</strong>
-            <el-tag v-if="!row.is_active" size="small" type="info" style="margin-left: 8px">停用</el-tag>
+            <span :style="{ paddingLeft: (row.depth || 0) * 18 + 'px' }">
+              <strong>{{ row.name }}</strong>
+              <el-tag v-if="!row.is_active" size="small" type="info" style="margin-left: 8px">停用</el-tag>
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="code" label="编码" width="110">
@@ -195,10 +207,33 @@ onMounted(load);
         <el-table-column label="用户" width="80" align="right">
           <template #default="{ row }"><span class="num-strong">{{ row.user_count }}</span></template>
         </el-table-column>
+        <el-table-column label="岗位" width="90" align="right">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="primary"
+              :disabled="!row.position_count"
+              @click="router.push({ path: '/admin/positions', query: { department_id: row.id } })"
+            >
+              {{ row.position_count || 0 }}
+            </el-button>
+          </template>
+        </el-table-column>
         <el-table-column label="合同" width="80" align="right">
           <template #default="{ row }"><span class="num-strong">{{ row.contract_count }}</span></template>
         </el-table-column>
-        <el-table-column label="操作" width="190" align="right">
+        <el-table-column label="权限规则" width="150">
+          <template #default="{ row }">
+            <el-tag v-if="(row.permissions || []).some((p) => !p.startsWith('!'))" size="small" type="success" effect="plain">
+              允许 {{ (row.permissions || []).filter((p) => !p.startsWith('!')).length }}
+            </el-tag>
+            <el-tag v-if="(row.permissions || []).some((p) => p.startsWith('!'))" size="small" type="danger" effect="plain" style="margin-left: 6px">
+              禁止 {{ (row.permissions || []).filter((p) => p.startsWith('!')).length }}
+            </el-tag>
+            <span v-if="!(row.permissions || []).length" class="tool-hint">继承默认</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="canManage" label="操作" width="190" align="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
@@ -208,20 +243,20 @@ onMounted(load);
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建部门' : '编辑部门'" width="600px">
+    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建部门' : '编辑部门'" width="760px">
       <el-form label-position="top">
         <el-row :gutter="14">
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="部门名称" required>
               <el-input v-model="form.name" maxlength="50" show-word-limit />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="部门编码">
               <el-input v-model="form.code" placeholder="可选，需唯一" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="上级部门">
               <el-select v-model="form.parent_id" clearable placeholder="顶级部门" style="width: 100%">
                 <el-option
@@ -233,19 +268,19 @@ onMounted(load);
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="部门负责人">
               <el-select v-model="form.manager_id" clearable filterable placeholder="未设置" style="width: 100%">
                 <el-option v-for="u in users" :key="u.id" :label="u.display_name" :value="u.id" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="排序值">
               <el-input-number v-model="form.sort_order" :min="0" style="width: 100%" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="状态">
               <el-switch v-model="form.is_active" active-text="启用" inactive-text="停用" />
             </el-form-item>
@@ -253,6 +288,14 @@ onMounted(load);
           <el-col :span="24">
             <el-form-item label="描述">
               <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="部门权限规则（继承 / 允许 / 禁止）">
+              <div class="tool-hint" style="margin-bottom: 8px">
+                部门规则对本部门及全部下级部门成员生效：上级部门规则先继承，本部门可再覆盖；优先级高于角色默认、低于岗位规则；「禁止」可收回角色或上级部门已授予的同一权限。
+              </div>
+              <PermissionPicker v-model="form.permissions" />
             </el-form-item>
           </el-col>
         </el-row>

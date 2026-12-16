@@ -1,0 +1,280 @@
+<script setup>
+import { computed, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
+import { api, session } from "../api";
+
+const router = useRouter();
+const formRef = ref();
+const saving = ref(false);
+
+const meta = computed(() => session.meta || {});
+const types = computed(() => (meta.value.dicts?.contract_type || []).filter((t) => t.is_active !== false));
+const currencies = computed(() => meta.value.dicts?.currency || []);
+const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
+const counterparties = computed(() => meta.value.counterparties || []);
+const departments = computed(() => meta.value.departments || []);
+
+const form = reactive({
+  title: "",
+  contract_type: "",
+  counterparty: "",
+  amount: "",
+  currency: "CNY",
+  start_date: "",
+  signed_date: "",
+  end_date: "",
+  department: session.user?.department || "",
+  group_name: "",
+  signer: "",
+  remark: "",
+});
+
+const scanFiles = ref([]);
+const attachment = ref(null);
+
+const rules = {
+  title: [{ required: true, message: "请填写合同标题", trigger: "blur" }],
+  contract_type: [{ required: true, message: "请选择合同类型", trigger: "change" }],
+  counterparty: [{ required: true, message: "请填写相对方", trigger: "blur" }],
+  signed_date: [{ required: true, message: "请选择签订日期", trigger: "change" }],
+  end_date: [{ required: true, message: "请选择到期日期", trigger: "change" }],
+};
+
+function onScanChange(_file, fileList) {
+  scanFiles.value = fileList.map((item) => item.raw).filter(Boolean);
+}
+
+function onScanRemove(_file, fileList) {
+  scanFiles.value = fileList.map((item) => item.raw).filter(Boolean);
+}
+
+function onScanExceed() {
+  ElMessage.warning("扫描件最多上传 9 个文件，请合并或分批上传。");
+}
+
+function onAttachmentChange(file) {
+  attachment.value = file.raw || null;
+}
+
+async function submit() {
+  if (!formRef.value) return;
+  try {
+    await formRef.value.validate();
+  } catch (error) {
+    return;
+  }
+  if (!scanFiles.value.length) {
+    ElMessage.error("请上传已签署的合同扫描件或照片（双方签字盖章）。");
+    return;
+  }
+  saving.value = true;
+  try {
+    const payload = new FormData();
+    Object.entries(form).forEach(([key, value]) => {
+      if (value !== "" && value !== null) payload.append(key, value);
+    });
+    scanFiles.value.forEach((file) => payload.append("sealed_scan", file));
+    if (attachment.value) payload.append("attachment", attachment.value);
+    const response = await api.upload("/contracts/signed", payload);
+    const warnings = response.data.warnings || [];
+    ElMessage.success(response.message || "已签订合同已录入。");
+    warnings.forEach((item) => ElMessage.warning(item));
+    router.replace(`/contracts/${response.data.id}`);
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+
+<template>
+  <div>
+    <div class="page-heading">
+      <div>
+        <h1 class="page-title">录入已签合同</h1>
+        <div class="page-subtitle">
+          补录双方已签署完成的合同 · 保存后直接为「已签署」，无需审批
+        </div>
+      </div>
+    </div>
+
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      title="与「外部合同登记」的区别：外部登记用于对方先盖章、需我方内部审批后才生效的合同；本功能用于双方均已签署完成、仅需补录归档管理的合同。"
+      style="margin-bottom: 14px"
+    />
+
+    <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+      <div class="panel mb">
+        <div class="panel-head">
+          <span class="panel-title"><el-icon><Document /></el-icon>01 · 基本信息</span>
+        </div>
+        <div class="panel-body">
+          <el-row :gutter="16">
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="合同标题" prop="title">
+                <el-input v-model="form.title" placeholder="例如：2026 年度技术服务合同" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="合同类型" prop="contract_type">
+                <el-select v-model="form.contract_type" filterable placeholder="请选择" style="width: 100%">
+                  <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="相对方" prop="counterparty">
+                <el-select
+                  v-model="form.counterparty"
+                  filterable
+                  allow-create
+                  clearable
+                  default-first-option
+                  placeholder="选择或输入相对方"
+                  style="width: 100%"
+                >
+                  <el-option v-for="cp in counterparties" :key="cp.id" :label="cp.name" :value="cp.name" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="合同金额">
+                <el-input v-model="form.amount" placeholder="0.00">
+                  <template #prefix>¥</template>
+                </el-input>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="币种">
+                <el-select v-model="form.currency" style="width: 100%">
+                  <el-option v-for="c in currencies" :key="c.value" :label="c.label" :value="c.value" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </div>
+      </div>
+
+      <div class="panel mb">
+        <div class="panel-head">
+          <span class="panel-title"><el-icon><Calendar /></el-icon>02 · 签署日期与归类</span>
+        </div>
+        <div class="panel-body">
+          <el-row :gutter="16">
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="签订日期" prop="signed_date">
+                <el-date-picker
+                  v-model="form.signed_date"
+                  type="date"
+                  value-format="YYYY-MM-DD"
+                  placeholder="选择日期"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="开始日期">
+                <el-date-picker
+                  v-model="form.start_date"
+                  type="date"
+                  value-format="YYYY-MM-DD"
+                  placeholder="选填"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="到期日期" prop="end_date">
+                <el-date-picker
+                  v-model="form.end_date"
+                  type="date"
+                  value-format="YYYY-MM-DD"
+                  placeholder="选择日期"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="所属部门">
+                <el-select v-model="form.department" filterable allow-create clearable placeholder="选择或输入部门" style="width: 100%">
+                  <el-option v-for="d in departments" :key="d.id" :label="d.label" :value="d.name" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="分组">
+                <el-select v-model="form.group_name" clearable placeholder="不分组" style="width: 100%">
+                  <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.name" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="签署人">
+                <el-input v-model="form.signer" :placeholder="session.user?.display_name || '默认当前用户'" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="24">
+              <el-form-item label="备注">
+                <el-input v-model="form.remark" placeholder="可选，例如：纸质原件存档位置、补充说明" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </div>
+      </div>
+
+      <div class="panel mb">
+        <div class="panel-head">
+          <span class="panel-title"><el-icon><Paperclip /></el-icon>03 · 已签署合同扫描件</span>
+        </div>
+        <div class="panel-body">
+          <el-row :gutter="16">
+            <el-col :xs="24" :md="14">
+              <el-form-item label="已签署合同扫描件 / 照片（必填，可多页）">
+                <el-upload
+                  :auto-upload="false"
+                  multiple
+                  :limit="9"
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  :on-change="onScanChange"
+                  :on-remove="onScanRemove"
+                  :on-exceed="onScanExceed"
+                >
+                  <el-button><el-icon><Upload /></el-icon>选择扫描件或照片</el-button>
+                  <template #tip>
+                    <div class="tool-hint">
+                      支持 PDF / JPG / PNG，可一次选择多张（最多 9 个）；第 1 个为主合同，其余按顺序记为「第 N 页」。
+                    </div>
+                  </template>
+                </el-upload>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="10">
+              <el-form-item label="其他附件">
+                <el-upload :auto-upload="false" :limit="1" accept=".pdf,.jpg,.jpeg,.png" :on-change="onAttachmentChange">
+                  <el-button><el-icon><FolderOpened /></el-icon>选择附件</el-button>
+                </el-upload>
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <el-button type="primary" :loading="saving" @click="submit">
+          <el-icon><Check /></el-icon>保存并查看
+        </el-button>
+        <el-button @click="router.back()">取消</el-button>
+      </div>
+    </el-form>
+  </div>
+</template>
+
+<style scoped>
+.mb { margin-bottom: 14px; }
+.form-actions { display: flex; gap: 10px; padding: 4px 0 24px; }
+</style>

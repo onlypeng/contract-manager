@@ -1,0 +1,306 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from "vue";
+import { useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
+import { api, session, loadBootstrap } from "../api";
+
+const router = useRouter();
+const loading = ref(false);
+const rows = ref([]);
+const keyword = ref("");
+
+const dialogOpen = ref(false);
+const dialogMode = ref("create");
+const busy = ref(false);
+const form = reactive({
+  id: null, name: "", category: "", contact_person: "", contact_phone: "",
+  email: "", address: "", tax_no: "", bank_name: "", bank_account: "",
+  remark: "", is_active: true,
+  sync_contracts: false,
+});
+const references = ref({ contracts: 0, active: 0 });
+
+const deleteOpen = ref(false);
+const deleting = ref(null);
+const migrateTo = ref("");
+
+const canManage = computed(() => session.meta?.permissions?.can_manage_counterparties);
+const otherOptions = computed(() => rows.value.filter((r) => r.id !== deleting.value?.id));
+
+async function load() {
+  loading.value = true;
+  try {
+    const response = await api.get(`/counterparties?keyword=${encodeURIComponent(keyword.value)}`);
+    rows.value = response.data.items;
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function openCreate() {
+  dialogMode.value = "create";
+  Object.assign(form, {
+    id: null, name: "", category: "", contact_person: "", contact_phone: "",
+    email: "", address: "", tax_no: "", bank_name: "", bank_account: "",
+    remark: "",
+    is_active: true, sync_contracts: false,
+  });
+  references.value = { contracts: 0, active: 0 };
+  dialogOpen.value = true;
+}
+
+async function openEdit(row) {
+  dialogMode.value = "edit";
+  try {
+    const response = await api.get(`/counterparties/${row.id}`);
+    const cp = response.data.counterparty;
+    Object.assign(form, {
+      id: cp.id, name: cp.name, category: cp.category || "",
+      contact_person: cp.contact_person || "", contact_phone: cp.contact_phone || "",
+      email: cp.email || "", address: cp.address || "", tax_no: cp.tax_no || "",
+      bank_name: cp.bank_name || "", bank_account: cp.bank_account || "",
+      remark: cp.remark || "",
+      is_active: Boolean(cp.is_active), sync_contracts: false,
+    });
+    references.value = response.data.references;
+    dialogOpen.value = true;
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+async function save() {
+  if (!form.name.trim()) {
+    ElMessage.warning("请填写相对方名称");
+    return;
+  }
+  busy.value = true;
+  try {
+    const payload = {
+      name: form.name.trim(), category: form.category, contact_person: form.contact_person,
+      contact_phone: form.contact_phone, email: form.email, address: form.address,
+      tax_no: form.tax_no, bank_name: form.bank_name,
+      bank_account: form.bank_account, remark: form.remark,
+      is_active: form.is_active, sync_contracts: form.sync_contracts,
+    };
+    const response = dialogMode.value === "create"
+      ? await api.post("/counterparties", payload)
+      : await api.put(`/counterparties/${form.id}`, payload);
+    ElMessage.success(response.message);
+    dialogOpen.value = false;
+    await Promise.all([load(), loadBootstrap(true)]);
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function toggle(row) {
+  try {
+    const response = await api.post(`/counterparties/${row.id}/toggle`, {});
+    ElMessage.success(response.message);
+    await Promise.all([load(), loadBootstrap(true)]);
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+function openDelete(row) {
+  deleting.value = row;
+  migrateTo.value = "";
+  deleteOpen.value = true;
+}
+
+async function confirmDelete() {
+  if (!deleting.value) return;
+  if (deleting.value.contract_count && !migrateTo.value) {
+    ElMessage.warning("该相对方下还有合同，请选择迁移目标");
+    return;
+  }
+  busy.value = true;
+  try {
+    const response = await api.del(`/counterparties/${deleting.value.id}`, { migrate_to: migrateTo.value });
+    ElMessage.success(response.message);
+    deleteOpen.value = false;
+    await Promise.all([load(), loadBootstrap(true)]);
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div v-loading="loading">
+    <div class="page-heading">
+      <div>
+        <h1 class="page-title">相对方管理</h1>
+        <div class="page-subtitle">相对方档案维护 · 合同录入时可直接选择并自动回填模板变量</div>
+      </div>
+      <div class="page-actions">
+        <el-input v-model="keyword" clearable placeholder="搜索名称 / 联系人 / 税号" style="width: 240px" @keyup.enter="load" @clear="load" />
+        <el-button @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
+        <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建相对方</el-button>
+      </div>
+    </div>
+
+    <div class="stat-grid">
+      <div class="stat-card tone-indigo">
+        <div class="stat-top">
+          <div><div class="stat-value">{{ rows.length }}</div><div class="stat-label">相对方总数</div></div>
+          <div class="stat-icon"><el-icon><OfficeBuilding /></el-icon></div>
+        </div>
+      </div>
+      <div class="stat-card tone-green">
+        <div class="stat-top">
+          <div><div class="stat-value">{{ rows.filter((r) => r.is_active).length }}</div><div class="stat-label">已启用</div></div>
+          <div class="stat-icon"><el-icon><CircleCheck /></el-icon></div>
+        </div>
+      </div>
+      <div class="stat-card tone-slate">
+        <div class="stat-top">
+          <div><div class="stat-value">{{ rows.reduce((s, r) => s + (r.contract_count || 0), 0) }}</div><div class="stat-label">关联合同</div></div>
+          <div class="stat-icon"><el-icon><FolderOpened /></el-icon></div>
+        </div>
+      </div>
+      <div class="stat-card tone-amber">
+        <div class="stat-top">
+          <div><div class="stat-value">{{ Number(rows.reduce((s, r) => s + (r.amount_sum || 0), 0)).toFixed(0) }}</div><div class="stat-label">合同金额合计</div></div>
+          <div class="stat-icon"><el-icon><Money /></el-icon></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title"><el-icon><OfficeBuilding /></el-icon>相对方列表</span>
+        <span class="tool-hint">共 {{ rows.length }} 条</span>
+      </div>
+      <el-table :data="rows" empty-text="暂无相对方，可从历史合同导入或手动新建">
+        <el-table-column label="名称" min-width="180">
+          <template #default="{ row }">
+            <strong>{{ row.name }}</strong>
+            <div v-if="row.category" class="tool-hint">{{ row.category }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="联系人" min-width="120">
+          <template #default="{ row }">
+            <span>{{ row.contact_person || "-" }}</span>
+            <div v-if="row.contact_phone" class="tool-hint">{{ row.contact_phone }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="tax_no" label="税号" min-width="150">
+          <template #default="{ row }"><span class="mono">{{ row.tax_no || "-" }}</span></template>
+        </el-table-column>
+        <el-table-column label="合同数" width="90" align="right">
+          <template #default="{ row }"><span class="num-strong">{{ row.contract_count }}</span></template>
+        </el-table-column>
+        <el-table-column label="金额合计" width="130" align="right">
+          <template #default="{ row }"><span class="num-strong">{{ Number(row.amount_sum || 0).toFixed(2) }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="200" align="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="router.push({ path: '/contracts', query: { keyword: row.name } })">查看合同</el-button>
+            <template v-if="canManage">
+              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+              <el-button link type="danger" @click="openDelete(row)">删除</el-button>
+            </template>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建相对方' : '编辑相对方'" width="620px">
+      <el-form label-position="top">
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="名称" required>
+              <el-input v-model="form.name" maxlength="100" show-word-limit placeholder="公司 / 单位全称" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="类别">
+              <el-select v-model="form.category" clearable filterable allow-create placeholder="客户 / 供应商 / 合作方" style="width: 100%">
+                <el-option v-for="c in ['客户', '供应商', '合作方', '个人']" :key="c" :label="c" :value="c" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="联系人"><el-input v-model="form.contact_person" placeholder="可选" /></el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="联系电话"><el-input v-model="form.contact_phone" placeholder="可选" /></el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="联系邮箱"><el-input v-model="form.email" placeholder="可选" /></el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="统一社会信用代码"><el-input v-model="form.tax_no" placeholder="可选" /></el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="地址"><el-input v-model="form.address" placeholder="可选" /></el-form-item>
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="开户银行"><el-input v-model="form.bank_name" placeholder="可选" /></el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="银行账号"><el-input v-model="form.bank_account" placeholder="可选" /></el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="备注">
+          <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-switch v-model="form.is_active" active-text="启用" inactive-text="停用" />
+        </el-form-item>
+        <el-checkbox v-if="dialogMode === 'edit' && references.contracts" v-model="form.sync_contracts">
+          改名后同步更新已关联的 {{ references.contracts }} 份合同
+        </el-checkbox>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="save">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="deleteOpen" title="删除相对方" width="480px">
+      <el-alert
+        type="error"
+        :closable="false"
+        show-icon
+        :title="deleting?.contract_count
+          ? `该相对方关联 ${deleting.contract_count} 份合同，删除前请选择迁移目标。`
+          : '该相对方没有关联合同，删除后不可恢复。'"
+        style="margin-bottom: 14px"
+      />
+      <el-form v-if="deleting?.contract_count" label-position="top">
+        <el-form-item label="迁移到" required>
+          <el-select v-model="migrateTo" placeholder="选择目标相对方" style="width: 100%">
+            <el-option label="保留原文本（不修改合同）" value="__none__" />
+            <el-option v-for="c in otherOptions" :key="c.id" :label="c.name" :value="String(c.id)" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deleteOpen = false">取消</el-button>
+        <el-button type="danger" :loading="busy" @click="confirmDelete">确认删除</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>

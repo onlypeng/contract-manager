@@ -4,13 +4,14 @@
 #   https://github.com/users/onlypeng/packages/container/contract-manager/settings
 #
 # Setup:
-#   cp .env.example .env        # set a strong SECRET_KEY; set ADMIN_PASSWORD too
+#   cp .env.example .env        # set BOTH a strong SECRET_KEY and ADMIN_PASSWORD
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
 #
-# First start creates ONLY the admin account automatically (Admin@123 unless
-# ADMIN_PASSWORD is set). Other demo accounts are not created — add them with
-# `python seed.py` inside the container if needed. Change the password at once.
+# Both SECRET_KEY and ADMIN_PASSWORD are REQUIRED and fail fast when empty —
+# no default admin password is allowed in production. Only the `admin` account
+# is auto-created on first start. Other demo accounts are not created — add
+# them with `python seed.py` inside the container if needed.
 #
 # The app listens directly on port 8000 — no reverse proxy included.
 # Data lives in ./data and ./uploads and survives container recreation.
@@ -23,21 +24,24 @@ services:
       - ./data:/app/data
       - ./uploads:/app/uploads
     environment:
-      # Required — fail fast if SECRET_KEY is missing from .env
+      # Required — fail fast if SECRET_KEY is missing/weak in .env
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+      PRODUCTION: "1"
       DATABASE_PATH: /app/data/app.db
       UPLOAD_FOLDER: /app/uploads
       # Single gunicorn worker is the safe default for SQLite + WAL.
       # Keep scheduler enabled on this one and only this container.
       SCHEDULER_ENABLED: "1"
+      # auto: LibreOffice (bundled in the image) prints Word bodies to PDF.
+      PDF_CONVERTER: ${PDF_CONVERTER:-auto}
       DAILY_SCAN_HOUR: "9"
       DAILY_SCAN_MINUTE: "0"
       TZ: Asia/Shanghai
-      # First-run account: ONLY `admin` is auto-created. Set a strong password
-      # for public hosts; leave blank to use the default Admin@123.
+      # First-run account: ONLY `admin` is auto-created. A strong password is
+      # REQUIRED (no default Admin@123 in production) — fail fast when empty.
       # Other demo accounts (legal/zhangsan/finance/viewer) are never created
       # automatically — run `python seed.py` in the container to add them.
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}
       SEED_AUTO: ${SEED_AUTO:-1}
       # E-mail / SMTP settings are configured in the admin UI and stored in
       # the database — no environment variables needed.

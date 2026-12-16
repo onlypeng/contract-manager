@@ -7,6 +7,7 @@ from datetime import date, datetime
 from flask import current_app, g, has_request_context, request, session
 
 from .db import get_db
+from .org_hierarchy import department_manager_ids
 
 
 def now_str():
@@ -118,6 +119,34 @@ def file_sha256(abs_path):
     return digest.hexdigest()
 
 
+def safe_upload_path(relative):
+    """Resolve a stored relative path inside ``UPLOAD_FOLDER`` safely.
+
+    Returns the absolute realpath, or ``None`` when the path is absolute,
+    empty, contains traversal segments or resolves (via symlink) outside the
+    upload root. Every download / preview / delete should go through this so a
+    corrupted or tampered ``stored_path`` can never read arbitrary files.
+    """
+    if not relative or not isinstance(relative, str):
+        return None
+    if os.path.isabs(relative):
+        return None
+    root = os.path.realpath(current_app.config["UPLOAD_FOLDER"])
+    target = os.path.realpath(os.path.join(root, relative))
+    try:
+        if os.path.commonpath([root, target]) != root or target == root:
+            return None
+    except ValueError:
+        # Different drives on Windows, etc.
+        return None
+    return target
+
+
+def safe_upload_join(relative):
+    """Same safety guarantee but returns the joined path even before creation."""
+    return safe_upload_path(relative)
+
+
 def log_action(object_type, action, object_id=None, contract_id=None, detail=None):
     """Write one audit row. Safe to call from a scheduler job (no request)."""
     db = get_db()
@@ -170,14 +199,10 @@ def resolve_approver(node_config, db, contract=None):
                 department_id = row["id"] if row else None
 
         if department_id:
-            row = db.execute(
-                """SELECT u.id FROM department d
-                     JOIN user u ON u.id = d.manager_id
-                    WHERE d.id = ? AND u.is_active = 1""",
-                (department_id,),
-            ).fetchone()
-            if row:
-                return row["id"]
+            # Walk up the org tree when the department has no manager set.
+            manager_ids = department_manager_ids(db, department_id)
+            if manager_ids:
+                return manager_ids[0]
 
         # No manager for that department: fall back to any active manager.
         row = db.execute(

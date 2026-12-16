@@ -1,0 +1,34 @@
+# Opt-in overlay: run Gotenberg (MIT) next to the app so Word bodies are
+# printed by a real LibreOffice engine over HTTP, instead of the built-in
+# renderer. The app image stays lean and CPU-heavy conversion runs separately.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.gotenberg.yml up -d
+#   docker compose -f docker-compose.prod.yml -f docker-compose.gotenberg.yml up -d
+#
+# Then open 模板管理 → 制作说明 and confirm「正文 PDF 转换引擎：LibreOffice」
+# (Gotenberg reports itself as LibreOffice because that is the engine inside).
+#
+# Security: Gotenberg < 8.32.0 let LibreOffice fetch external URLs embedded in
+# uploaded documents (CVE-2026-42591, SSRF). Keep the image at 8.32+ / major 9
+# and never publish port 3000 outside the compose network.
+services:
+  app:
+    environment:
+      GOTENBERG_URL: http://gotenberg:3000
+    depends_on:
+      - gotenberg
+
+  gotenberg:
+    image: gotenberg/gotenberg:9
+    restart: unless-stopped
+    # No ports: only the app container needs to reach it.
+    expose:
+      - "3000"
+    command:
+      - "gotenberg"
+      # Kill a stuck conversion instead of holding the request open.
+      - "--api-timeout=120s"
+      # Recycle the embedded LibreOffice to bound memory growth.
+      - "--libreoffice-restart-after=50"
+    environment:
+      TZ: Asia/Shanghai

@@ -1,21 +1,94 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from "vue";
-import { ElMessage } from "element-plus";
-import { api, download, session } from "../api";
+import { useRouter } from "vue-router";
+import { ElMessage, ElMessageBox } from "element-plus";
+import { api, download, fetchBlob, loadBootstrap, session } from "../api";
 
+const router = useRouter();
 const loading = ref(false);
 const rows = ref([]);
 const dialogOpen = ref(false);
+const editing = ref(null);
 const busy = ref(false);
 const file = ref(null);
+const filters = reactive({ keyword: "", contract_type: "" });
 const form = reactive({ name: "", contract_type: "" });
 
 const types = computed(() => session.meta?.dicts?.contract_type || []);
+const perms = computed(() => session.meta?.permissions || {});
+const canManage = computed(() => Boolean(perms.value.can_manage_templates));
+const typeLabel = (value) => types.value.find((t) => t.value === value)?.label || value;
+
+const fieldDialog = ref(false);
+const fieldRows = ref([]);
+const fieldTitle = ref("");
+const fieldReason = ref("");
+const fieldLoading = ref(false);
+const fieldSaving = ref(false);
+const fieldTemplateId = ref(null);
+// Names of fields the template requires when a contract is created.
+const fieldRequired = ref([]);
+
+const kindLabel = {
+  text: "文本",
+  textarea: "多行文本",
+  date: "日期",
+  number: "数字",
+  select: "下拉",
+  table: "动态表格",
+};
+
+async function showFields(row) {
+  fieldTitle.value = row.name;
+  fieldRows.value = [];
+  fieldReason.value = "";
+  fieldRequired.value = [];
+  fieldTemplateId.value = row.id;
+  fieldDialog.value = true;
+  fieldLoading.value = true;
+  try {
+    const response = await api.get(`/templates/${row.id}/fields`);
+    fieldRows.value = response.data.items || [];
+    fieldReason.value = response.data.reason || "";
+    fieldRequired.value = response.data.required_fields || [];
+  } catch (error) {
+    fieldReason.value = error.message || "识别失败。";
+  } finally {
+    fieldLoading.value = false;
+  }
+}
+
+async function saveRequiredFields() {
+  if (!fieldTemplateId.value) return;
+  fieldSaving.value = true;
+  try {
+    const response = await api.put(
+      `/templates/${fieldTemplateId.value}/required-fields`,
+      { fields: fieldRequired.value }
+    );
+    ElMessage.success(response.message || "必填设置已保存。");
+    fieldRows.value = fieldRows.value.map((field) => ({
+      ...field,
+      required: fieldRequired.value.includes(field.name),
+    }));
+  } catch (error) {
+    ElMessage.error(error.message || "保存失败。");
+  } finally {
+    fieldSaving.value = false;
+  }
+}
+
+function markAllRequired(value) {
+  fieldRequired.value = value ? fieldRows.value.map((field) => field.name) : [];
+}
 
 async function load() {
   loading.value = true;
   try {
-    const response = await api.get("/templates");
+    const params = new URLSearchParams();
+    if (filters.keyword.trim()) params.set("keyword", filters.keyword.trim());
+    if (filters.contract_type) params.set("contract_type", filters.contract_type);
+    const response = await api.get(`/templates?${params}`);
     rows.value = response.data.items;
   } catch (error) {
     ElMessage.error(error.message);
@@ -25,15 +98,34 @@ async function load() {
 }
 
 function openUpload() {
-  form.name = "";
-  form.contract_type = "";
+  editing.value = null;
+  // Reuse the list filter so uploading into "服务协议" does not ask twice.
+  Object.assign(form, { name: "", contract_type: filters.contract_type || "" });
+  file.value = null;
+  dialogOpen.value = true;
+}
+
+function openEdit(row) {
+  editing.value = row;
+  Object.assign(form, { name: row.name, contract_type: row.contract_type });
   file.value = null;
   dialogOpen.value = true;
 }
 
 function onPick(selected) {
   file.value = selected.raw || null;
+  // The file name is almost always a good template name — save one input.
+  if (!form.name.trim() && selected.name) {
+    form.name = selected.name.replace(/\.[^.]+$/, "");
+  }
   return false;
+}
+
+// Jump straight from reviewing fields to drafting a contract.
+function useTemplate() {
+  const id = fieldTemplateId.value;
+  fieldDialog.value = false;
+  if (id) router.push({ path: "/contracts/new", query: { template: id } });
 }
 
 async function save() {
@@ -41,7 +133,7 @@ async function save() {
     ElMessage.warning("请填写模板名称并选择合同类型");
     return;
   }
-  if (!file.value) {
+  if (!editing.value && !file.value) {
     ElMessage.warning("请选择模板文件");
     return;
   }
@@ -50,11 +142,22 @@ async function save() {
     const payload = new FormData();
     payload.append("name", form.name.trim());
     payload.append("contract_type", form.contract_type);
-    payload.append("file", file.value);
-    const response = await api.upload("/templates", payload);
+    if (file.value) payload.append("file", file.value);
+    const isEdit = Boolean(editing.value);
+    const response = await api.upload(
+      isEdit ? `/templates/${editing.value.id}` : "/templates",
+      payload,
+      isEdit ? "PUT" : "POST"
+    );
     ElMessage.success(response.message);
     dialogOpen.value = false;
-    await load();
+    const createdId = isEdit ? null : (response.data?.id || null);
+    const createdName = form.name.trim();
+    await Promise.all([load(), loadBootstrap(true)]);
+    if (createdId) {
+      // One continuous flow: upload -> confirm fields -> mark required.
+      await showFields({ id: createdId, name: createdName });
+    }
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -66,7 +169,26 @@ async function toggle(row) {
   try {
     const response = await api.post(`/templates/${row.id}/toggle`, {});
     ElMessage.success(response.message);
-    await load();
+    await Promise.all([load(), loadBootstrap(true)]);
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+async function remove(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除模板「${row.name}」？引用它的合同将解除关联，此操作不可撤销。`,
+      "删除模板",
+      { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch (error) {
+    return;
+  }
+  try {
+    const response = await api.del(`/templates/${row.id}`);
+    ElMessage.success(response.message);
+    await Promise.all([load(), loadBootstrap(true)]);
   } catch (error) {
     ElMessage.error(error.message);
   }
@@ -74,6 +196,52 @@ async function toggle(row) {
 
 function downloadTemplate(row) {
   download(`/templates/${row.id}/download`, row.original_name);
+}
+
+// ---- 模板预览：原始文件由排版引擎转 PDF，在弹窗内嵌显示 ------------------
+const previewOpen = ref(false);
+const previewLoading = ref(false);
+const previewUrl = ref("");
+const previewTitle = ref("");
+const previewRow = ref(null);
+
+function releasePreviewUrl() {
+  if (previewUrl.value) {
+    URL.revokeObjectURL(previewUrl.value);
+    previewUrl.value = "";
+  }
+}
+
+async function previewTemplate(row) {
+  if (!row) return;
+  previewRow.value = row;
+  previewTitle.value = row.name;
+  previewOpen.value = true;
+  previewLoading.value = true;
+  releasePreviewUrl();
+  try {
+    const blob = await fetchBlob(`/templates/${row.id}/preview-source/pdf`, {});
+    previewUrl.value = URL.createObjectURL(blob);
+  } catch (error) {
+    ElMessage.error(error.message || "生成模板预览失败。");
+    previewOpen.value = false;
+  } finally {
+    previewLoading.value = false;
+  }
+}
+
+function openPreviewInNewTab() {
+  if (previewUrl.value) window.open(previewUrl.value, "_blank");
+}
+
+function downloadPreviewPdf() {
+  if (!previewUrl.value || !previewRow.value) return;
+  const link = document.createElement("a");
+  link.href = previewUrl.value;
+  link.download = `${previewRow.value.name}（模板预览）.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 onMounted(load);
@@ -84,10 +252,11 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">模板管理</h1>
-        <div class="page-subtitle">上传并启停合同模板，新建合同时可快速选用</div>
+        <div class="page-subtitle">合同模板维护 · 上传、启停并在新建合同时选用</div>
       </div>
       <div class="page-actions">
-        <el-button type="primary" @click="openUpload"><el-icon><UploadFilled /></el-icon>上传模板</el-button>
+        <el-button v-if="perms.menus?.template_guide" @click="$router.push('/templates/guide')"><el-icon><QuestionFilled /></el-icon>模板制作说明</el-button>
+        <el-button v-if="canManage" type="primary" @click="openUpload"><el-icon><UploadFilled /></el-icon>上传模板</el-button>
       </div>
     </div>
 
@@ -96,51 +265,178 @@ onMounted(load);
         <span class="panel-title"><el-icon><Files /></el-icon>已有模板</span>
         <span class="tool-hint">共 {{ rows.length }} 个</span>
       </div>
+      <div class="panel-body filter-bar">
+        <el-input v-model="filters.keyword" placeholder="搜索名称或文件名" clearable style="width: 220px" @keyup.enter="load" />
+        <el-select v-model="filters.contract_type" placeholder="全部合同类型" clearable style="width: 180px" @change="load">
+          <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
+        </el-select>
+        <el-button @click="load"><el-icon><Search /></el-icon>查询</el-button>
+      </div>
       <el-table :data="rows" empty-text="暂无模板">
-        <el-table-column prop="name" label="名称" min-width="180">
+        <el-table-column prop="name" label="名称" min-width="170">
           <template #default="{ row }"><strong>{{ row.name }}</strong></template>
         </el-table-column>
-        <el-table-column prop="contract_type" label="合同类型" width="140" />
-        <el-table-column prop="original_name" label="原文件名" min-width="180" show-overflow-tooltip />
+        <el-table-column label="合同类型" width="140">
+          <template #default="{ row }">{{ typeLabel(row.contract_type) }}</template>
+        </el-table-column>
+        <el-table-column prop="original_name" label="原文件名" min-width="170" show-overflow-tooltip />
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="creator_name" label="上传人" width="110">
+        <el-table-column prop="creator_name" label="上传人" width="105">
           <template #default="{ row }">{{ row.creator_name || "-" }}</template>
         </el-table-column>
-        <el-table-column prop="created_at" label="上传时间" width="170" />
-        <el-table-column label="操作" width="150" align="right">
+        <el-table-column prop="created_at" label="上传时间" width="165" />
+        <el-table-column label="操作" width="450" align="right">
           <template #default="{ row }">
+            <el-button
+              v-if="perms.can_create_contract"
+              link
+              type="primary"
+              :disabled="!row.is_active"
+              @click="$router.push({ path: '/contracts/new', query: { template: row.id } })"
+            >
+              新建合同
+            </el-button>
+            <el-button link type="primary" @click="previewTemplate(row)">预览</el-button>
             <el-button link type="primary" @click="downloadTemplate(row)">下载</el-button>
-            <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+            <el-button link type="primary" @click="showFields(row)">字段</el-button>
+            <template v-if="canManage">
+              <el-button link @click="openEdit(row)">编辑</el-button>
+              <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+              <el-button link type="danger" @click="remove(row)">删除</el-button>
+            </template>
           </template>
         </el-table-column>
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogOpen" title="上传模板" width="520px">
+    <el-dialog v-model="dialogOpen" :title="editing ? '编辑模板' : '上传模板'" width="520px">
       <el-form label-position="top">
         <el-form-item label="模板名称" required>
           <el-input v-model="form.name" placeholder="例如：标准服务协议模板" />
         </el-form-item>
         <el-form-item label="适用合同类型" required>
-          <el-select v-model="form.contract_type" placeholder="请选择" style="width: 100%">
+          <el-select v-model="form.contract_type" placeholder="请选择" style="width: 100%" :disabled="Boolean(editing)">
             <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
+            <el-option v-if="editing && !types.some((t) => t.value === editing.contract_type)" :label="editing.contract_type + '（历史值）'" :value="editing.contract_type" />
           </el-select>
+          <div v-if="editing" class="tool-hint">合同类型创建后不可修改，如需调整请新建模板</div>
         </el-form-item>
-        <el-form-item label="模板文件" required>
+        <el-form-item :label="editing ? '替换文件（可选）' : '模板文件'" :required="!editing">
           <el-upload :auto-upload="false" :limit="1" accept=".pdf,.doc,.docx" :on-change="onPick">
             <el-button><el-icon><FolderOpened /></el-icon>选择文件</el-button>
-            <template #tip><div class="tool-hint">仅支持 PDF / DOC / DOCX。</div></template>
+            <template #tip>
+              <div class="tool-hint">
+                仅支持 PDF / DOC / DOCX{{ editing ? `；留空则保留原文件「${editing.original_name}」` : "" }}。
+              </div>
+            </template>
           </el-upload>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="save">上传</el-button>
+        <el-button type="primary" :loading="busy" @click="save">{{ editing ? "保存" : "确认上传" }}</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="fieldDialog" :title="`模板字段：${fieldTitle}`" width="520px">
+      <div v-loading="fieldLoading">
+        <el-alert v-if="fieldReason" type="warning" :closable="false" show-icon :title="fieldReason" style="margin-bottom: 12px" />
+        <template v-if="fieldRows.length">
+          <div class="tool-hint" style="margin-bottom: 10px">
+            共识别到 {{ fieldRows.length }} 个填写字段。勾选「必填」的字段在创建合同时必须填写，否则无法保存。
+          </div>
+          <div class="field-tools">
+            <el-button link type="primary" @click="markAllRequired(true)">全选必填</el-button>
+            <el-button link @click="markAllRequired(false)">全部取消</el-button>
+            <span class="tool-hint">已设必填 {{ fieldRequired.length }} 个</span>
+          </div>
+          <el-table :data="fieldRows" size="small" border max-height="320">
+            <el-table-column label="必填" width="64" align="center">
+              <template #default="{ row }">
+                <el-checkbox v-model="fieldRequired" :value="row.name" />
+              </template>
+            </el-table-column>
+            <el-table-column prop="name" label="字段名" min-width="120" />
+            <el-table-column label="列" min-width="150">
+              <template #default="{ row }">
+                <span class="tool-hint">{{ (row.columns || []).join("、") || "—" }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="控件" width="100">
+              <template #default="{ row }">{{ kindLabel[row.kind] || row.kind }}</template>
+            </el-table-column>
+          </el-table>
+        </template>
+        <el-empty v-else-if="!fieldReason" description="未识别到占位符" />
+      </div>
+      <template #footer>
+        <el-button @click="fieldDialog = false">关闭</el-button>
+        <el-button v-if="fieldRows.length && perms.can_create_contract" @click="useTemplate">用此模板新建合同</el-button>
+        <el-button
+          v-if="fieldRows.length && canManage"
+          type="primary"
+          :loading="fieldSaving"
+          @click="saveRequiredFields"
+        >
+          保存必填设置
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="previewOpen"
+      :title="`模板预览：${previewTitle}`"
+      width="min(920px, 94vw)"
+      destroy-on-close
+      @closed="releasePreviewUrl"
+    >
+      <div class="tpl-preview-toolbar">
+        <span class="tool-hint">按排版引擎渲染原模板（与 WPS 打开一致），<span v-pre>{{字段}}</span> 占位符保持原样</span>
+        <div class="tpl-preview-buttons">
+          <el-button link type="primary" :disabled="!previewUrl" @click="openPreviewInNewTab">
+            <el-icon><View /></el-icon>新窗口打开
+          </el-button>
+          <el-button link type="primary" :disabled="!previewUrl" @click="downloadPreviewPdf">
+            <el-icon><Download /></el-icon>下载 PDF
+          </el-button>
+        </div>
+      </div>
+      <iframe v-if="previewUrl" :src="previewUrl" class="tpl-preview-frame" title="模板预览" />
+      <el-skeleton v-else :rows="12" animated />
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.field-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.field-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.tpl-preview-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.tpl-preview-buttons { display: flex; gap: 12px; }
+.tpl-preview-frame {
+  width: 100%;
+  height: 70vh;
+  min-height: 420px;
+  border: 1px solid var(--app-line, #e8ebf2);
+  border-radius: 10px;
+  background: #fff;
+}
+@media (max-width: 768px) {
+  .tpl-preview-frame { height: 60vh; min-height: 320px; }
+}
+</style>

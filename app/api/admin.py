@@ -1,46 +1,120 @@
 """User administration, audit log and e-mail settings."""
+import os
 import re
+import uuid
 
-from flask import current_app
+from flask import current_app, request, send_file
 
 from ..admin import VALID_ROLES, _save_settings, _settings_from_form
+from ..company import (
+    SEAL_EXTENSIONS,
+    company_has_seal,
+    company_seal_file,
+    read_company,
+    read_company_seal_path,
+    save_company,
+    save_company_seal_path,
+)
 from ..db import get_db
+from ..departments import department_choices
+from ..org_hierarchy import department_ancestor_ids
+from ..permission_catalog import (
+    explain_user_permissions, has_permission, normalize_rules,
+    permission_explanation, serialize_rules, user_permission_keys,
+)
+from ..template_vars import company_field_labels
 from ..dictionaries import dict_options
-from ..utils import hash_password, log_action, now_str
+from ..utils import hash_password, log_action, now_str, safe_upload_path
 from ._helpers import (
-    api_bp, api_role_required, arg, arg_int, as_list, body, fail, ok, resolve_user,
+    api_bp, api_login_required, api_permission_required,
+    arg, arg_int, as_list, body, fail, ok, resolve_user, revoke_tokens,
 )
 
 PER_PAGE = 50
 
 
 # ---------------------------------------------------------------------------
+# Privilege-escalation guards for user / position / department management.
+# Only role=admin is unrestricted; every other manager may only hand out
+# permissions they already hold and may not touch higher-privileged accounts.
+# ---------------------------------------------------------------------------
+def _target_manage_error(db, caller, target):
+    """Return an error message when ``caller`` must not manage ``target``."""
+    if caller["role"] == "admin" or target["id"] == caller["id"]:
+        return None
+    if target["role"] == "admin":
+        return "只有管理员可以操作管理员账号。"
+    caller_keys = user_permission_keys(db, caller)
+    target_keys = user_permission_keys(db, target)
+    if not target_keys.issubset(caller_keys):
+        return "不能操作权限高于自己的账号。"
+    return None
+
+
+def _assignment_escalation_error(db, caller, role, department_id, position_id,
+                                 rules):
+    """Return an error message when the new assignment exceeds caller rights."""
+    if caller["role"] == "admin":
+        return None
+    if role == "admin":
+        return "只有管理员可以设置管理员角色。"
+    caller_keys = user_permission_keys(db, caller)
+    for entry in normalize_rules(rules):
+        if not entry.startswith("!") and entry not in caller_keys:
+            return "不能分配超出自身权限范围的权限。"
+    explanation = permission_explanation(
+        db, role, department_id=department_id, position_id=position_id,
+        user_rules=rules,
+    )
+    over = [key for key in explanation["effective_keys"] if key not in caller_keys]
+    if over:
+        return "不能分配超出自身权限范围的权限。"
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Users
 # ---------------------------------------------------------------------------
 @api_bp.get("/admin/users")
-@api_role_required("admin")
+@api_permission_required("menu_users", "user_manage")
 def list_users():
     db = get_db()
     rows = db.execute(
         """SELECT u.id, u.username, u.display_name, u.role, u.department,
-                  u.department_id, u.gender, u.original_location, u.email,
-                  u.is_active, u.created_at, d.name AS dept_name
-             FROM user u LEFT JOIN department d ON d.id = u.department_id
+                  u.department_id, u.position_id, u.permissions, u.gender,
+                  u.original_location, u.email, u.is_active, u.created_at,
+                  d.name AS dept_name, p.name AS position_name
+             FROM user u
+             LEFT JOIN department d ON d.id = u.department_id
+             LEFT JOIN position p ON p.id = u.position_id
             ORDER BY u.id"""
     ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["permissions"] = normalize_rules(item.get("permissions"))
+        items.append(item)
     return ok({
-        "items": as_list(rows),
+        "items": items,
         "roles": [{"value": role, "label": role} for role in VALID_ROLES],
-        "departments": as_list(db.execute(
-            "SELECT id, name FROM department WHERE is_active = 1 "
-            "ORDER BY sort_order, name"
+        "departments": [
+            {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"],
+             "depth": depth, "label": ("　" * depth) + row["name"]}
+            for row, depth in department_choices(db, include_inactive=False)
+        ],
+        "positions": as_list(db.execute(
+            """SELECT p.id, p.name, p.department_id, d.name AS department_name
+                 FROM position p
+                 LEFT JOIN department d ON d.id = p.department_id
+                WHERE p.is_active = 1
+                ORDER BY p.sort_order, p.name"""
         ).fetchall()),
         "genders": dict_options(db, "gender"),
     })
 
 
 @api_bp.get("/admin/users/<int:user_id>")
-@api_role_required("admin")
+@api_permission_required("menu_users", "user_manage")
 def user_detail(user_id):
     db = get_db()
     user = db.execute("SELECT * FROM user WHERE id = ?", (user_id,)).fetchone()
@@ -48,6 +122,7 @@ def user_detail(user_id):
         return fail("用户不存在。", 404)
     payload = dict(user)
     payload.pop("password_hash", None)
+    payload["permissions"] = normalize_rules(payload.get("permissions"))
     return ok({"user": payload})
 
 
@@ -62,6 +137,11 @@ def _validate_user(db, payload, user=None):
         department_id = int(department_id) if department_id not in (None, "", "null") else None
     except (TypeError, ValueError):
         department_id = None
+    position_id = payload.get("position_id")
+    try:
+        position_id = int(position_id) if position_id not in (None, "", "null") else None
+    except (TypeError, ValueError):
+        position_id = None
 
     if user is None:
         if not username or not display_name or len(password) < 6:
@@ -87,6 +167,29 @@ def _validate_user(db, payload, user=None):
         else:
             errors.append("请选择有效的部门。")
 
+    if position_id:
+        position = db.execute(
+            """SELECT p.id, p.name, p.department_id, d.name AS department_name
+                 FROM position p
+                 LEFT JOIN department d ON d.id = p.department_id
+                WHERE p.id = ?""",
+            (position_id,),
+        ).fetchone()
+        if position is None:
+            errors.append("请选择有效的岗位。")
+        elif position["department_id"]:
+            # A department-owned position applies to its department and all
+            # descendant departments; shared positions (department_id NULL)
+            # apply everywhere.
+            allowed = (department_ancestor_ids(db, department_id)
+                       if department_id else [])
+            if position["department_id"] not in allowed:
+                owner = position["department_name"] or "所属部门"
+                errors.append(
+                    f"岗位「{position['name']}」属于「{owner}」，仅适用于该部门及其下级部门，"
+                    "与所选部门不一致，请重新选择岗位。"
+                )
+
     gender = (payload.get("gender") or "").strip() or None
     if gender and gender not in {
         row["value"] for row in dict_options(db, "gender", include_inactive=True)
@@ -104,31 +207,40 @@ def _validate_user(db, payload, user=None):
         "password": password,
         "department": department,
         "department_id": department_id,
+        "position_id": position_id,
         "gender": gender,
         "original_location": (payload.get("original_location") or "").strip() or None,
         "email": email,
+        "permissions": serialize_rules(payload.get("permissions")),
     }
 
 
 @api_bp.post("/admin/users")
-@api_role_required("admin")
+@api_permission_required("user_manage")
 def create_user():
     db = get_db()
     payload = body()
+    caller = resolve_user()
     errors, values = _validate_user(db, payload)
     if errors:
         return fail("提交的信息有误。", 422, errors)
+    escalation = _assignment_escalation_error(
+        db, caller, values["role"], values["department_id"],
+        values["position_id"], values["permissions"],
+    )
+    if escalation:
+        return fail(escalation, 403)
 
     db.execute(
         """INSERT INTO user
              (username, password_hash, display_name, role, department,
-              department_id, gender, original_location, email,
-              is_active, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
+              department_id, position_id, permissions, gender, original_location,
+              email, is_active, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
         (values["username"], hash_password(values["password"]),
          values["display_name"], values["role"], values["department"],
-         values["department_id"], values["gender"],
-         values["original_location"], values["email"], now_str()),
+         values["department_id"], values["position_id"], values["permissions"],
+         values["gender"], values["original_location"], values["email"], now_str()),
     )
     db.commit()
     log_action("user", "create",
@@ -138,69 +250,101 @@ def create_user():
 
 
 @api_bp.put("/admin/users/<int:user_id>")
-@api_role_required("admin")
+@api_permission_required("user_manage")
 def update_user(user_id):
     db = get_db()
+    caller = resolve_user()
     user = db.execute("SELECT * FROM user WHERE id = ?", (user_id,)).fetchone()
     if user is None:
         return fail("用户不存在。", 404)
+    target_error = _target_manage_error(db, caller, user)
+    if target_error:
+        return fail(target_error, 403)
 
     payload = body()
     errors, values = _validate_user(db, payload, user=user)
     if errors:
         return fail("提交的信息有误。", 422, errors)
 
+    # Non-admins may not change their own role / personal permission rules;
+    # combined with the assignment guard below this closes the self-escalation
+    # path (including moving oneself into a more permissive department).
+    if caller["id"] == user["id"] and caller["role"] != "admin":
+        role_changed = values["role"] != user["role"]
+        old_rules = set(normalize_rules(user["permissions"]))
+        new_rules = set(normalize_rules(values["permissions"]))
+        if role_changed or old_rules != new_rules:
+            return fail("不能修改自己的角色或权限。", 403)
+    escalation = _assignment_escalation_error(
+        db, caller, values["role"], values["department_id"],
+        values["position_id"], values["permissions"],
+    )
+    if escalation:
+        return fail(escalation, 403)
+
     if values["password"]:
         db.execute(
             """UPDATE user SET display_name = ?, role = ?, password_hash = ?,
-                    department = ?, department_id = ?, gender = ?,
-                    original_location = ?, email = ? WHERE id = ?""",
+                    department = ?, department_id = ?, position_id = ?,
+                    permissions = ?, gender = ?, original_location = ?, email = ?
+                  WHERE id = ?""",
             (values["display_name"], values["role"],
              hash_password(values["password"]), values["department"],
-             values["department_id"], values["gender"],
-             values["original_location"], values["email"], user_id),
+             values["department_id"], values["position_id"], values["permissions"],
+             values["gender"], values["original_location"], values["email"], user_id),
         )
     else:
         db.execute(
             """UPDATE user SET display_name = ?, role = ?,
-                    department = ?, department_id = ?, gender = ?,
-                    original_location = ?, email = ? WHERE id = ?""",
+                    department = ?, department_id = ?, position_id = ?,
+                    permissions = ?, gender = ?, original_location = ?, email = ?
+                  WHERE id = ?""",
             (values["display_name"], values["role"], values["department"],
-             values["department_id"], values["gender"],
-             values["original_location"], values["email"], user_id),
+             values["department_id"], values["position_id"], values["permissions"],
+             values["gender"], values["original_location"], values["email"], user_id),
         )
     db.commit()
+    if values["password"]:
+        revoke_tokens(user_id)
     log_action("user", "update", object_id=user_id,
                detail=f"编辑用户 {user['username']}（{values['role']}）")
     return ok({"id": user_id}, message=f"用户 {user['username']} 已更新。")
 
 
 @api_bp.post("/admin/users/<int:user_id>/toggle")
-@api_role_required("admin")
+@api_permission_required("user_manage")
 def toggle_user(user_id):
     db = get_db()
+    caller = resolve_user()
     user = db.execute("SELECT * FROM user WHERE id = ?", (user_id,)).fetchone()
     if user is None:
         return fail("用户不存在。", 404)
-    if user["id"] == resolve_user()["id"]:
+    if user["id"] == caller["id"]:
         return fail("不能停用当前登录账号。", 409)
+    target_error = _target_manage_error(db, caller, user)
+    if target_error:
+        return fail(target_error, 403)
     db.execute(
         "UPDATE user SET is_active = ? WHERE id = ?",
         (0 if user["is_active"] else 1, user_id),
     )
-    db.commit()
+    revoke_tokens(user_id)
     log_action("user", "update", object_id=user_id,
                detail=f"用户 {user['username']} 启用状态变更")
     return ok({"is_active": not bool(user["is_active"])}, message="用户状态已更新。")
 
 
 @api_bp.post("/admin/users/<int:user_id>/reset-password")
-@api_role_required("admin")
+@api_permission_required("user_manage")
 def reset_password(user_id):
     db = get_db()
+    caller = resolve_user()
     user = db.execute("SELECT * FROM user WHERE id = ?", (user_id,)).fetchone()
     if user is None:
         return fail("用户不存在。", 404)
+    target_error = _target_manage_error(db, caller, user)
+    if target_error:
+        return fail(target_error, 403)
     new_password = (body().get("new_password") or "").strip()
     if len(new_password) < 6:
         return fail("新密码至少 6 位。", 422)
@@ -208,17 +352,69 @@ def reset_password(user_id):
         "UPDATE user SET password_hash = ? WHERE id = ?",
         (hash_password(new_password), user_id),
     )
-    db.commit()
+    revoke_tokens(user_id)
     log_action("user", "update", object_id=user_id,
                detail=f"重置用户 {user['username']} 的密码")
     return ok({"message": "密码已重置。"})
+
+
+@api_bp.get("/admin/users/<int:user_id>/permissions")
+@api_permission_required("user_manage")
+def user_permissions(user_id):
+    """Explain the effective permissions of one user with per-layer sources."""
+    db = get_db()
+    user = db.execute("SELECT * FROM user WHERE id = ?", (user_id,)).fetchone()
+    if user is None:
+        return fail("用户不存在。", 404)
+    explanation = explain_user_permissions(db, user)
+    return ok({
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "display_name": user["display_name"],
+            "role": user["role"],
+            "department": user["department"],
+        },
+        **explanation,
+    })
+
+
+@api_bp.post("/admin/permissions/preview")
+@api_permission_required("user_manage")
+def preview_permissions():
+    """Resolve permissions for a hypothetical role / department / position.
+
+    Accepts optional rule overrides so unsaved editor changes can be checked
+    before saving.
+    """
+    db = get_db()
+    payload = body() or {}
+
+    def opt_int(value):
+        try:
+            return int(value) if value not in (None, "", "null", 0, "0") else None
+        except (TypeError, ValueError):
+            return None
+
+    explanation = permission_explanation(
+        db,
+        (payload.get("role") or "business").strip(),
+        department_id=opt_int(payload.get("department_id")),
+        position_id=opt_int(payload.get("position_id")),
+        user_rules=payload.get("permissions") if "permissions" in payload else None,
+        department_rules=(payload.get("department_permissions")
+                          if "department_permissions" in payload else None),
+        position_rules=(payload.get("position_permissions")
+                        if "position_permissions" in payload else None),
+    )
+    return ok(explanation)
 
 
 # ---------------------------------------------------------------------------
 # Audit log
 # ---------------------------------------------------------------------------
 @api_bp.get("/admin/logs")
-@api_role_required("admin")
+@api_permission_required("logs_view")
 def logs():
     db = get_db()
     page = max(1, arg_int("page", 1) or 1)
@@ -275,10 +471,146 @@ def logs():
 
 
 # ---------------------------------------------------------------------------
+# PDF conversion diagnostics
+# ---------------------------------------------------------------------------
+@api_bp.get("/admin/pdf-engine")
+@api_permission_required("menu_company", "company_manage")
+def pdf_engine_status():
+    """Report which layout engine converts Word bodies to PDF right now."""
+    from ..docx_to_pdf import describe
+
+    return ok(describe())
+
+
+# ---------------------------------------------------------------------------
+# Company profile (fixed template variables)
+# ---------------------------------------------------------------------------
+@api_bp.get("/settings/company")
+@api_login_required
+def get_company_profile():
+    """Return the company profile with least privilege.
+
+    Authors need the full profile to auto-fill template variables, and company
+    managers need it to edit. Viewers/approvers only need the name (for labels)
+    and must not receive bank accounts, credit code or legal-person details —
+    this mirrors the /api/meta/bootstrap minimisation (M-7).
+    """
+    db = get_db()
+    user = resolve_user()
+    perm_keys = user_permission_keys(db, user)
+    can_manage = "company_manage" in perm_keys
+    authoring = bool(perm_keys & {
+        "contract_create", "contract_edit", "contract_external",
+        "contract_signed_entry", "template_manage", "menu_templates",
+        "menu_company",
+    })
+    profile = read_company(db)
+    if not (can_manage or authoring):
+        profile = {"company_name": profile.get("company_name", "")}
+    return ok({
+        "company": profile,
+        "fields": company_field_labels(),
+        "has_seal": company_has_seal(db),
+        "can_manage": can_manage,
+    })
+
+
+@api_bp.put("/settings/company")
+@api_permission_required("company_manage")
+def save_company_profile():
+    db = get_db()
+    user = resolve_user()
+    values = save_company(db, body() or {}, user["id"])
+    log_action("settings", "update", detail="更新本公司信息")
+    return ok({"company": values}, message="本公司信息已保存。")
+
+
+# ---------------------------------------------------------------------------
+# Company electronic seal (stamped onto generated contract PDFs)
+# ---------------------------------------------------------------------------
+@api_bp.get("/settings/company/seal")
+@api_permission_required("company_manage")
+def download_company_seal():
+    """Return the uploaded company seal image (company managers only)."""
+    absolute = company_seal_file()
+    if not absolute:
+        return fail("尚未上传电子印章。", 404)
+    ext = absolute.rsplit(".", 1)[-1].lower()
+    mimetype = "image/jpeg" if ext in ("jpg", "jpeg") else "image/png"
+    log_action("settings", "view_seal", detail="查看公司电子印章原图")
+    return send_file(absolute, mimetype=mimetype, as_attachment=False)
+
+
+@api_bp.post("/settings/company/seal")
+@api_permission_required("company_manage")
+def upload_company_seal():
+    """Upload or replace our company's electronic seal image (PNG/JPG)."""
+    db = get_db()
+    user = resolve_user()
+    upload = request.files.get("file")
+    if upload is None or not (upload.filename or "").strip():
+        return fail("请选择电子印章图片。", 422)
+    ext = upload.filename.rsplit(".", 1)[-1].lower() if "." in upload.filename else ""
+    if ext not in SEAL_EXTENSIONS:
+        return fail("印章图片仅支持 PNG / JPG 格式。", 422)
+    data = upload.read()
+    if not data:
+        return fail("印章图片内容为空。", 422)
+    if len(data) > 2 * 1024 * 1024:
+        return fail("印章图片不能超过 2MB。", 422)
+    try:
+        import pymupdf
+
+        pix = pymupdf.Pixmap(data)
+        if pix.colorspace is None or not pix.width or not pix.height:
+            raise ValueError("invalid image")
+    except Exception:
+        return fail("无法识别该图片，请上传有效的 PNG / JPG 文件。", 422)
+
+    relative = f"seal/{uuid.uuid4().hex}.{ext}"
+    absolute = safe_upload_path(relative)
+    if not absolute:
+        return fail("印章存储路径无效。", 400)
+    os.makedirs(os.path.dirname(absolute), exist_ok=True)
+    with open(absolute, "wb") as handle:
+        handle.write(data)
+
+    old = read_company_seal_path(db)
+    save_company_seal_path(db, relative, user["id"])
+    if old and old != relative:
+        old_abs = safe_upload_path(old)
+        if old_abs:
+            try:
+                os.remove(old_abs)
+            except OSError:
+                pass
+    log_action("settings", "update_seal", detail="上传/更新公司电子印章")
+    return ok({"has_seal": True}, message="电子印章已保存。")
+
+
+@api_bp.delete("/settings/company/seal")
+@api_permission_required("company_manage")
+def delete_company_seal():
+    db = get_db()
+    user = resolve_user()
+    old = read_company_seal_path(db)
+    save_company_seal_path(db, "", user["id"])
+    if old:
+        old_abs = safe_upload_path(old)
+        if old_abs:
+            try:
+                os.remove(old_abs)
+            except OSError:
+                pass
+    log_action("settings", "delete_seal", detail="移除公司电子印章")
+    return ok({"has_seal": False}, message="电子印章已移除。")
+
+
+# ---------------------------------------------------------------------------
 # E-mail settings
 # ---------------------------------------------------------------------------
 @api_bp.get("/admin/email-settings")
-@api_role_required("admin")
+@api_permission_required("email_manage")
 def get_email_settings():
     from ..reminders import get_email_settings as read_settings
 
@@ -291,7 +623,7 @@ def get_email_settings():
 
 
 @api_bp.put("/admin/email-settings")
-@api_role_required("admin")
+@api_permission_required("email_manage")
 def save_email_settings():
     from ..reminders import get_email_settings as read_settings
 
@@ -303,7 +635,7 @@ def save_email_settings():
 
 
 @api_bp.post("/admin/email-settings/test")
-@api_role_required("admin")
+@api_permission_required("email_manage")
 def test_email_settings():
     from ..reminders import get_email_settings as read_settings, parse_recipients, send_email
 

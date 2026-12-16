@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, session } from "../api";
 
 const router = useRouter();
@@ -14,6 +14,13 @@ const totalPages = ref(1);
 const page = ref(1);
 const filterOpen = ref(false);
 
+// Batch import state
+const importOpen = ref(false);
+const importFile = ref(null);
+const importCsv = ref("");
+const importBusy = ref(false);
+const importResult = ref(null);
+
 const meta = computed(() => session.meta || {});
 const statuses = computed(() => meta.value.statuses || []);
 const types = computed(() => meta.value.dicts?.contract_type || []);
@@ -21,10 +28,19 @@ const groups = computed(() => meta.value.groups || []);
 const sorts = computed(() => meta.value.sorts || []);
 const perms = computed(() => meta.value.permissions || {});
 
+// Source is the single dimension that distinguishes the three kinds of
+// contracts: internal (system-created), external (counterparty-stamped
+// approval) and signed (already-signed entry). Signed-specific summary and
+// row actions live in this same ledger keyed off source/status.
+const SOURCE_VALUES = ["internal", "external", "signed"];
+const initialSource = (route.query.source || "").toString();
+const signedSummary = ref({ total: 0, active: 0, archived: 0, expiring: 0, amount_total: 0 });
+const busyId = ref(null);
+
 const filters = reactive({
   keyword: "",
   status: (route.query.status || "").toString(),
-  source: "",
+  source: SOURCE_VALUES.includes(initialSource) ? initialSource : "",
   group_name: "",
   contract_type: "",
   date_from: "",
@@ -50,7 +66,6 @@ const statusTag = {
 
 const advancedCount = computed(() => {
   let count = 0;
-  if (filters.source) count += 1;
   if (filters.group_name) count += 1;
   if (filters.contract_type) count += 1;
   if (filters.date_from) count += 1;
@@ -63,7 +78,10 @@ const chips = computed(() => {
   const list = [];
   if (filters.keyword) list.push({ key: "keyword", label: `关键词：${filters.keyword}` });
   if (filters.status) list.push({ key: "status", label: `状态：${statusMap.value[filters.status] || filters.status}` });
-  if (filters.source) list.push({ key: "source", label: `来源：${filters.source === "external" ? "外部登记" : "系统内创建"}` });
+  if (filters.source) list.push({
+    key: "source",
+    label: `来源：${{ internal: "系统内创建", external: "外部登记", signed: "已签录入" }[filters.source] || filters.source}`,
+  });
   if (filters.group_name) list.push({ key: "group_name", label: `分组：${filters.group_name === "__none__" ? "未分组" : filters.group_name}` });
   if (filters.contract_type) list.push({ key: "contract_type", label: `类型：${typeMap.value[filters.contract_type] || filters.contract_type}` });
   if (filters.date_from) list.push({ key: "date_from", label: `到期 ≥ ${filters.date_from}` });
@@ -91,6 +109,14 @@ async function load() {
     rows.value = response.data.items;
     total.value = response.data.total;
     totalPages.value = response.data.total_pages;
+    if (filters.source === "signed") {
+      try {
+        const summaryResponse = await api.get("/contracts/signed/summary");
+        signedSummary.value = summaryResponse.data || signedSummary.value;
+      } catch (error) {
+        // The overview strip is supplementary; keep the list even if it fails.
+      }
+    }
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -101,6 +127,22 @@ async function load() {
 function applyFilters() {
   page.value = 1;
   filterOpen.value = false;
+  load();
+}
+
+function syncSourceQuery() {
+  const current = (route.query.source || "").toString();
+  const next = filters.source || "";
+  if (current === next) return;
+  const query = { ...route.query };
+  if (next) query.source = next;
+  else delete query.source;
+  router.replace({ path: "/contracts", query });
+}
+
+function onSourceChange() {
+  page.value = 1;
+  syncSourceQuery();
   load();
 }
 
@@ -116,12 +158,14 @@ function resetFilters() {
     sort: "updated_desc",
   });
   page.value = 1;
+  syncSourceQuery();
   load();
 }
 
 function removeChip(key) {
   filters[key] = key === "sort" ? "updated_desc" : "";
   page.value = 1;
+  if (key === "source") syncSourceQuery();
   load();
 }
 
@@ -130,10 +174,104 @@ function changePage(value) {
   load();
 }
 
+function formatAmount(value) {
+  const num = Number(value || 0);
+  return num.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function canSignedEdit(row) {
+  return row.source === "signed" && row.status === "signed"
+    && Boolean(perms.value.can_edit_contract);
+}
+
+function canSignedArchive(row) {
+  return row.source === "signed" && row.status === "signed"
+    && Boolean(perms.value.can_archive_contract);
+}
+
+async function archiveContract(row) {
+  try {
+    await ElMessageBox.confirm(
+      `归档后「${row.title}」进入只读状态，文件与记录仍可查看。确定归档？`,
+      "归档合同",
+      { confirmButtonText: "归档", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch (error) {
+    return;
+  }
+  busyId.value = row.id;
+  try {
+    const response = await api.post(`/contracts/${row.id}/archive`, {});
+    ElMessage.success(response.message || "合同已归档。");
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    busyId.value = null;
+  }
+}
+
 function exportExcel() {
   const query = new URLSearchParams(params({ page: 1 })).toString();
   download(`/contracts/export?${query}`);
 }
+
+function openImport() {
+  importFile.value = null;
+  importCsv.value = "";
+  importResult.value = null;
+  importOpen.value = true;
+}
+
+function downloadImportTemplate() {
+  download("/contracts/import-template", "contract_import_template.xlsx");
+}
+
+function onImportFileChange(file) {
+  importFile.value = file.raw || null;
+}
+
+function onImportFileRemove() {
+  importFile.value = null;
+}
+
+async function submitImport() {
+  if (!importFile.value && !importCsv.value.trim()) {
+    ElMessage.warning("请选择 .xlsx/.csv 文件，或在下方粘贴 CSV 内容。");
+    return;
+  }
+  importBusy.value = true;
+  try {
+    let response;
+    if (importFile.value) {
+      const form = new FormData();
+      form.append("file", importFile.value);
+      response = await api.upload("/contracts/batch-import", form);
+    } else {
+      response = await api.post("/contracts/batch-import", { csv: importCsv.value });
+    }
+    importResult.value = response.data;
+    ElMessage.success(response.message);
+    if (response.data.created > 0) await load();
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    importBusy.value = false;
+  }
+}
+
+watch(
+  () => route.query.source,
+  (value) => {
+    const raw = (value || "").toString();
+    const next = SOURCE_VALUES.includes(raw) ? raw : "";
+    if (next !== filters.source) {
+      filters.source = next;
+      page.value = 1;
+      load();
+    }
+  }
+);
 
 onMounted(load);
 </script>
@@ -143,17 +281,23 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">合同台账</h1>
-        <div class="page-subtitle">共 {{ total }} 条 · 按当前账号的数据权限范围展示</div>
+        <div class="page-subtitle">合同全生命周期台账 · 共 {{ total }} 条 · 按来源区分系统内创建 / 外部登记 / 已签录入，按当前账号数据权限展示</div>
       </div>
       <div class="page-actions">
-        <el-button v-if="perms.can_create_contract" @click="router.push('/contracts/external/new')">
-          <el-icon><Download /></el-icon> 外部登记
+        <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
+          <el-icon><Download /></el-icon> 外部合同登记
+        </el-button>
+        <el-button v-if="perms.can_import_contracts" @click="openImport">
+          <el-icon><Upload /></el-icon> 批量导入
+        </el-button>
+        <el-button v-if="perms.can_signed_entry" @click="router.push('/signed-contracts/new')">
+          <el-icon><DocumentChecked /></el-icon> 录入已签合同
+        </el-button>
+        <el-button v-if="perms.can_export_contracts" type="success" plain @click="exportExcel">
+          <el-icon><Document /></el-icon> 导出 Excel
         </el-button>
         <el-button v-if="perms.can_create_contract" type="primary" @click="router.push('/contracts/new')">
           <el-icon><Plus /></el-icon> 新建合同
-        </el-button>
-        <el-button type="success" plain @click="exportExcel">
-          <el-icon><Document /></el-icon> 导出
         </el-button>
       </div>
     </div>
@@ -161,7 +305,7 @@ onMounted(load);
     <div class="filter-bar">
       <el-input
         v-model="filters.keyword"
-        placeholder="搜索合同编号 / 标题 / 相对方"
+        placeholder="搜索合同编号 / 标题 / 相对方 / 正文内容"
         clearable
         class="filter-search"
         @keyup.enter="applyFilters"
@@ -169,6 +313,12 @@ onMounted(load);
       >
         <template #prefix><el-icon><Search /></el-icon></template>
       </el-input>
+
+      <el-select v-model="filters.source" placeholder="全部来源" clearable class="filter-source" @change="onSourceChange">
+        <el-option label="系统内创建" value="internal" />
+        <el-option label="外部登记" value="external" />
+        <el-option label="已签录入" value="signed" />
+      </el-select>
 
       <el-select v-model="filters.status" placeholder="全部状态" clearable class="filter-status" @change="applyFilters">
         <el-option v-for="item in statuses" :key="item.value" :label="item.label" :value="item.value" />
@@ -181,7 +331,7 @@ onMounted(load);
       </el-badge>
 
       <el-button v-if="chips.length" text @click="resetFilters">
-        <el-icon><RefreshLeft /></el-icon>清空
+        <el-icon><RefreshLeft /></el-icon>重置
       </el-button>
     </div>
 
@@ -198,19 +348,46 @@ onMounted(load);
       </el-tag>
     </div>
 
+    <!-- Signed-entry overview appears only while filtered to 来源=已签录入 -->
+    <div v-if="filters.source === 'signed'" class="signed-stats">
+      <div class="signed-stat">
+        <div class="signed-stat-value">{{ signedSummary.total }}</div>
+        <div class="signed-stat-label">已签录入总数</div>
+      </div>
+      <div class="signed-stat">
+        <div class="signed-stat-value">{{ signedSummary.active }}</div>
+        <div class="signed-stat-label">有效已签署</div>
+      </div>
+      <div class="signed-stat" :class="{ 'is-warn': signedSummary.expiring > 0 }">
+        <div class="signed-stat-value">{{ signedSummary.expiring }}</div>
+        <div class="signed-stat-label">30 天内到期</div>
+      </div>
+      <div class="signed-stat">
+        <div class="signed-stat-value">{{ signedSummary.archived }}</div>
+        <div class="signed-stat-label">已归档</div>
+      </div>
+      <div class="signed-stat is-wide">
+        <div class="signed-stat-value">¥ {{ formatAmount(signedSummary.amount_total) }}</div>
+        <div class="signed-stat-label">有效及归档合同金额合计</div>
+      </div>
+    </div>
+
     <div class="panel">
       <el-table v-loading="loading" :data="rows" stripe @row-dblclick="(row) => router.push(`/contracts/${row.id}`)">
         <el-table-column prop="contract_no" label="合同编号" width="160">
           <template #default="{ row }"><span class="mono">{{ row.contract_no }}</span></template>
         </el-table-column>
         <el-table-column prop="title" label="标题" min-width="180" show-overflow-tooltip>
-          <template #default="{ row }"><strong>{{ row.title }}</strong></template>
+          <template #default="{ row }">
+            <strong>{{ row.title }}</strong>
+            <el-tag v-if="row.renewed_from_id" size="small" type="primary" effect="plain" style="margin-left: 6px">续签</el-tag>
+          </template>
         </el-table-column>
         <el-table-column label="来源" width="88">
           <template #default="{ row }">
-            <el-tag :type="row.source === 'external' ? 'warning' : 'info'" size="small" effect="plain">
-              {{ row.source === "external" ? "外部" : "内部" }}
-            </el-tag>
+            <el-tag v-if="row.source === 'external'" type="warning" size="small" effect="plain">外部</el-tag>
+            <el-tag v-else-if="row.source === 'signed'" type="success" size="small" effect="plain">已签</el-tag>
+            <el-tag v-else type="info" size="small" effect="plain">内部</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="group_name" label="分组" width="120" show-overflow-tooltip>
@@ -239,9 +416,26 @@ onMounted(load);
             <span v-else class="tool-hint">未上传</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="86" align="right" fixed="right">
+        <el-table-column label="操作" width="176" align="right" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="router.push(`/contracts/${row.id}`)">详情</el-button>
+            <el-button
+              v-if="canSignedEdit(row)"
+              link
+              type="primary"
+              @click="router.push(`/contracts/${row.id}/edit`)"
+            >
+              编辑
+            </el-button>
+            <el-button
+              v-if="canSignedArchive(row)"
+              link
+              type="success"
+              :loading="busyId === row.id"
+              @click="archiveContract(row)"
+            >
+              归档
+            </el-button>
           </template>
         </el-table-column>
         <template #empty>
@@ -264,15 +458,7 @@ onMounted(load);
     <el-dialog v-model="filterOpen" title="高级筛选" width="620px">
       <el-form label-position="top">
         <el-row :gutter="14">
-          <el-col :span="8">
-            <el-form-item label="合同来源">
-              <el-select v-model="filters.source" clearable placeholder="全部来源">
-                <el-option label="系统内创建" value="internal" />
-                <el-option label="外部登记" value="external" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="8">
+          <el-col :xs="24" :sm="8">
             <el-form-item label="分组">
               <el-select v-model="filters.group_name" clearable placeholder="全部分组">
                 <el-option label="未分组" value="__none__" />
@@ -280,24 +466,24 @@ onMounted(load);
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col :xs="24" :sm="8">
             <el-form-item label="合同类型">
               <el-select v-model="filters.contract_type" clearable placeholder="全部类型">
                 <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col :xs="24" :sm="8">
             <el-form-item label="结束日期从">
               <el-date-picker v-model="filters.date_from" type="date" value-format="YYYY-MM-DD" placeholder="开始" style="width: 100%" />
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col :xs="24" :sm="8">
             <el-form-item label="结束日期至">
               <el-date-picker v-model="filters.date_to" type="date" value-format="YYYY-MM-DD" placeholder="结束" style="width: 100%" />
             </el-form-item>
           </el-col>
-          <el-col :span="8">
+          <el-col :xs="24" :sm="8">
             <el-form-item label="排序方式">
               <el-select v-model="filters.sort">
                 <el-option v-for="s in sorts" :key="s.value" :label="s.label" :value="s.value" />
@@ -307,15 +493,101 @@ onMounted(load);
         </el-row>
       </el-form>
       <template #footer>
-        <el-button @click="resetFilters">清空条件</el-button>
+        <el-button @click="resetFilters">重置</el-button>
         <el-button @click="filterOpen = false">取消</el-button>
         <el-button type="primary" @click="applyFilters">应用筛选</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="importOpen" title="批量导入合同" width="680px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="上传 .xlsx / .csv，或粘贴带表头的 CSV 文本；每行独立校验，失败行不影响其他行。"
+        style="margin-bottom: 14px"
+      />
+      <div class="import-actions">
+        <el-button plain @click="downloadImportTemplate">
+          <el-icon><Download /></el-icon> 下载导入模板
+        </el-button>
+        <span class="tool-hint">表头需包含「标题」「相对方」，其余列可选</span>
+      </div>
+      <el-upload
+        drag
+        :auto-upload="false"
+        :limit="1"
+        accept=".xlsx,.csv"
+        :on-change="onImportFileChange"
+        :on-remove="onImportFileRemove"
+        style="margin-bottom: 12px"
+      >
+        <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
+        <div class="el-upload__text">将文件拖到此处，或<em>点击选择文件</em></div>
+        <template #tip>
+          <div class="el-upload__tip">支持 .xlsx / .csv（UTF-8），单次最多 500 条</div>
+        </template>
+      </el-upload>
+      <el-input
+        v-model="importCsv"
+        type="textarea"
+        :rows="4"
+        :disabled="!!importFile"
+        placeholder="或粘贴 CSV 内容（第一行为表头），例如：&#10;标题,合同类型,相对方,金额,币种,开始日期,结束日期&#10;示例合同,技术服务,示例公司,10000,CNY,2026-01-01,2026-12-31"
+      />
+
+      <div v-if="importResult" class="import-result">
+        <div class="import-summary">
+          <el-tag type="info">共 {{ importResult.total }} 条</el-tag>
+          <el-tag type="success">成功 {{ importResult.created }} 条</el-tag>
+          <el-tag v-if="importResult.failed" type="danger">失败 {{ importResult.failed }} 条</el-tag>
+        </div>
+        <el-table
+          v-if="importResult.failed"
+          :data="importResult.items.filter((item) => !item.ok)"
+          size="small"
+          border
+          max-height="260"
+        >
+          <el-table-column prop="row" label="行号" width="70" />
+          <el-table-column prop="title" label="标题" min-width="130" show-overflow-tooltip />
+          <el-table-column label="失败原因" min-width="240">
+            <template #default="{ row }">{{ (row.errors || []).join("；") }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <template #footer>
+        <el-button @click="importOpen = false">关闭</el-button>
+        <el-button type="primary" :loading="importBusy" @click="submitImport">确认导入</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.filter-source { width: 145px; }
+.signed-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.signed-stat {
+  background: #fff;
+  border: 1px solid var(--app-line);
+  border-radius: 14px;
+  box-shadow: var(--app-shadow);
+  padding: 12px 14px 10px;
+  border-top: 3px solid #10b981;
+}
+.signed-stat.is-warn { border-top-color: #f59e0b; }
+.signed-stat.is-wide { grid-column: span 2; }
+.signed-stat-value { font-size: 20px; font-weight: 760; letter-spacing: -0.02em; line-height: 1.2; }
+.signed-stat-label { font-size: 12px; color: var(--app-muted); font-weight: 600; margin-top: 3px; }
+@media (max-width: 640px) {
+  .signed-stat.is-wide { grid-column: span 1; }
+}
 .filter-bar {
   display: flex;
   flex-wrap: wrap;
@@ -339,5 +611,23 @@ onMounted(load);
   justify-content: space-between;
   padding: 12px 16px;
   border-top: 1px solid var(--app-line-soft);
+}
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.import-result {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--app-line);
+}
+.import-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 </style>

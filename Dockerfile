@@ -11,9 +11,19 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    PDF_CONVERTER=auto
 
 WORKDIR /app
+
+# A real layout engine is what makes Word -> PDF faithful: LibreOffice prints
+# the filled DOCX, so tables, images and run formatting survive. The CJK fonts
+# are mandatory — without them Chinese text renders as empty boxes.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libreoffice-writer \
+      fonts-noto-cjk \
+      fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

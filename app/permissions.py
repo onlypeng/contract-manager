@@ -4,14 +4,15 @@ from functools import wraps
 from flask import abort, flash, g, redirect, request, session, url_for
 
 from .db import get_db
+from .permission_catalog import has_permission
 
 
 def current_user():
     """Return the logged-in user row (cached per request) or ``None``.
 
     The JSON API authenticates with a bearer token and stores the resolved row
-    on ``g._api_user``; the legacy Jinja UI still uses the session cookie. Both
-    paths land here so every permission helper works unchanged.
+    on ``g._api_user``. A session cookie is also accepted for compatibility, so
+    every permission helper works unchanged.
     """
     if not hasattr(g, "_current_user"):
         user = getattr(g, "_api_user", None)
@@ -23,10 +24,6 @@ def current_user():
                 ).fetchone()
         g._current_user = user
     return g._current_user
-
-
-def inject_current_user():
-    return {"current_user": current_user()}
 
 
 def login_required(view):
@@ -82,11 +79,13 @@ def can_view_contract(user, contract):
         return True
     if can_manage_contract(user, contract):
         return True
-    # Anyone assigned to an approval node of this contract may view it.
+    # Anyone assigned to an approval node of this contract may view it, except
+    # approvers who transferred the node away (they no longer act on it).
     node = get_db().execute(
         """SELECT 1 FROM approval_node n
              JOIN approval_instance i ON n.instance_id = i.id
-            WHERE i.contract_id = ? AND n.approver_id = ? LIMIT 1""",
+            WHERE i.contract_id = ? AND n.approver_id = ?
+              AND n.result != 'transferred' LIMIT 1""",
         (contract["id"], user["id"]),
     ).fetchone()
     if node:
@@ -103,6 +102,8 @@ def can_edit_contract(user, contract):
     # admin/legal. This mirrors the file-level guards and the product contract.
     if contract["status"] in ("archived", "terminated"):
         return False
+    if not has_permission(get_db(), user, "contract_edit"):
+        return False
     if user["role"] in ("admin", "legal"):
         return True
     if not can_manage_contract(user, contract):
@@ -111,7 +112,8 @@ def can_edit_contract(user, contract):
         return True
     # External contracts are registered already signed; allow managers to
     # correct their recorded dates/group until the contract is archived.
-    return (contract["source"] == "external"
+    # Signed-entry contracts behave the same way (entered already executed).
+    return (contract["source"] in ("external", "signed")
             and contract["status"] in ("approved", "signed"))
 
 
@@ -163,7 +165,7 @@ def visible_contract_where(user):
         conditions.append(
             "c.id IN (SELECT i.contract_id FROM approval_instance i "
             "JOIN approval_node n ON n.instance_id = i.id "
-            "WHERE n.approver_id = ?)"
+            "WHERE n.approver_id = ? AND n.result != 'transferred')"
         )
         params.append(user["id"])
     else:

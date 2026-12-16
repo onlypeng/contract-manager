@@ -1,0 +1,391 @@
+# 轻量合同管理系统（Contract Hub）
+
+一套面向中小团队的合同全生命周期管理系统：从模板制作、合同起草、审批、盖章件归档，到台账查询、收付款计划、补充协议、提醒与审计，全部在一个 Vue 单页应用中完成。后端使用 Flask + SQLite，不依赖外部数据库；Word → PDF 优先交给本机 WPS / LibreOffice，保证预览、打印、归档三者版式一致。
+
+---
+
+## 1. 快速开始
+
+### 1.1 本地开发
+
+```bash
+# 后端依赖
+python -m pip install -r requirements.txt
+
+# 前端依赖与构建
+cd web
+npm install
+npm run build
+cd ..
+
+# 启动服务（默认 http://localhost:8000）
+python wsgi.py
+```
+
+开发前端时可另开终端执行 `npm run dev`，通过 Vite 代理访问后端；生产/本地一键运行请直接读取 `web/dist`。
+
+首次启动会在空库中**只创建 admin 账号**：
+
+- 用户名：`admin`
+- 默认密码：`Admin@123`
+- 可用环境变量 `ADMIN_PASSWORD` 覆盖默认密码
+- 如需法务/业务/财务/观察员演示账号，可在容器内执行 `python seed.py`
+
+> 登录后请立即在「修改密码」中更换默认密码。
+
+### 1.2 Docker Compose
+
+```bash
+# 本地构建
+docker compose up -d --build
+
+# 生产：拉取 GHCR 镜像（先 cp .env.example .env 并填写 SECRET_KEY）
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+```
+
+`docker-compose.gotenberg.yml` 提供独立转换服务的示例；设置 `GOTENBERG_URL` 后，Word → PDF 会优先交给 Gotenberg（要求 8.32.0 以上）。
+
+### 1.3 关键环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `SECRET_KEY` | 开发用随机串 | 生产环境必须替换为强随机字符串；`PRODUCTION=1` 时仍为占位值会拒绝启动 |
+| `PRODUCTION` | `0` | 设为 `1` 启用生产防呆（拒绝默认/占位 SECRET_KEY）；`docker-compose.prod.yml` 已默认设置 |
+| `LOG_FORMAT` | `text` | 设为 `json` 输出结构化 JSON 日志（便于采集） |
+| `LOG_LEVEL` | `INFO` | 根日志级别 |
+| `DATABASE_PATH` | `data/app.db` | SQLite 数据库路径 |
+| `UPLOAD_FOLDER` | `uploads/` | 模板、正文、附件、印章存储目录 |
+| `CONTRACT_ARCHIVE_LOCATION` | `合同档案（纸质原件）` | 全公司统一的合同纸质原件存放位置（不按用户/部门区分），修改后启动时自动同步到全部合同记录 |
+| `ADMIN_PASSWORD` | 空（使用 `Admin@123`） | 首次启动时 admin 密码 |
+| `SEED_AUTO` | `1` | 设为 `0` 则完全禁用首次建号 |
+| `PDF_CONVERTER` | `auto` | `auto` / `wps` / `libreoffice` / `word` / `gotenberg` / `builtin` |
+| `GOTENBERG_URL` | 空 | 外部转换服务地址 |
+| `SCHEDULER_ENABLED` | `1` | 多 worker 时只在一个实例开启定时扫描 |
+| `DAILY_SCAN_HOUR` / `DAILY_SCAN_MINUTE` | `9` / `0` | 每日到期提醒扫描时间 |
+
+合同纸质原件的「存放位置」现在全公司统一（`CONTRACT_ARCHIVE_LOCATION`，默认「合同档案（纸质原件）」），不再按创建人的个人默认位置或「部门 / 姓名」生成；用户管理中已移除个人默认存放位置设置，历史合同记录在启动迁移时会统一改写为该目录。
+
+邮件/SMTP 与本公司信息均从后台页面写入数据库，不依赖环境变量；`.env.example` 中的 SMTP 变量仅作为从未保存过设置时的兜底默认值。启用邮件提醒：在「系统设置 → 邮件设置」勾选启用、填好 SMTP 主机/端口/账号与收件人并保存；每日扫描（默认 9:00，服务启动时也会扫一次）会把当天新生成的到期/待盖章提醒汇总成一封邮件发出，发送成功后提醒标记为已发送，不会重复投递。465 端口走隐式 SSL，其他端口可按需开启 STARTTLS。可用 `python test_email_reminder.py` 做端到端自测（内置本地 SMTP 捕获服务，无需外部邮箱）。
+
+---
+
+## 2. 功能模块
+
+| 模块 | 入口 | 能力 |
+| --- | --- | --- |
+| 工作台 | `/` | 合同数量、金额、到期与待办概览，图表看板 |
+| 合同台账 | `/contracts` | 统一台账（按「来源」区分系统内创建 / 外部登记 / 已签录入）：多条件筛选（来源/状态/关键词）、全文检索（含正文/备注，FTS5 trigram + LIKE 回退）、排序、Excel 导出、批量导入（.xlsx/.csv，逐行校验）、状态流转、非本人合同授权管理；来源=已签录入时显示已签概览统计，已签合同行可直接编辑/归档 |
+| 已签合同录入 | `/signed-contracts/new`、`/contracts?source=signed` | 双方已签字盖章合同的补录：多页扫描件上传（必填）、直接进入「已签署」（免审批）；已签合同深度并入合同台账，靠「来源=已签录入」筛选区分（原 `/signed-contracts` 自动跳转 `/contracts?source=signed`）；与「外部登记」区分（后者仅对方盖章，需我方审批） |
+| 新建/编辑合同 | `/contracts/new`、`/contracts/:id/edit` | 基本信息、模板填写、正文预览/打印/下载、电子章、归档信息；移动端动态表格以卡片式逐行编辑 |
+| 合同续期 | `/contracts/:id/renew` | 复用原合同信息与模板值自动预填新周期，全部可手动覆盖；保存后走完整审批流程，记录续签来源与续签记录 |
+| 外部合同登记 | `/contracts/external/new` | 对方盖章合同拍照/扫描上传（必填，可多页 PDF/图片），强制签订日期与到期日期；登记后可保存草稿或直接提交「外部合同审批」流程 |
+| 我的待办 | `/approvals` | 审批通过/驳回/转交，勾选多条批量通过，待办红点与未读提醒 |
+| 通知中心 | `/notifications` | 审批完成通知、待办提醒、已读状态 |
+| 分组管理 | `/groups`、`/groups/summary` | 合同分组主数据、分组汇总统计 |
+| 相对方管理 | `/counterparties` | 客商档案、税号、开户行、联系人，自动回填模板变量 |
+| 模板管理 | `/templates` | 上传/替换/停用 DOCX、DOC、PDF 模板，识别字段与必填项；支持在线预览原始模板（排版引擎转 PDF，无 WPS/LibreOffice 时用内置渲染兜底），可新窗口打开或下载预览 PDF |
+| 模板制作说明 | `/templates/guide` | 占位符规范、动态表格、PDF 表单域、固定变量、常见问题 |
+| 组织管理 | `/admin/users`、`/admin/departments`、`/admin/positions` | 用户与角色、部门管理、岗位管理（组织与权限配置） |
+| 审批流程 | `/admin/flows` | 可视化审批流程设计、节点规则与启停 |
+| 公司信息 | `/admin/company` | 本公司主体资料与电子章（供模板固定变量使用） |
+| 系统设置 | `/admin/*` | 数据字典、邮件设置、操作日志 |
+
+合同详情内还包含收付款计划、补充协议、正文版本历史（独立「正文版本」页签，可查看/下载每个草稿，审批通过的版本标记为「已定版」）、附件与盖章件管理。
+
+### 2.1 角色、部门、岗位与精细权限
+
+角色分为 `admin`、`legal`、`business`、`approver`、`viewer`。权限判定集中在 `app/permissions.py`、`app/permission_catalog.py` 与 `app/api/_helpers.py`：
+
+- 合同创建人、被授权管理人可编辑对应合同；数据可见范围沿用原规则（管理员/法务可见全部，业务/只读可见本部门及本人，审批人可见其审批过的合同）
+- 角色默认权限作为基线（保持原有行为）：管理员拥有全部权限；法务具备合同与主数据维护权限；业务发起人可新建/编辑/提交/续期等；审批人可审批与导出；只读仅可查看与导出
+- **组织与岗位层级**：部门是树形结构（上级/下级部门）；归属某部门的岗位适用于**该部门及其全部下级部门**，留空为通用岗位（适用于所有部门）；用户选岗时仅显示「本部门岗位 + 上级部门岗位 + 通用岗位」，切换部门自动清空不兼容岗位，后端保存时按部门树校验；修改岗位所属部门时若名下用户不在新部门子树内会被阻止（422）；部门列表按树序返回并带 `depth` 供前端缩进展示；删除部门时其岗位随迁移目标调整或转为通用岗位；部门负责人审批节点在本部门无负责人时**沿部门树向上查找**最近的有效负责人，找不到时才回退任意负责人/管理员
+- **权限链路（优先级依次提高）**：角色默认 → **上级部门规则 → 本部门规则**（部门规则沿部门树自上而下继承叠加，下级部门可覆盖上级）→ 岗位规则 → **个人特例**。「允许」授予权限，「禁止」收回权限（可覆盖前层已授予的同一权限）；停用岗位后其规则不再生效；用户编辑弹窗可配置「个人权限特例」（最高优先级）
+- **岗位管理（组织管理 → 岗位管理）**：可新增岗位（名称、编码、所属部门、说明、排序、状态、权限规则），支持按部门筛选、权限规则明细查看；删除被用户引用的岗位会被阻止
+- **系统管理职能按岗位配置**：系统维护权限（用户维护/部门维护/岗位维护/流程维护/公司维护/数据字典/邮件设置/操作日志查看及对应菜单）与业务权限同属一个目录，任何岗位或部门规则都可以授予或禁止它们；预置通用岗位「**系统管理员**」（code `SYS_ADMIN`，权限包含上述系统管理菜单与按钮及工作台/通知入口），初始化/迁移时自动创建并绑定 `admin` 账号；`admin` 角色默认权限仅作为超级管理员兜底，普通用户挂上系统管理员岗位即可执行系统维护（无需 `role=admin`）；顶部账号下拉显示当前岗位名称
+- **精细权限目录**（共 3 组 45 项）：菜单权限（18）、合同操作（16）、基础数据与系统管理（11）
+- **权限透明化**：用户列表「权限」可查看最终权限及每项来源（角色默认 / 上级部门允许 / 上级部门禁止 / 部门允许 / 部门禁止 / 岗位允许 / 岗位禁止 / 个人允许 / 个人禁止）以及部门链路；编辑用户时可「预览最终权限」（含未保存改动，部门规则按上级→本部门继承后叠加）；接口 `GET /api/admin/users/<id>/permissions` 与 `POST /api/admin/permissions/preview`
+- **前后端一致**：`/api/meta/bootstrap` 返回 `permissions.menus` 与 `permissions.can_*` 权限位驱动侧边菜单、页面按钮显隐；后端接口通过 `api_permission_required(...)` 做同样的权限校验，隐藏按钮的同时接口不可绕过
+- 部门管理与岗位管理页面均内置同一套「继承 / 允许 / 禁止」权限选择器（`web/src/components/PermissionPicker.vue`）
+- 所有关键操作写入 `operation_log`
+
+前端菜单根据 `/api/meta/bootstrap` 返回的 `permissions.menus` 动态显示。
+
+---
+
+## 3. 技术架构
+
+```text
+浏览器 (Vue 3 + Vite + Element Plus)
+        │  JSON API / Bearer Token
+        ▼
+Flask app (app/create_app)
+        ├── app/api/*           REST 接口（统一 ok/fail 响应）
+        ├── app/db.py           SQLite 连接、幂等迁移、字典与初始账号
+        ├── app/template_fields.py  占位符解析、字段发现、DOCX 填充
+        ├── app/table_fields.py     DOCX 动态表格行展开
+        ├── app/docx_blocks.py      DOCX 段落/表格块解析（保真回退路径）
+        ├── app/docx_to_pdf.py      WPS / LibreOffice / Gotenberg / Word 转换链
+        ├── app/contract_body.py    正文 PDF 生成、归档、审批定版
+        ├── app/search.py           合同全文检索（FTS5 trigram 索引 + 同步触发器）
+        ├── app/flow_rules.py       审批流会签/或签与条件节点求值
+        ├── app/permission_catalog.py 菜单/按钮权限目录与角色-部门树-岗位-个人权限解析
+        ├── app/org_hierarchy.py    部门树遍历、上级继承、岗位适用子树与负责人向上查找
+        ├── app/logging_config.py   文本 / JSON 结构化日志配置
+        ├── app/seal.py             本公司电子章定位与盖章
+        └── app/reminders.py       到期/待盖章扫描与邮件提醒
+```
+
+- **前端**：Vue 3 `<script setup>`、vue-router、Element Plus；主题变量集中在 `web/src/styles.css`；顶部多开页签导航（`web/src/tabs.js`，会话级持久化，首页固定，可同时打开多个合同详情并支持关闭当前/其他/全部）。
+- **后端**：Flask Blueprint + JWT；无 ORM，直接使用 `sqlite3`，WAL 模式。
+- **鉴权吊销**：JWT 携带 `ver`，与 `user.token_version` 比对；退出登录、修改/重置密码、禁用或编辑用户时递增版本，旧令牌立即失效。
+- **文档引擎**：DOCX 原样替换 + 真实排版引擎转 PDF；内置 PDF 渲染器作为无 WPS/LibreOffice 时的保底。
+- **缓存/会话**：无 Redis；登录态由 JWT 保存在前端，未读数前端轮询 `/api/notifications/unread-count`。
+
+### 3.1 目录说明
+
+```text
+app/                 后端业务代码
+app/api/             REST Blueprint，按业务域拆分
+app/*.py             业务函数层（被 API 复用，含旧模块名但均为现行依赖）
+web/src/             前端源码：views 页面、layout 布局、api 封装、主题样式
+web/dist/            构建产物，Flask 直接托管
+data/                SQLite 数据库（持久化卷）
+uploads/             模板、正文 PDF、附件、电子章（持久化卷）
+tests/               pytest 单元测试（纯函数：工具、检索、流程规则、模板变量、配置安全）
+test_e2e_*.py        端到端测试（冒烟/审批/安全/流程规则/批量操作），隔离临时库
+test_e2e_authz_regression.py  越权回归测试（覆盖 API_SECURITY_AUDIT.md 全部 H/M/L 项）
+test_e2e_prelaunch_fixes.py   上线前全检修复回归（组转交/职责分离/公司信息最小化/CSP 等）
+test_email_reminder.py / test_backup_restore.py   邮件与备份恢复演练
+backup.sh / restore.sh   在线备份与校验恢复脚本
+```
+
+---
+
+## 4. 核心操作逻辑
+
+### 4.1 合同生命周期
+
+```text
+草稿 draft ──提交──▶ 审批中 approving ──全部通过──▶ 已通过 approved
+   │                      │                         │
+   │                      └──驳回──▶ 草稿            ├──上传盖章件──▶ 已签署 signed
+   └──直接登记（外部合同）                           ├──归档──▶ 已归档 archived
+                                                    └──终止──▶ 已终止 terminated
+```
+
+- 提交审批时按合同类型解析 `approval_flow`，逐节点创建 `approval_node`
+- **外部合同审批**：对方盖章的合同经拍照/扫描上传登记（`source='external'`，盖章件必填且支持多页：主合同 + `page2…` 续页）；登记状态为草稿，提交后匹配 `approval_flow.source='external'` 的专属流程（默认为「业务部门复核 → 法务审核 → 管理员终审」，可在「审批流程」中编辑/停用）。审批通过后直接变为「已签署」（保留登记时的签订日期与签署人）；驳回回到草稿，可修改信息/补传扫描件后重新提交。停用外部流程时回退到对应合同类型 / default 流程
+- **已签订合同录入**：双方已签字盖章完成的合同（纸质或系统外签署）深度并入合同台账，靠「**来源 = 已签录入**」筛选区分（`/contracts?source=signed`，原 `/signed-contracts` 自动跳转；`source='signed'`）：录入时强制上传已签署扫描件/照片（多页同样存为 `main`/`pageN`），填写签订日期与到期日期后**直接保存为「已签署」**、不创建审批实例；登记人及管理/法务可继续编辑基本信息（含签署人）、补传文件、归档或终止，台账行内直接提供编辑/归档操作，筛选已签来源时显示已签概览统计。台账「来源」筛选新增「已签录入」，导出列同步标识
+- **合同续期**：状态为已通过 / 已签署 / 已归档的合同可在详情页点击「续期」进入 `/contracts/:id/renew`。编辑器自动复用原合同的标题（加「（续签）」后缀）、类型、相对方、金额、币种、部门、分组、备注、模板及模板已填值，并按原期限推算新周期（新开始日期 = 原到期日次日，到期日保持原合同时长，签订日期默认当天）；以上全部可手动修改覆盖。保存后创建为普通系统内合同并记录 `renewed_from_id`，提交时走**合同类型对应的完整审批流程**（不因原合同来源而简化）；原合同与续期合同详情互相展示「续签来源 / 续签记录」，台账列表标题旁标记「续签」；续期合同仍可再次续期形成续期链
+- 节点支持会签/或签（`sign_mode`: `single` / `or` / `and`）与条件门（按金额、类型等字段比较决定是否启用该节点）；或签任一人通过即流转，会签需全部通过
+- 待办页可勾选多条「批量通过」；即使流程中有多条待办，每条独立校验，已流转的会自动跳过
+- 审批通过后调用 `freeze_contract_body()`，把当前正文 PDF 标记为定版；之后重新生成会产生新版本
+- 审批完成可选择站内通知接收人及外部邮箱，通知写入 `notification`，待办提醒按节点去重
+- 合同台账「批量导入」支持 .xlsx / .csv，或粘贴带表头的 CSV；逐行独立校验，失败行带原因返回且不影响其他行；提供导入模板下载
+
+### 4.2 模板填写与正文生成
+
+1. 上传模板 → `parse_document()` 抽取段落 → `extract_fields_from_paragraphs()` 发现 `{{字段}}`
+2. PDF 额外读取 AcroForm 表单域；DOCX 额外读取 `{{表格:...}}` 标记行
+3. `/templates/:id/fields` 统一返回字段清单，前端生成输入框、下拉框、日期框或表格编辑器
+4. 创建合同时，用户值与固定变量（本公司/相对方/合同信息）在后端合并；**用户显式输入优先，包括空值**
+5. `render_filled_docx()` 在 DOCX XML 中替换占位符并展开表格行 → `convert_docx()` 调 WPS/LibreOffice 生成 PDF
+6. 预览、打印、下载 PDF、归档正文全部复用 `generate_body_pdf()` 这一条路径
+
+### 4.3 预览与打印
+
+前端只保留两个统一方法：
+
+- `previewDocument(kind)`：`kind=source` 预览原始模板（占位符保留）；`kind=filled` 预览填写后的合同正文
+- `printDocument(kind)`：后端把对应 PDF 逐页栅格化为 150 DPI PNG，嵌入带 `@page A4` 的 HTML，页面加载后自动唤起打印
+
+这样避免浏览器内置 PDF viewer 跨窗口 `window.print()` 打错页面的问题；打印内容与 WPS 打开样式一致。
+
+### 4.4 数据模型概览
+
+主要表：
+
+- 主数据：`user`、`department`、`contract_group`、`counterparty`、`dict_type`、`dict_entry`
+- 模板：`contract_template`（含 `required_fields`）
+- 合同：`contract`（含 `template_values`、`seal_enabled`、`source`、`group_name`）、`contract_file`、`contract_manager`
+- 扩展：`contract_payment`、`contract_supplement`
+- 审批：`approval_flow`、`approval_flow_node`、`approval_instance`、`approval_node`
+- 通知与提醒：`notification`、`reminder`
+- 系统：`app_settings`、`operation_log`、`contract_sequence`
+
+所有迁移在 `app/db.py::init_db()` 中幂等执行；老库的自由文本部门/分组/相对方会自动导入主数据表。
+
+---
+
+## 5. 模板制作规范
+
+### 5.1 普通占位符
+
+在 Word/WPS 中用双大括号标记需要填写的位置：
+
+```text
+合同编号：{{合同编号}}
+乙方：{{相对方名称}}
+服务内容：{{服务内容}}
+```
+
+- 同一字段出现多次只需填一次
+- 字段名不要包含大括号；建议中文、简洁、见名知意
+- 字段名含「日期/时间」→日期选择器；含「金额/数量/天数」→数字框；含「内容/说明/条款」→多行文本
+- 固定变量由系统自动填充：`本公司名称`、`相对方名称`、`合同编号`、`合同金额`、`签订日期` 等 26 个，完整清单见「模板制作说明」页面
+- 自动填充值可手动覆盖，覆盖后不再随档案自动更新，点「还原」恢复
+
+### 5.2 动态表格（DOCX）
+
+服务清单、付款计划等需要按实际情况增减行的表格，使用**标记行**：
+
+1. 在 Word 表格中做好表头和一行示例数据行
+2. 在重复行任意单元格写入 `{{表格:表格名}}`，例如 `{{表格:服务明细}}`
+3. 该行每个单元格写入 `{{列:列名}}`，例如 `{{列:服务内容}}`、`{{列:数量}}`
+4. 也可省略「列:」直接写 `{{服务内容}}`，但不能与固定变量同名
+5. 上传模板后，「模板管理 → 字段」会显示「动态表格」及其列；创建合同时出现可增删行的表格编辑器
+
+示例：
+
+| 服务内容 | 数量 | 单价 |
+| --- | --- | --- |
+| `{{列:服务内容}}{{表格:服务明细}}` | `{{列:数量}}` | `{{列:单价}}` |
+
+渲染时标记行会被数据行替换，列宽、边框、字体、对齐方式全部保留；标记本身不会出现在最终合同中。
+
+> 动态表格目前仅 DOCX 模板支持。DOC / PDF 模板中的静态表格仍会原样保留，但不能自动增删行。系统下载的 DOCX 示例模板已包含一张「服务明细」动态表格。
+
+### 5.3 PDF 表单域
+
+文字版 PDF 可用 Acrobat / LibreOffice Draw 添加文本框、下拉框；字段名会成为模板字段，下拉选项自动读取。签名字段不识别。填写值显示在打印预览与下载 DOCX 末尾的「表单填写内容」区，不写回原 PDF，避免中文字体乱码。
+
+### 5.4 格式与保真
+
+- **DOCX**：推荐格式。替换在原始 XML 上完成，字体、颜色、列宽、图片、页眉页脚、表格均保留；WPS 可用时由 WPS 转 PDF
+- **DOC**：Word 97-2003，解析文本后重建 DOCX；复杂版式会丢失
+- **PDF**：必须为文字版；扫描件无文字层，无法识别
+- 上传时会校验文件头与扩展名一致，单文件上限 20 MB
+
+---
+
+## 6. 界面主题
+
+主题在 `web/src/styles.css` 中统一定义，Element Plus 变量由同一组色板覆盖：
+
+| 变量 | 色值 | 用途 |
+| --- | --- | --- |
+| `--app-primary` | `#4f46e5` | 主按钮、激活菜单、强调色 |
+| `--app-primary-dark` | `#3730a3` | 悬浮/按下态 |
+| `--app-primary-soft` | `#eef2ff` | 浅底、代码块、激活背景 |
+| `--app-bg` | `#f4f6fb` | 页面背景 |
+| `--app-surface` | `#ffffff` | 卡片、表格、面板 |
+| `--app-ink` | `#162033` | 主文字 |
+| `--app-ink-soft` | `#475569` | 次级文字 |
+| `--app-muted` | `#8492a8` | 提示文字 |
+| `--app-line` | `#e5eaf2` | 边框 |
+| `--app-warn-bg/line/ink` | `#fff8ec` / `#ffe4b8` / `#92610a` | 提示框统一配色 |
+
+字体栈：`Inter, -apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif`。卡片圆角 16px，控件圆角 10px，带轻阴影。页面标题统一为「页面名 · 轻量合同管理系统」，侧边栏品牌为「合同管理 / CONTRACT HUB」。
+
+**命名与布局规范**
+
+- 菜单名与页面标题保持一致，统一为简洁名词（工作台 / 合同台账 / 待办审批 / 通知中心 / 分组管理 / 相对方管理 / 模板管理 / 组织管理 / 审批流程 / 公司信息 / 系统设置），动作页使用「动词+对象」（新建合同、外部合同登记、录入已签合同、编辑合同、流程设计）。组织与流程配置（用户、部门、岗位）归入「组织管理」，审批流程与公司信息为一级入口；「系统设置」只保留数据字典、邮件设置、操作日志；已签合同深度合并进合同台账，不再单独占菜单或分页签，统一以「来源」字段（系统内创建 / 外部登记 / 已签录入）区分并在筛选栏直接可选。
+- 侧边导航折叠按钮位于侧栏右边缘（小圆形箭头）：收起为图标栏、再次点击展开，展开态点击同一按钮即可收起（含移动端覆盖层）；导航过窄时可滚动。
+- 所有列表/表单页统一使用 `.page-heading`（左侧 `page-title` + `page-subtitle`，右侧 `page-actions`）；副标题统一为「功能定位 · 操作提示」的句式。合同详情页使用 `.detail-hero` 作为详情头，保持同一视觉体系。
+- 按钮文案统一：列表主操作为「新建 XX / 录入 XX / 上传模板」；导出为「导出 Excel」；筛选区重置为「重置」；表单底部为「保存草稿 / 保存并提交审批 / 保存修改 / 保存并查看」；弹窗确认动作为「确认 XX」（确认上传、确认保存、确认删除、确认终止等），弹窗内常规表单提交为「保存」。
+
+**多开页签导航**
+
+- 位置：固定吸附在顶部栏（`.app-header`）正下方，独立一行，横向滚动，移动端自适应。
+- 行为：访问新路由自动打开页签（同路径复用，多份合同详情各自独立成签）；点击切换、点 × 关闭；右上角菜单支持「关闭其他页签 / 关闭全部页签」；工作台为固定页签不可关闭。页签标题使用路由标题，合同详情/编辑页加载后更新为「合同编号 · 标题」；打开状态保存在 `sessionStorage`，刷新后恢复。
+
+新增页面或组件时请复用上述变量，避免写死主题色；只有语义色（成功绿、危险红、警告橙）可按 Element Plus 语义使用。
+
+---
+
+## 7. API 约定
+
+- 基址 `/api`，认证头 `Authorization: Bearer <token>`
+- 成功响应：`{ "data": ..., "message": "..." }`；失败：`{ "error": "...", "errors": [...] }`
+- 接口按域划分：`auth`、`meta`、`dashboard`、`contracts`、`approvals`、`notifications`、`groups`、`counterparties`、`templates`、`files`、`payments`、`supplements`、`admin/*`
+- 批量与扩展接口：`POST /api/contracts/batch-import`（xlsx/csv/粘贴 CSV）、`GET /api/contracts/import-template`、`POST /api/approvals/batch-approve`、`POST /api/auth/logout`（吊销当前令牌）、`POST /api/contracts/signed`（已签合同录入，multipart）、`GET /api/contracts/signed/summary`（已签合同概览统计）
+- 权限与岗位接口：`GET/POST /api/positions`、`PUT/DELETE /api/positions/<id>`、`POST /api/positions/<id>/toggle`；岗位支持 `department_id`（留空为通用岗位，指定部门后适用于该部门及其下级部门）；初始化自动创建 `SYS_ADMIN`「系统管理员」岗位并绑定未设岗位的 admin 账号；部门的 `permissions` 字段随 `POST/PUT /api/departments` 保存，部门规则沿部门树自上而下继承（`GET /api/departments` 按树序返回并带 `depth`）；`POST /api/admin/users` 按部门树校验岗位是否适用于所选部门；用户的 `position_id` 与个人规则 `permissions` 随 `POST/PUT /api/admin/users` 保存；`GET /api/admin/users/<id>/permissions` 返回最终权限、逐项来源与 `department_path`；`POST /api/admin/permissions/preview` 可对假设的角色/部门（含继承链）/岗位/规则进行权限预演；`GET /api/meta/bootstrap` 返回 `permission_catalog`、`user.position_name` 与按角色/部门树/岗位/个人计算后的 `permissions`；审批节点的 `department_manager` 解析沿部门树向上查找最近的有效负责人；`GET /api/settings/company` 的 `can_manage` 由 `company_manage` 权限键决定
+- `GET /api/meta/bootstrap` 一次性返回当前用户、权限、字典、部门、分组、相对方、模板、公司信息，减少首屏请求
+- `GET /api/templates/pdf-engine` 可查看当前转换引擎、平台与中文字体检测结果
+
+完整路由可用以下命令提取：
+
+```bash
+grep -R "@api_bp\." app/api/*.py
+```
+
+---
+
+## 8. 测试与运维
+
+```bash
+# 全流程冒烟（隔离临时库，不碰 data/app.db）
+python test_e2e_smoke.py
+
+# 审批链路 / 安全令牌 / 审批流规则 / 批量操作 / 外部合同审批 / 已签合同录入 / 合同续期 / 精细权限
+python test_e2e_approval.py
+python test_e2e_security.py
+python test_e2e_flow_rules.py
+python test_e2e_batch.py
+python test_e2e_external.py
+python test_e2e_signed.py
+python test_e2e_renewal.py
+python test_e2e_permissions.py
+python test_e2e_permission_org.py
+python test_e2e_system_position.py
+python test_e2e_org_hierarchy.py
+python test_e2e_template_preview.py
+python test_e2e_archive_location.py
+
+# 安全越权回归 / 上线前全检修复回归
+python test_e2e_authz_regression.py
+python test_e2e_prelaunch_fixes.py
+
+# 邮件提醒与备份恢复演练
+python test_email_reminder.py
+python test_backup_restore.py
+
+# 单元测试（pytest，含覆盖率）
+python -m pytest tests/ -q --cov=app --cov-report=term
+
+# 前端构建
+cd web && npm run build
+```
+
+当前基线：18 个端到端套件共 **664 项**检查全绿，pytest 单元测试 **28 项**通过。
+`.github/workflows/tests.yml` 在 push / PR 时自动运行单元测试、全部 E2E 套件与前端构建。
+
+备份与恢复：
+
+```bash
+./backup.sh                    # 默认打包 data/ 与 uploads/
+./restore.sh backups/contract_20261215_020000.tar.gz   # 恢复到当前目录
+```
+
+`restore.sh` 在覆盖前会先校验 SQLite 完整性，并默认拒绝覆盖已有数据库（需 `FORCE=1`），
+覆盖时会自动把旧库留为 `data/app.pre-restore.db`。如需一并恢复附件，加 `RESTORE_UPLOADS=1`；
+恢复到异地目录用 `TARGET_DIR=/path/to/cm`。上线前请执行一次
+`python test_backup_restore.py` 演练，确认备份可回滚。
+
+排查建议：
+
+- 预览与 WPS 不一致：检查 `/api/templates/pdf-engine` 是否真正启用了 WPS/LibreOffice，Linux 容器需安装 `fonts-noto-cjk`
+- 打印空白或打错页面：确认使用页面内「打印合同」按钮，而不是浏览器 PDF viewer 自带的打印
+- 模板字段识别不到：确认占位符未被 Word 拆成多个 run；PDF 是否为文字版；DOCX 表格标记是否完整
+- 动态表格没展开：确认模板为 DOCX，且表格名与创建合同时填写的表格字段一致
+- 自动填充值不能改：刷新前端构建产物，确认使用包含 `autoOverrides` 修复的版本
+
+---
+
+## 9. 文档与注解约定
+
+- 模块级 docstring 说明「为什么存在」和「边界」；复杂函数注释记录非显然的约束（例如 Vue 响应式陷阱、WPS 误判、PDF 字体子集）
+- API 路由函数注释说明数据来源与副作用；新增接口必须同步补一段端到端校验
+- 用户可见文案统一在 Vue 页面内维护；后端错误消息使用中文，不直接暴露异常堆栈
+- 功能变更时同步更新本 README 与「模板制作说明」页面，保证文档与代码一致

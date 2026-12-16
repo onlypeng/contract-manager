@@ -10,5 +10,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
       DATABASE_PATH: /app/data/app.db
       SCHEDULER_ENABLED: "1"
+      # auto = LibreOffice, then WPS/Word COM, then the built-in renderer.
+      PDF_CONVERTER: ${PDF_CONVERTER:-auto}
       TZ: Asia/Shanghai
     restart: unless-stopped

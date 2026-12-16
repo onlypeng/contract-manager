@@ -67,7 +67,7 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">操作日志</h1>
-        <div class="page-subtitle">共 {{ total }} 条记录 · 覆盖合同、文件、用户与系统设置变更</div>
+        <div class="page-subtitle">操作留痕 · 共 {{ total }} 条记录 · 覆盖合同、文件、用户与系统设置变更</div>
       </div>
     </div>
 

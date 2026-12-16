@@ -1,9 +1,11 @@
 <script setup>
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { api } from "../api";
+import { api, session } from "../api";
 
 const loading = ref(false);
+const perms = computed(() => session.meta?.permissions || {});
+const canManage = computed(() => Boolean(perms.value.can_manage_email));
 const saving = ref(false);
 const testing = ref(false);
 const testRecipient = ref("");
@@ -79,11 +81,11 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">邮件设置</h1>
-        <div class="page-subtitle">配置 SMTP 服务器，用于到期提醒与盖章件催办邮件</div>
+        <div class="page-subtitle">SMTP 邮件配置 · 用于到期提醒与盖章件催办邮件</div>
       </div>
       <div class="page-actions">
-        <el-button :loading="testing" @click="sendTest"><el-icon><Promotion /></el-icon>发送测试邮件</el-button>
-        <el-button type="primary" :loading="saving" @click="save"><el-icon><Check /></el-icon>保存设置</el-button>
+        <el-button v-if="canManage" :loading="testing" @click="sendTest"><el-icon><Promotion /></el-icon>发送测试邮件</el-button>
+        <el-button v-if="canManage" type="primary" :loading="saving" @click="save"><el-icon><Check /></el-icon>保存</el-button>
       </div>
     </div>
 

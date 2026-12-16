@@ -3,3 +3,11 @@ bcrypt>=4.1,<5.0
 APScheduler>=3.10,<4.0
 openpyxl>=3.1,<4.0
 gunicorn>=21.2,<23.0
+pypdf>=7.0,<8.0
+olefile>=0.47,<0.48
+# Embedded-font PDF rendering: embeds a real CJK font so ASCII stays
+# proportional and the output matches Word (no office suite required).
+pymupdf>=1.24,<3.0
+fonttools>=4.50
+# Windows only: drives WPS / Word COM for high-fidelity PDF export
+pywin32>=306,<312; sys_platform == "win32"

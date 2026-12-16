@@ -13,6 +13,8 @@ const busy = ref(false);
 const form = reactive({ name: "", contract_type: "", description: "" });
 
 const types = computed(() => options.value.contract_types || []);
+const perms = computed(() => session.meta?.permissions || {});
+const canManageFlows = computed(() => Boolean(perms.value.can_manage_flows));
 
 async function load() {
   loading.value = true;
@@ -91,10 +93,10 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">审批流程</h1>
-        <div class="page-subtitle">按合同类型配置审批节点；审批人按角色或部门负责人自动指派</div>
+        <div class="page-subtitle">审批流程配置 · 按合同类型或外部来源匹配审批节点，审批人按角色或部门负责人自动指派</div>
       </div>
       <div class="page-actions">
-        <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建流程</el-button>
+        <el-button v-if="canManageFlows" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建流程</el-button>
       </div>
     </div>
 
@@ -102,7 +104,7 @@ onMounted(load);
       type="info"
       :closable="false"
       show-icon
-      title="流程按「合同类型」匹配（default 为兜底流程）。节点按顺序依次审批；停用后新提交的合同将回退到 default 流程。修改流程不影响已发起的审批。"
+      title="流程按「合同类型」匹配（default 为兜底流程）；外部登记合同单独走「外部合同审批」流程（按来源匹配，不区分类型）。节点按顺序依次审批；停用后新提交的合同将回退到 default 流程。修改流程不影响已发起的审批。"
       style="margin-bottom: 14px"
     />
 
@@ -117,8 +119,11 @@ onMounted(load);
         </el-table-column>
         <el-table-column label="适用合同类型" width="170">
           <template #default="{ row }">
-            <code class="mono">{{ row.contract_type }}</code>
-            <el-tag v-if="row.contract_type === 'default'" size="small" type="warning" effect="plain" style="margin-left: 6px">兜底</el-tag>
+            <el-tag v-if="row.source === 'external'" size="small" type="warning" effect="plain">外部合同（全部类型）</el-tag>
+            <template v-else>
+              <code class="mono">{{ row.contract_type }}</code>
+              <el-tag v-if="row.contract_type === 'default'" size="small" type="warning" effect="plain" style="margin-left: 6px">兜底</el-tag>
+            </template>
           </template>
         </el-table-column>
         <el-table-column prop="description" label="说明" min-width="180" show-overflow-tooltip>
@@ -137,9 +142,11 @@ onMounted(load);
         </el-table-column>
         <el-table-column label="操作" width="210" align="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="router.push(`/admin/flows/${row.id}`)">设计流程</el-button>
-            <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
-            <el-button link type="danger" @click="remove(row)">删除</el-button>
+            <el-button link type="primary" @click="router.push(`/admin/flows/${row.id}`)">{{ canManageFlows ? "设计流程" : "查看流程" }}</el-button>
+            <template v-if="canManageFlows">
+              <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+              <el-button link type="danger" @click="remove(row)">删除</el-button>
+            </template>
           </template>
         </el-table-column>
       </el-table>
@@ -153,6 +160,7 @@ onMounted(load);
         <el-form-item label="适用合同类型" required>
           <el-select v-model="form.contract_type" placeholder="请选择" style="width: 100%">
             <el-option label="default（兜底流程）" value="default" />
+            <el-option label="外部合同（全部类型）" value="__external__" />
             <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
           </el-select>
         </el-form-item>
@@ -162,7 +170,7 @@ onMounted(load);
       </el-form>
       <template #footer>
         <el-button @click="dialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="save">创建并配置节点</el-button>
+        <el-button type="primary" :loading="busy" @click="save">创建流程</el-button>
       </template>
     </el-dialog>
   </div>

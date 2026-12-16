@@ -4,24 +4,37 @@ The app exposes two surfaces:
 
 * ``/api/*``  — JSON API used by the Vue single-page application.
 * ``/*``      — the built SPA (``web/dist``) with client-side routing fallback.
-
-Set ``LEGACY_UI=1`` to additionally register the original server-rendered
-blueprints (kept for rollback and for the existing pytest-style smoke checks).
 """
-import json
 import os
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 
-from config import Config
+from config import Config, secret_key_is_insecure
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST_DIR = os.path.join(BASE_DIR, "web", "dist")
 
 
 def create_app(config_class=Config):
-    app = Flask(__name__, template_folder="../templates", static_folder="../static")
+    app = Flask(__name__)
     app.config.from_object(config_class)
+
+    from .logging_config import configure_logging
+    configure_logging(app)
+
+    # Refuse to boot a production deployment signed with a placeholder key.
+    # Local development keeps working with the bundled dev key, but logs a
+    # loud warning so it is hard to miss.
+    if secret_key_is_insecure(app.config["SECRET_KEY"]):
+        if app.config.get("PRODUCTION"):
+            raise RuntimeError(
+                "SECRET_KEY is a default/weak value but PRODUCTION=1. "
+                "Set a strong random SECRET_KEY (e.g. python -c "
+                "\"import secrets;print(secrets.token_hex(32))\") before starting."
+            )
+        app.logger.warning(
+            "SECRET_KEY is a default or weak value; only use this for local development."
+        )
 
     # Make sure persistent directories exist before anything touches them.
     os.makedirs(os.path.dirname(app.config["DATABASE"]) or ".", exist_ok=True)
@@ -31,14 +44,6 @@ def create_app(config_class=Config):
 
     init_db(app)
     app.teardown_appcontext(close_db)
-
-    # Inject `current_user` and dictionary helpers into Jinja templates
-    # (only relevant when the legacy UI is enabled).
-    from .permissions import inject_current_user
-    from .dictionaries import inject_dictionary_helpers
-
-    app.context_processor(inject_current_user)
-    app.context_processor(inject_dictionary_helpers)
 
     # ---- JSON API ------------------------------------------------------
     from .api import api_bp
@@ -69,32 +74,28 @@ def create_app(config_class=Config):
             return jsonify({"error": "上传文件过大（单次上限 20MB）。"}), 413
         return jsonify({"error": "上传文件过大（单次上限 20MB）。"}), 413
 
-    # ---- Legacy server-rendered UI (opt-in) ----------------------------
-    if os.environ.get("LEGACY_UI") == "1":
-        _register_legacy_blueprints(app)
-    else:
-        # The old Jinja routes are gone; keep the redirect target working.
-        @app.after_request
-        def _modal_redirect_signal(response):
-            if (
-                request.args.get("modal") == "1"
-                and request.method in ("POST", "PUT", "PATCH")
-                and response.status_code in (302, 303)
-            ):
-                target = response.headers.get("Location", "")
-                html = (
-                    "<!doctype html><html><body><script>"
-                    "parent.postMessage({type:'cm-modal-success',url:"
-                    + json.dumps(target)
-                    + "}, window.location.origin);"
-                    "</script></body></html>"
-                )
-                return Response(html, mimetype="text/html")
-            return response
-
-    @app.template_filter("short_hash")
-    def short_hash(value):
-        return (value or "")[:16]
+    # ---- Security headers (defence in depth) ---------------------------
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; "
+            "img-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline'; "
+            # No 'unsafe-inline' for scripts: the SPA uses only external
+            # modules. The print page (the one place with inline JS) sets a
+            # per-response CSP carrying a one-time nonce instead.
+            "script-src 'self'; "
+            "font-src 'self' data:; "
+            "connect-src 'self'; "
+            "frame-src 'self' blob:; "
+            "worker-src 'self' blob:; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+        )
+        return response
 
     # ---- SPA -----------------------------------------------------------
     def _spa_response():
@@ -129,40 +130,3 @@ def create_app(config_class=Config):
         init_scheduler(app)
 
     return app
-
-
-def _register_legacy_blueprints(app):
-    from .auth import auth_bp
-    from .contracts import contracts_bp
-    from .approvals import approvals_bp
-    from .files import files_bp
-    from .templates import templates_bp
-    from .groups import groups_bp
-    from .departments import departments_bp
-    from .flows import flows_bp
-    from .dictionaries import dictionaries_bp
-    from .admin import admin_bp
-
-    for blueprint in (
-        auth_bp, contracts_bp, approvals_bp, files_bp, templates_bp,
-        groups_bp, departments_bp, flows_bp, dictionaries_bp, admin_bp,
-    ):
-        app.register_blueprint(blueprint)
-
-    @app.after_request
-    def _modal_redirect_signal(response):
-        if (
-            request.args.get("modal") == "1"
-            and request.method in ("POST", "PUT", "PATCH")
-            and response.status_code in (302, 303)
-        ):
-            target = response.headers.get("Location", "")
-            html = (
-                "<!doctype html><html><body><script>"
-                "parent.postMessage({type:'cm-modal-success',url:"
-                + json.dumps(target)
-                + "}, window.location.origin);"
-                "</script></body></html>"
-            )
-            return Response(html, mimetype="text/html")
-        return response

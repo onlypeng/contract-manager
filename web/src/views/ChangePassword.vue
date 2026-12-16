@@ -52,7 +52,7 @@ async function submit() {
     <div class="page-heading">
       <div>
         <h1 class="page-title">修改密码</h1>
-        <div class="page-subtitle">修改成功后需要重新登录</div>
+        <div class="page-subtitle">账号安全 · 修改成功后需要重新登录</div>
       </div>
       <div class="page-actions">
         <el-button @click="router.back()"><el-icon><Back /></el-icon>返回</el-button>

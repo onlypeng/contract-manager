@@ -70,19 +70,6 @@ def dict_default(db, type_code, fallback=""):
     return row["value"] if row else fallback
 
 
-def inject_dictionary_helpers():
-    """Expose dictionary lookups to every template."""
-    db = get_db()
-
-    def label(type_code, value):
-        return dict_label(db, type_code, value)
-
-    def options(type_code):
-        return dict_options(db, type_code)
-
-    return {"dict_label": label, "dict_options": options}
-
-
 # ---------------------------------------------------------------------------
 # Validation helper
 # ---------------------------------------------------------------------------

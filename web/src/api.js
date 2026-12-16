@@ -21,12 +21,37 @@ function setToken(token) {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
-export function logout(redirect = true) {
+// Guards against the 401 → logout → /auth/logout 401 → logout recursion.
+let loggingOut = false;
+
+export async function logout(redirect = true) {
+  if (loggingOut) {
+    if (redirect) window.location.assign("/login");
+    return;
+  }
+  loggingOut = true;
+  // Clear the local session FIRST: any re-entrant request then sees no token.
+  const token = session.token;
   setToken("");
   session.user = null;
   session.meta = null;
   unread.count = 0;
   unread.todos = 0;
+  // Best-effort server-side revocation via NATIVE fetch. Calling api.post()
+  // here would re-enter request()'s 401 interceptor when the token is already
+  // expired/revoked, causing an infinite /auth/logout request storm.
+  if (token) {
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: "{}",
+      });
+    } catch (error) {
+      // Network failure must not block a local logout.
+    }
+  }
+  loggingOut = false;
   if (redirect) window.location.assign("/login");
 }
 
@@ -42,10 +67,23 @@ export async function refreshUnread() {
   }
 }
 
-export function withToken(path) {
-  if (!path) return path;
-  const joiner = path.includes("?") ? "&" : "?";
-  return `${path}${joiner}token=${encodeURIComponent(session.token)}`;
+// Credentials are only ever sent in the Authorization header. URLs never carry
+// tokens (they leak via access logs, history, Referer and screenshots).
+
+function authHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (session.token) headers.Authorization = `Bearer ${session.token}`;
+  return headers;
+}
+
+function handleUnauthorized(response, path) {
+  if (response.status === 401 && !path.startsWith("/auth/login")) {
+    logout(false);
+    if (!window.location.pathname.startsWith("/login")) {
+      window.location.assign("/login");
+    }
+    throw new Error("登录状态已失效，请重新登录。");
+  }
 }
 
 export async function request(path, options = {}) {
@@ -68,13 +106,7 @@ export async function request(path, options = {}) {
   });
 
   // A 401 on /auth/login is a credential error, not an expired session.
-  if (response.status === 401 && !path.startsWith("/auth/login")) {
-    logout(false);
-    if (!window.location.pathname.startsWith("/login")) {
-      window.location.assign("/login");
-    }
-    throw new Error("登录状态已失效，请重新登录。");
-  }
+  handleUnauthorized(response, path);
 
   if (raw) {
     if (!response.ok) throw new Error("请求失败");
@@ -126,12 +158,81 @@ export async function loadBootstrap(force = false) {
   }
 }
 
+/** GET a binary endpoint with the Authorization header and return a Blob. */
+export async function fetchBlobGet(path) {
+  const response = await fetch(`/api${path}`, {
+    method: "GET",
+    headers: authHeaders(),
+  });
+  handleUnauthorized(response, path);
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`;
+    try {
+      const data = await response.json();
+      message = data.error || message;
+    } catch (e) {
+      // keep the generic message
+    }
+    throw new Error(message);
+  }
+  return response.blob();
+}
+
+/** Open a protected binary endpoint (e.g. a PDF preview) in a new tab. */
+export async function openBlob(path) {
+  const blob = await fetchBlobGet(path);
+  const url = URL.createObjectURL(blob);
+  const win = window.open(url, "_blank");
+  // Keep the object URL alive long enough for the browser to load the PDF.
+  setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
+  return win;
+}
+
 /** Trigger a browser download for a token-protected endpoint. */
-export function download(path, filename) {
+export async function download(path, filename) {
+  if (!path) return;
+  const blob = await fetchBlobGet(path);
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = withToken(path);
+  link.href = url;
   if (filename) link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** POST a JSON payload and return the binary response as a Blob (e.g. PDF preview). */
+export async function fetchBlob(path, payload) {
+  const headers = authHeaders({ "Content-Type": "application/json" });
+  const response = await fetch(`/api${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload || {}),
+  });
+  handleUnauthorized(response, path);
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`;
+    try {
+      const data = await response.json();
+      message = data.error || message;
+    } catch (e) {
+      // keep the generic message
+    }
+    throw new Error(message);
+  }
+  return response.blob();
+}
+
+/** POST a JSON payload and download the binary response (e.g. filled DOCX). */
+export async function downloadPost(path, payload, filename) {
+  const blob = await fetchBlob(path, payload);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename || "download";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }

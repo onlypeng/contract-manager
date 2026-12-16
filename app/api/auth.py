@@ -7,12 +7,25 @@ from ..db import get_db
 from ..utils import hash_password, log_action, verify_password
 from ._helpers import (
     api_bp, api_login_required, body, create_token, fail, ok, resolve_user,
+    revoke_tokens,
 )
 
 MAX_LOGIN_FAILURES = 5
 LOCK_SECONDS = 15 * 60
-# Process-local throttle keyed by username; the API is stateless otherwise.
+# Process-local throttle keyed by (username, IP) so an attacker who knows a
+# username cannot lock that account out for everyone else. The API is
+# stateless otherwise; a multi-worker deployment should move this to Redis.
 _attempts = {}
+# Hard cap on tracked keys to bound memory growth under distributed guessing.
+_MAX_TRACKED_KEYS = 5000
+
+
+def _client_ip():
+    """Best-effort client IP; X-Forwarded-For is only trusted from a proxy."""
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip()
+    return request.remote_addr or "unknown"
 
 
 def _user_payload(user):
@@ -35,7 +48,8 @@ def login():
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
 
-    state = _attempts.get(username, {"count": 0, "locked_until": 0})
+    key = (username, _client_ip())
+    state = _attempts.get(key, {"count": 0, "locked_until": 0})
     now = time.time()
     if now < state["locked_until"]:
         return fail(
@@ -51,7 +65,13 @@ def login():
         if state["count"] >= MAX_LOGIN_FAILURES:
             state["locked_until"] = now + LOCK_SECONDS
             state["count"] = 0
-        _attempts[username] = state
+        _attempts[key] = state
+        # Evict expired entries so guessing many usernames cannot grow the
+        # dictionary without bound.
+        if len(_attempts) > _MAX_TRACKED_KEYS:
+            for stale in [k for k, v in _attempts.items()
+                          if v.get("locked_until", 0) <= now]:
+                _attempts.pop(stale, None)
         remaining = MAX_LOGIN_FAILURES - state["count"] if state["count"] else 0
         return fail(
             "用户名或密码错误，或账号已停用。" if not remaining
@@ -59,10 +79,10 @@ def login():
             401,
         )
 
-    _attempts.pop(username, None)
+    _attempts.pop(key, None)
     log_action("user", "login", object_id=user["id"], detail=f"用户 {username} 登录")
     return ok({
-        "token": create_token(user["id"]),
+        "token": create_token(user["id"], user["token_version"]),
         "user": _user_payload(user),
     })
 
@@ -94,7 +114,7 @@ def change_password():
         "UPDATE user SET password_hash = ? WHERE id = ?",
         (hash_password(new), user["id"]),
     )
-    db.commit()
+    revoke_tokens(user["id"])
     log_action("user", "update", object_id=user["id"], detail="修改密码")
     return ok({"message": "密码已修改，请使用新密码重新登录。"})
 
@@ -102,5 +122,6 @@ def change_password():
 @api_bp.post("/auth/logout")
 @api_login_required
 def logout():
-    """Tokens are stateless; the client simply discards it."""
+    """Revoke the caller's tokens so they cannot be replayed."""
+    revoke_tokens(resolve_user()["id"])
     return ok({"message": "已退出登录。"})

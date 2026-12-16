@@ -2,17 +2,37 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api } from "../api";
+import { api, session } from "../api";
 
 const route = useRoute();
 const router = useRouter();
 const loading = ref(false);
 const saving = ref(false);
 const flowId = computed(() => Number(route.params.id));
+const perms = computed(() => session.meta?.permissions || {});
+const canManageFlows = computed(() => Boolean(perms.value.can_manage_flows));
 
 const form = reactive({ name: "", contract_type: "", description: "", is_active: true });
+const flowSource = ref("internal");
 const nodes = ref([]);
 const options = reactive({ contract_types: [], departments: [], roles: [] });
+const preview = ref(null);
+const previewLoading = ref(false);
+const previewDepartment = ref(null);
+
+const typeOptions = computed(() => {
+  if (flowSource.value === "external") {
+    return [{ value: "__external__", label: "外部合同（全部类型）" }];
+  }
+  const list = [...(options.contract_types || [])];
+  if (!list.some((t) => t.value === "default")) {
+    list.unshift({ value: "default", label: "default（兜底流程）" });
+  }
+  if (form.contract_type && !list.some((t) => t.value === form.contract_type)) {
+    list.push({ value: form.contract_type, label: `${form.contract_type}（历史值）` });
+  }
+  return list;
+});
 
 const roleLabels = {
   admin: "管理员",
@@ -30,6 +50,7 @@ async function load() {
       api.get("/flows"),
     ]);
     const flow = flowResponse.data.flow;
+    flowSource.value = flow.source || "internal";
     Object.assign(form, {
       name: flow.name,
       contract_type: flow.contract_type,
@@ -41,6 +62,10 @@ async function load() {
       approver_type: node.approver_type || "role",
       approver_role: node.approver_role || "legal",
       department_id: node.department_id || null,
+      sign_mode: node.sign_mode || "single",
+      condition_field: node.condition_field || "",
+      condition_op: node.condition_op || "eq",
+      condition_value: node.condition_value ?? "",
     }));
     Object.assign(options, listResponse.data.options);
   } catch (error) {
@@ -56,6 +81,10 @@ function addNode() {
     approver_type: "role",
     approver_role: "legal",
     department_id: null,
+    sign_mode: "single",
+    condition_field: "",
+    condition_op: "eq",
+    condition_value: "",
   });
 }
 
@@ -100,6 +129,10 @@ async function save() {
         approver_type: node.approver_type,
         approver_role: node.approver_type === "role" ? node.approver_role : null,
         department_id: node.approver_type === "department_manager" ? node.department_id : null,
+        sign_mode: node.sign_mode || "single",
+        condition_field: node.condition_field || "",
+        condition_op: node.condition_op || "eq",
+        condition_value: node.condition_value ?? "",
       })),
     });
     ElMessage.success(response.message);
@@ -111,6 +144,35 @@ async function save() {
   }
 }
 
+async function previewFlow() {
+  if (!nodes.value.length) {
+    ElMessage.warning("请先添加审批节点");
+    return;
+  }
+  previewLoading.value = true;
+  try {
+    const payload = {
+      nodes: nodes.value.map((node) => ({
+        node_name: node.node_name.trim(),
+        approver_type: node.approver_type,
+        approver_role: node.approver_type === "role" ? node.approver_role : null,
+        department_id: node.approver_type === "department_manager" ? node.department_id : null,
+        sign_mode: node.sign_mode || "single",
+        condition_field: node.condition_field || "",
+        condition_op: node.condition_op || "eq",
+        condition_value: node.condition_value ?? "",
+      })),
+      department_id: previewDepartment.value || null,
+    };
+    const response = await api.post(`/flows/${flowId.value}/preview`, payload);
+    preview.value = response.data;
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    previewLoading.value = false;
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -119,11 +181,12 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">流程设计</h1>
-        <div class="page-subtitle">节点按顺序依次审批；审批人来源支持「按角色」或「按部门负责人」自动解析</div>
+        <div class="page-subtitle">流程节点设计 · 按顺序依次审批，支持单人 / 或签 / 会签与条件节点</div>
       </div>
       <div class="page-actions">
         <el-button @click="router.push('/admin/flows')"><el-icon><Back /></el-icon>返回列表</el-button>
-        <el-button type="primary" :loading="saving" @click="save"><el-icon><Check /></el-icon>保存流程</el-button>
+        <el-button :loading="previewLoading" @click="previewFlow"><el-icon><View /></el-icon>预览审批人</el-button>
+        <el-button v-if="canManageFlows" type="primary" :loading="saving" @click="save"><el-icon><Check /></el-icon>保存</el-button>
       </div>
     </div>
 
@@ -138,8 +201,13 @@ onMounted(load);
           </el-col>
           <el-col :xs="24" :md="8">
             <el-form-item label="适用合同类型" required>
-              <el-input v-model="form.contract_type" disabled />
-              <div class="tool-hint">合同类型创建后不可修改，如需调整请新建流程</div>
+              <el-select v-model="form.contract_type" placeholder="请选择" style="width: 100%" :disabled="flowSource === 'external'">
+                <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" />
+              </el-select>
+              <div class="tool-hint" v-if="flowSource === 'external'">
+                外部合同审批流程按「合同来源 = 外部登记」匹配，不区分合同类型；停用后外部合同回退到对应类型 / default 流程
+              </div>
+              <div class="tool-hint" v-else>default 为兜底流程；同一类型只能有一个流程</div>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
@@ -159,7 +227,7 @@ onMounted(load);
     <div class="panel">
       <div class="panel-head">
         <span class="panel-title"><el-icon><Share /></el-icon>审批节点</span>
-        <el-button type="primary" size="small" @click="addNode"><el-icon><Plus /></el-icon>添加节点</el-button>
+        <el-button v-if="canManageFlows" type="primary" size="small" @click="addNode"><el-icon><Plus /></el-icon>添加节点</el-button>
       </div>
       <div class="panel-body">
         <div v-if="!nodes.length" class="empty-state">
@@ -226,15 +294,76 @@ onMounted(load);
                   </div>
                 </el-col>
               </el-row>
+              <el-row :gutter="12" style="margin-top: 4px">
+                <el-col :xs="24" :md="8">
+                  <el-form-item label="签署方式">
+                    <el-select v-model="node.sign_mode">
+                      <el-option v-for="m in options.sign_modes || []" :key="m.value" :label="m.label" :value="m.value" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="16">
+                  <el-form-item label="通过条件（可选，不满足则跳过本节点）">
+                    <el-input-group>
+                      <el-select v-model="node.condition_field" clearable placeholder="不设条件" style="width: 130px">
+                        <el-option v-for="f in options.condition_fields || []" :key="f.value" :label="f.label" :value="f.value" />
+                      </el-select>
+                      <el-select v-if="node.condition_field" v-model="node.condition_op" style="width: 110px">
+                        <el-option v-for="o in options.condition_ops || []" :key="o.value" :label="o.label" :value="o.value" />
+                      </el-select>
+                      <el-input v-if="node.condition_field" v-model="node.condition_value" placeholder="比较值" />
+                    </el-input-group>
+                  </el-form-item>
+                </el-col>
+              </el-row>
               <div class="tool-hint">
                 <template v-if="node.approver_type === 'role'">
-                  按「{{ roleLabels[node.approver_role] || node.approver_role }}」角色匹配第一位启用用户；优先合同所属部门的同角色用户。
+                  按「{{ roleLabels[node.approver_role] || node.approver_role }}」角色匹配审批人；优先合同所属部门的同角色用户。
                 </template>
                 <template v-else>
                   取所选部门的负责人；未选择部门时使用合同自身所属部门的负责人。
                 </template>
+                <span v-if="node.sign_mode === 'or'"> 或签：任一人通过即进入下一节点。</span>
+                <span v-if="node.sign_mode === 'and'"> 会签：需全部审批人通过；任一人退回则流程退回。</span>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="preview" class="panel" style="margin-top: 14px">
+      <div class="panel-head">
+        <span class="panel-title"><el-icon><View /></el-icon>审批人预览</span>
+        <div class="preview-controls">
+          <el-select v-model="previewDepartment" clearable placeholder="模拟合同所属部门" style="width: 200px" @change="previewFlow">
+            <el-option v-for="dept in options.departments" :key="dept.id" :label="dept.name" :value="dept.id" />
+          </el-select>
+          <span class="tool-hint">按当前用户与部门配置预演实际指派结果</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <el-alert
+          v-for="(warning, index) in preview.warnings"
+          :key="index"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="warning"
+          style="margin-bottom: 8px"
+        />
+        <div v-if="!preview.items.length" class="empty-state">没有可预览的审批节点</div>
+        <div v-else class="preview-list">
+          <div v-for="item in preview.items" :key="item.order" class="preview-row">
+            <span class="preview-order">{{ item.order }}</span>
+            <span class="preview-node">{{ item.node_name }}</span>
+            <span class="preview-source">{{ item.source }}</span>
+            <span v-if="item.user" class="preview-user">
+              <el-avatar :size="24">{{ (item.user.display_name || "?").slice(0, 1) }}</el-avatar>
+              {{ item.user.display_name }}
+              <el-tag v-if="item.fallback" size="small" type="warning" effect="light">兜底</el-tag>
+            </span>
+            <span v-else class="preview-user preview-missing"><el-icon><Warning /></el-icon>无可用审批人</span>
           </div>
         </div>
       </div>
@@ -271,4 +400,34 @@ onMounted(load);
 .node-card:hover { border-color: #c7d2fe; }
 .node-card :deep(.el-form-item) { margin-bottom: 10px; }
 .node-actions { display: flex; gap: 4px; padding-top: 26px; }
+.preview-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.preview-list { display: flex; flex-direction: column; }
+.preview-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--app-line);
+  flex-wrap: wrap;
+}
+.preview-row:last-child { border-bottom: none; }
+.preview-order {
+  flex: 0 0 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--app-primary-soft, #eef2ff);
+  color: var(--app-primary, #4f46e5);
+  font-weight: 700;
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+}
+.preview-node { font-weight: 600; min-width: 110px; }
+.preview-source { color: var(--app-muted, #6b7280); font-size: 13px; flex: 1; min-width: 130px; }
+.preview-user { display: inline-flex; align-items: center; gap: 6px; }
+.preview-missing { color: var(--app-danger, #dc2626); }
+@media (max-width: 640px) {
+  .preview-controls { width: 100%; }
+  .preview-row { gap: 8px; }
+}
 </style>

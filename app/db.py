@@ -21,10 +21,13 @@ CREATE TABLE IF NOT EXISTS user (
   role TEXT NOT NULL,                -- admin / legal / business / approver / viewer
   department TEXT,                   -- legacy free text, kept for compatibility
   department_id INTEGER,             -- FK to department.id (logical, no constraint)
+  position_id INTEGER,               -- FK to position.id (岗位, optional)
+  permissions TEXT NOT NULL DEFAULT '[]',  -- 个人权限特例（最高优先级）
   gender TEXT,                       -- code from dict_entry (category 'gender')
   original_location TEXT,            -- default paper-original storage location
   email TEXT,                        -- contact address for approval notifications
   is_active INTEGER NOT NULL DEFAULT 1,
+  token_version INTEGER NOT NULL DEFAULT 0,  -- bumped to revoke outstanding tokens
   created_at TEXT NOT NULL
 );
 
@@ -36,12 +39,27 @@ CREATE TABLE IF NOT EXISTS department (
   parent_id INTEGER,
   manager_id INTEGER,
   description TEXT,
+  permissions TEXT NOT NULL DEFAULT '[]',  -- 部门级权限规则（JSON：允许 key / 禁止 !key）
   is_active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_department_parent ON department(parent_id);
+
+-- 岗位主数据（菜单与按钮权限可按岗位授予或禁止）
+CREATE TABLE IF NOT EXISTS position (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  code TEXT UNIQUE,
+  department_id INTEGER,             -- NULL = 通用岗位（适用于所有部门）
+  description TEXT,
+  permissions TEXT NOT NULL DEFAULT '[]',  -- 岗位级权限规则（JSON：允许 key / 禁止 !key）
+  is_active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 
 -- 合同模板
 CREATE TABLE IF NOT EXISTS contract_template (
@@ -51,6 +69,7 @@ CREATE TABLE IF NOT EXISTS contract_template (
   stored_path TEXT NOT NULL,
   original_name TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
+  required_fields TEXT,                      -- JSON array of mandatory field names
   created_by INTEGER,
   created_at TEXT NOT NULL
 );
@@ -65,6 +84,25 @@ CREATE TABLE IF NOT EXISTS contract_group (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- 相对方（客商）主数据（合同通过 counterparty 文本关联，兼容历史数据）
+CREATE TABLE IF NOT EXISTS counterparty (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  category TEXT,                     -- 客户 / 供应商 / 合作方 等（字典或自由文本）
+  contact_person TEXT,
+  contact_phone TEXT,
+  email TEXT,
+  address TEXT,
+  tax_no TEXT,                       -- 统一社会信用代码 / 税号
+  bank_name TEXT,                    -- 开户行
+  bank_account TEXT,
+  remark TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_counterparty_name ON counterparty(name);
 
 -- 合同主表
 CREATE TABLE IF NOT EXISTS contract (
@@ -81,6 +119,8 @@ CREATE TABLE IF NOT EXISTS contract (
   department TEXT,                   -- legacy free text, kept for compatibility
   department_id INTEGER,
   template_id INTEGER,
+  template_values TEXT,                      -- JSON of {{field}} -> filled value
+  seal_enabled INTEGER NOT NULL DEFAULT 1,   -- stamp our company e-seal on the PDF
   source TEXT NOT NULL DEFAULT 'internal',   -- internal / external
   group_name TEXT,                           -- 分组（项目 / 业务线 / 客户群）
   status TEXT NOT NULL DEFAULT 'draft',
@@ -89,6 +129,7 @@ CREATE TABLE IF NOT EXISTS contract (
   signer TEXT,
   original_location TEXT,
   remark TEXT,
+  renewed_from_id INTEGER,           -- 续期合同来源（原合同 id）
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY (owner_id) REFERENCES user(id),
@@ -117,6 +158,8 @@ CREATE TABLE IF NOT EXISTS contract_file (
   version_no INTEGER NOT NULL DEFAULT 1,
   is_current INTEGER NOT NULL DEFAULT 1,
   remark TEXT,
+  frozen_at TEXT,                            -- set when the body was approved
+  frozen_by INTEGER,
   uploaded_by INTEGER,
   uploaded_at TEXT NOT NULL,
   deleted_at TEXT,
@@ -138,6 +181,53 @@ CREATE TABLE IF NOT EXISTS contract_manager (
   FOREIGN KEY (user_id) REFERENCES user(id)
 );
 CREATE INDEX IF NOT EXISTS idx_manager_user ON contract_manager(user_id, contract_id);
+
+-- 合同收付款计划：每期一行，实际收付按已收/已付累计记录。
+-- 状态（待收付/部分/逾期/已结清）由金额和计划日期实时计算，不落库。
+CREATE TABLE IF NOT EXISTS contract_payment (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  contract_id INTEGER NOT NULL,
+  direction TEXT NOT NULL DEFAULT 'receivable',  -- receivable 应收 / payable 应付
+  stage TEXT,                                    -- 期次名称，如 首付款 / 尾款
+  due_date TEXT,                                 -- 计划收付日期 YYYY-MM-DD
+  amount REAL NOT NULL DEFAULT 0,                -- 计划金额
+  paid_amount REAL NOT NULL DEFAULT 0,           -- 已收/已付累计
+  paid_date TEXT,                                -- 最近一次收付日期
+  method TEXT,                                   -- 收付方式，如 银行转账
+  note TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (contract_id) REFERENCES contract(id)
+);
+CREATE INDEX IF NOT EXISTS idx_payment_contract
+  ON contract_payment(contract_id, direction, due_date);
+CREATE INDEX IF NOT EXISTS idx_payment_due ON contract_payment(due_date);
+
+-- 合同补充协议：对已签合同的变更/续签记录。金额变动与变更后到期日可"应用"
+-- 回主合同（applied_at 记录，保证幂等）；盖章件存于 contract_file 的 supplement 类别。
+CREATE TABLE IF NOT EXISTS contract_supplement (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  contract_id INTEGER NOT NULL,
+  supplement_no TEXT NOT NULL,                  -- 补充协议编号
+  title TEXT NOT NULL,                          -- 名称/标题
+  supp_type TEXT NOT NULL DEFAULT 'other',      -- amount/term/scope/other
+  signed_date TEXT,                             -- 签署日期
+  effective_date TEXT,                          -- 生效日期
+  amount_delta REAL NOT NULL DEFAULT 0,         -- 金额变动（可正可负）
+  new_end_date TEXT,                            -- 变更后的到期日
+  reason TEXT,                                  -- 变更事由/主要内容
+  note TEXT,                                    -- 备注
+  status TEXT NOT NULL DEFAULT 'effective',     -- effective 已生效 / draft 草拟
+  applied_at TEXT,                              -- 应用回主合同的时间（幂等标记）
+  applied_by INTEGER,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (contract_id) REFERENCES contract(id)
+);
+CREATE INDEX IF NOT EXISTS idx_supplement_contract
+  ON contract_supplement(contract_id, signed_date);
 
 -- 审批实例
 CREATE TABLE IF NOT EXISTS approval_instance (
@@ -161,15 +251,27 @@ CREATE TABLE IF NOT EXISTS approval_node (
   node_order INTEGER NOT NULL,
   node_name TEXT NOT NULL,
   approver_id INTEGER NOT NULL,
-  result TEXT NOT NULL DEFAULT 'pending',  -- pending / approved / rejected / transferred
+  result TEXT NOT NULL DEFAULT 'pending',  -- pending / approved / rejected / transferred / skipped
   comment TEXT,
   acted_at TEXT,
+  sign_mode TEXT NOT NULL DEFAULT 'single', -- single / or / and
+  group_id INTEGER,                  -- peers in one countersign/or-sign node
   created_at TEXT NOT NULL,
   FOREIGN KEY (instance_id) REFERENCES approval_instance(id),
   FOREIGN KEY (approver_id) REFERENCES user(id)
 );
 CREATE INDEX IF NOT EXISTS idx_node_approver_result ON approval_node(approver_id, result);
 CREATE INDEX IF NOT EXISTS idx_node_instance ON approval_node(instance_id, node_order);
+
+-- One row per or-sign / and-sign node; approval_node.group_id points here.
+CREATE TABLE IF NOT EXISTS approval_node_sign_group (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instance_id INTEGER NOT NULL,
+  node_order INTEGER NOT NULL,
+  mode TEXT NOT NULL,                  -- or / and
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (instance_id) REFERENCES approval_instance(id)
+);
 
 -- 站内通知：审批完成等事件产生的个人消息
 CREATE TABLE IF NOT EXISTS notification (
@@ -197,6 +299,7 @@ CREATE TABLE IF NOT EXISTS approval_flow (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   contract_type TEXT NOT NULL UNIQUE,
+  source TEXT NOT NULL DEFAULT 'internal',  -- internal: 按合同类型匹配；external: 外部登记合同专用
   description TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
@@ -211,6 +314,10 @@ CREATE TABLE IF NOT EXISTS approval_flow_node (
   approver_type TEXT NOT NULL DEFAULT 'role',
   approver_role TEXT,
   department_id INTEGER,            -- NULL = contract's own department
+  sign_mode TEXT NOT NULL DEFAULT 'single',  -- single / or / and
+  condition_field TEXT,             -- optional gate: amount / contract_type / ...
+  condition_op TEXT,                -- eq / ne / gt / gte / lt / lte / contains
+  condition_value TEXT,
   created_at TEXT NOT NULL,
   FOREIGN KEY (flow_id) REFERENCES approval_flow(id) ON DELETE CASCADE
 );
@@ -283,6 +390,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
   smtp_from TEXT NOT NULL DEFAULT '',
   reminder_recipients TEXT NOT NULL DEFAULT '',
   use_tls INTEGER NOT NULL DEFAULT 0,
+  -- Our own company profile, injected into templates as fixed variables.
+  company_name TEXT NOT NULL DEFAULT '',
+  company_credit_code TEXT NOT NULL DEFAULT '',
+  company_address TEXT NOT NULL DEFAULT '',
+  company_legal_person TEXT NOT NULL DEFAULT '',
+  company_phone TEXT NOT NULL DEFAULT '',
+  company_email TEXT NOT NULL DEFAULT '',
+  company_bank_name TEXT NOT NULL DEFAULT '',
+  company_bank_account TEXT NOT NULL DEFAULT '',
+  company_seal_path TEXT NOT NULL DEFAULT '',   -- uploaded company e-seal image
   updated_at TEXT,
   updated_by INTEGER,
   FOREIGN KEY (updated_by) REFERENCES user(id)
@@ -307,6 +424,8 @@ DEFAULT_USERS = (
 DEFAULT_DICTIONARIES = (
     ("contract_type", "合同类型", "合同台账、模板、审批流程共用的合同类型", 10, (
         ("服务协议", "服务协议", 1),
+        ("一次性服务合同", "一次性服务合同", 0),
+        ("年度服务合同", "年度服务合同", 0),
         ("采购合同", "采购合同", 0),
         ("销售合同", "销售合同", 0),
         ("NDA", "NDA（保密协议）", 0),
@@ -493,6 +612,97 @@ def _migrate_approval_flows(conn, now, chains_path):
             )
 
 
+EXTERNAL_FLOW_KEY = "__external__"
+
+
+def _seed_external_flow(conn, now):
+    """Create the default counterparty-stamped (external) approval flow once.
+
+    External contracts are registered from an already-stamped counterparty
+    document and can be any contract type, so they use a single dedicated flow
+    matched by ``source='external'`` instead of the per-type flows. Admins can
+    edit it freely; disabling it (is_active=0) keeps the row so it is not
+    recreated, while a fresh seed only happens when no external flow exists.
+    """
+    if conn.execute(
+        "SELECT 1 FROM approval_flow WHERE source = 'external' LIMIT 1"
+    ).fetchone():
+        return
+    cursor = conn.execute(
+        """INSERT INTO approval_flow
+             (name, contract_type, source, description, is_active, created_at, updated_at)
+           VALUES (?, ?, 'external', ?, 1, ?, ?)""",
+        (
+            "外部合同审批",
+            EXTERNAL_FLOW_KEY,
+            "外部登记合同（对方盖章件）审批：业务复核 → 法务审核 → 管理员终审",
+            now, now,
+        ),
+    )
+    flow_id = cursor.lastrowid
+    nodes = (
+        ("业务部门复核", "department_manager", None),
+        ("法务审核", "role", "legal"),
+        ("管理员终审", "role", "admin"),
+    )
+    for order, (name, approver_type, role) in enumerate(nodes, start=1):
+        conn.execute(
+            """INSERT INTO approval_flow_node
+                 (flow_id, node_order, node_name, approver_type,
+                  approver_role, department_id, sign_mode, created_at)
+               VALUES (?, ?, ?, ?, ?, NULL, 'single', ?)""",
+            (flow_id, order, name, approver_type, role, now),
+        )
+
+
+SYSTEM_ADMIN_POSITION_CODE = "SYS_ADMIN"
+SYSTEM_ADMIN_POSITION_NAME = "系统管理员"
+# 系统构建与维护职能的权限包：系统管理菜单 + 对应维护按钮 + 工作台/通知入口。
+SYSTEM_ADMIN_POSITION_KEYS = (
+    "menu_dashboard", "menu_notifications",
+    "menu_users", "menu_departments", "menu_positions", "menu_flows",
+    "menu_dictionaries", "menu_company", "menu_email", "menu_logs",
+    "user_manage", "department_manage", "position_manage", "flow_manage",
+    "dict_manage", "company_manage", "email_manage", "logs_view",
+)
+
+
+def _seed_system_admin_position(conn, now):
+    """Seed the standalone 「系统管理员」 position and bind admin accounts.
+
+    System-maintenance permissions (用户/部门/岗位/流程/字典/公司/邮件/日志)
+    are ordinary position & department permissions — no longer reserved to a
+    role. The built-in admin account expresses its system function through
+    this 岗位; the ``admin`` role baseline remains only as a super-admin
+    safety net so misconfiguration can never lock the system out.
+    """
+    row = conn.execute(
+        "SELECT id FROM position WHERE code = ? OR name = ?",
+        (SYSTEM_ADMIN_POSITION_CODE, SYSTEM_ADMIN_POSITION_NAME),
+    ).fetchone()
+    if row is None:
+        cursor = conn.execute(
+            """INSERT INTO position
+                 (name, code, department_id, description, permissions,
+                  is_active, sort_order, created_at, updated_at)
+               VALUES (?, ?, NULL, ?, ?, 1, 0, ?, ?)""",
+            (
+                SYSTEM_ADMIN_POSITION_NAME,
+                SYSTEM_ADMIN_POSITION_CODE,
+                "系统构建与维护职能：用户、部门、岗位、审批流程、数据字典、公司信息、邮件设置、操作日志",
+                json.dumps(list(SYSTEM_ADMIN_POSITION_KEYS), ensure_ascii=False),
+                now, now,
+            ),
+        )
+        position_id = cursor.lastrowid
+    else:
+        position_id = row["id"]
+    conn.execute(
+        "UPDATE user SET position_id = ? WHERE role = 'admin' AND position_id IS NULL",
+        (position_id,),
+    )
+
+
 def get_db():
     """Return the request-scoped SQLite connection."""
     if "db" not in g:
@@ -524,6 +734,47 @@ def init_db(app=None):
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
 
+        # Templates can flag which of their fields are mandatory; the list is
+        # stored as a JSON array of field names.
+        template_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(contract_template)"
+        )}
+        if "required_fields" not in template_cols:
+            conn.execute(
+                "ALTER TABLE contract_template ADD COLUMN required_fields TEXT"
+            )
+
+        # Company profile columns were added after the settings table shipped.
+        settings_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(app_settings)"
+        )}
+        for column in (
+            "company_name", "company_credit_code", "company_address",
+            "company_legal_person", "company_phone", "company_email",
+            "company_bank_name", "company_bank_account", "company_seal_path",
+        ):
+            if column not in settings_cols:
+                conn.execute(
+                    f"ALTER TABLE app_settings ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                )
+
+        # Counterparties gained a bank name for payment clauses.
+        party_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(counterparty)"
+        )}
+        if "bank_name" not in party_cols:
+            conn.execute("ALTER TABLE counterparty ADD COLUMN bank_name TEXT")
+
+        # A contract body is frozen when its approval flow completes, marking
+        # the version that was actually approved.
+        file_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(contract_file)"
+        )}
+        if "frozen_at" not in file_cols:
+            conn.execute("ALTER TABLE contract_file ADD COLUMN frozen_at TEXT")
+        if "frozen_by" not in file_cols:
+            conn.execute("ALTER TABLE contract_file ADD COLUMN frozen_by INTEGER")
+
         # Additive migrations for databases created before these fields existed.
         # Indexes are created afterwards because CREATE INDEX on a missing
         # column would fail when upgrading an old database.
@@ -534,13 +785,50 @@ def init_db(app=None):
             )
         if "group_name" not in columns:
             conn.execute("ALTER TABLE contract ADD COLUMN group_name TEXT")
+        if "template_values" not in columns:
+            conn.execute("ALTER TABLE contract ADD COLUMN template_values TEXT")
+        if "seal_enabled" not in columns:
+            conn.execute(
+                "ALTER TABLE contract ADD COLUMN seal_enabled INTEGER NOT NULL DEFAULT 1"
+            )
+        if "renewed_from_id" not in columns:
+            conn.execute("ALTER TABLE contract ADD COLUMN renewed_from_id INTEGER")
         for table in ("user", "contract"):
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "department_id" not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN department_id INTEGER")
 
+        # Paper-original archive location is company-wide now: normalise any
+        # legacy per-user values so every contract shares one directory.
+        archive_location = (
+            config.get("CONTRACT_ARCHIVE_LOCATION") or ""
+        ).strip() or "合同档案（纸质原件）"
+        conn.execute(
+            "UPDATE contract SET original_location = ? "
+            "WHERE original_location IS NULL OR original_location != ?",
+            (archive_location, archive_location),
+        )
+
         # User profile fields used by the dictionary / auto-location features.
         user_cols = {row[1] for row in conn.execute("PRAGMA table_info(user)")}
+        if "position_id" not in user_cols:
+            conn.execute("ALTER TABLE user ADD COLUMN position_id INTEGER")
+        if "permissions" not in user_cols:
+            conn.execute(
+                "ALTER TABLE user ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'"
+            )
+        pos_cols = {row[1] for row in conn.execute("PRAGMA table_info(position)")}
+        if "department_id" not in pos_cols:
+            conn.execute("ALTER TABLE position ADD COLUMN department_id INTEGER")
+        dept_cols = {row[1] for row in conn.execute("PRAGMA table_info(department)")}
+        if "permissions" not in dept_cols:
+            conn.execute(
+                "ALTER TABLE department ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "token_version" not in user_cols:
+            conn.execute(
+                "ALTER TABLE user ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"
+            )
         if "gender" not in user_cols:
             conn.execute("ALTER TABLE user ADD COLUMN gender TEXT")
         if "original_location" not in user_cols:
@@ -572,6 +860,35 @@ def init_db(app=None):
                WHERE notify_type = 'approval_todo'"""
         )
 
+        flow_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(approval_flow)"
+        )}
+        if "source" not in flow_cols:
+            conn.execute(
+                "ALTER TABLE approval_flow ADD COLUMN source TEXT NOT NULL DEFAULT 'internal'"
+            )
+
+        # Approval-flow rules: sign mode (single/or/and), conditional gates and
+        # the group id that links countersign/or-sign peers inside an instance.
+        flow_node_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(approval_flow_node)"
+        )}
+        for column, ddl in (
+            ("sign_mode", "TEXT NOT NULL DEFAULT 'single'"),
+            ("condition_field", "TEXT"),
+            ("condition_op", "TEXT"),
+            ("condition_value", "TEXT"),
+        ):
+            if column not in flow_node_cols:
+                conn.execute(f"ALTER TABLE approval_flow_node ADD COLUMN {column} {ddl}")
+        node_cols = {row[1] for row in conn.execute("PRAGMA table_info(approval_node)")}
+        for column, ddl in (
+            ("sign_mode", "TEXT NOT NULL DEFAULT 'single'"),
+            ("group_id", "INTEGER"),
+        ):
+            if column not in node_cols:
+                conn.execute(f"ALTER TABLE approval_node ADD COLUMN {column} {ddl}")
+
         # Import free-text group labels used before contract_group existed.
         # INSERT OR IGNORE keeps manually edited names intact on later starts.
         imported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -587,10 +904,35 @@ def init_db(app=None):
                 (row[0], imported_at, imported_at),
             )
 
+        # Import free-text counterparties used before the master table existed.
+        # Names are stored verbatim so existing contracts keep resolving; later
+        # edits in the master page can enrich the record without touching rows.
+        legacy_counterparties = conn.execute(
+            "SELECT DISTINCT TRIM(counterparty) AS name FROM contract "
+            "WHERE counterparty IS NOT NULL AND TRIM(counterparty) != ''"
+        ).fetchall()
+        for row in legacy_counterparties:
+            conn.execute(
+                """INSERT OR IGNORE INTO counterparty
+                     (name, is_active, created_at, updated_at)
+                   VALUES (?, 1, ?, ?)""",
+                (row[0], imported_at, imported_at),
+            )
+
         conn.execute("CREATE INDEX IF NOT EXISTS idx_contract_source ON contract(source)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_contract_group ON contract(group_name)"
         )
+
+        # Full-text index (optional). Rebuild only on first creation so we do
+        # not pay the cost on every boot; triggers keep it in sync afterwards.
+        from .search import ensure_schema, rebuild
+        fts_table_before = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='contract_fts'"
+        ).fetchone()
+        if ensure_schema(conn) and not fts_table_before:
+            rebuild(conn)
+
         conn.commit()
 
         seeded = ensure_default_users(conn)
@@ -611,7 +953,9 @@ def init_db(app=None):
         _migrate_approval_flows(
             conn, imported_at, config.get("APPROVAL_CHAINS_PATH")
         )
+        _seed_external_flow(conn, imported_at)
         _seed_dictionaries(conn, imported_at)
+        _seed_system_admin_position(conn, imported_at)
         conn.commit()
     finally:
         conn.close()

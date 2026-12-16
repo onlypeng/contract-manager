@@ -2,10 +2,12 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
+import PermissionPicker from "../components/PermissionPicker.vue";
 
 const loading = ref(false);
 const rows = ref([]);
 const departments = ref([]);
+const positions = ref([]);
 const genders = ref([]);
 const roleLabels = {
   admin: "管理员",
@@ -25,10 +27,111 @@ const form = reactive({
   password: "",
   role: "business",
   department_id: null,
+  position_id: null,
+  permissions: [],
   gender: "",
-  original_location: "",
   email: "",
 });
+
+// Positions follow the selected department: positions owned by the department
+// itself, positions owned by any ancestor department, and shared positions.
+// A position owned by a department applies to that department and all its
+// descendant departments.
+function deptAncestorIds(deptId) {
+  const ids = new Set();
+  const guard = new Set();
+  let current = deptId;
+  while (current && !guard.has(current)) {
+    ids.add(current);
+    guard.add(current);
+    const row = departments.value.find((d) => d.id === current);
+    current = row ? row.parent_id : null;
+  }
+  return ids;
+}
+
+const filteredPositions = computed(() => {
+  const chain = deptAncestorIds(form.department_id);
+  return positions.value.filter((p) => !p.department_id || chain.has(p.department_id));
+});
+
+function positionLabel(p) {
+  if (!p.department_id) return `${p.name}（通用）`;
+  if (p.department_id === form.department_id) return p.name;
+  const owner = departments.value.find((d) => d.id === p.department_id);
+  return `${p.name}（${owner?.name || p.department_name || "上级部门"}）`;
+}
+
+function onDepartmentChange() {
+  if (!form.position_id) return;
+  const selected = positions.value.find((p) => p.id === form.position_id);
+  if (!selected) return;
+  const chain = deptAncestorIds(form.department_id);
+  if (selected.department_id && !chain.has(selected.department_id)) {
+    form.position_id = null;
+    ElMessage.info("所选岗位不适用于当前部门，已自动清空，请重新选择岗位。");
+  }
+}
+
+const previewOpen = ref(false);
+const previewLoading = ref(false);
+const previewData = ref(null);
+const previewFilter = ref("all");
+const previewLabel = ref("");
+const previewItems = computed(() => {
+  const items = previewData.value?.items || [];
+  if (previewFilter.value === "effective") return items.filter((item) => item.effective);
+  if (previewFilter.value === "denied") return items.filter((item) => !item.effective);
+  return items;
+});
+const previewGroups = computed(() => {
+  const map = new Map();
+  previewItems.value.forEach((item) => {
+    if (!map.has(item.group)) {
+      map.set(item.group, { key: item.group, label: item.group_label, items: [] });
+    }
+    map.get(item.group).items.push(item);
+  });
+  return [...map.values()];
+});
+
+async function loadPreview(path, payload) {
+  previewLoading.value = true;
+  previewOpen.value = true;
+  previewFilter.value = "all";
+  previewData.value = null;
+  try {
+    const response = payload
+      ? await api.post(path, payload)
+      : await api.get(path);
+    previewData.value = response.data;
+  } catch (error) {
+    ElMessage.error(error.message);
+    previewOpen.value = false;
+  } finally {
+    previewLoading.value = false;
+  }
+}
+
+function openUserPreview(row) {
+  previewLabel.value = `${row.display_name}（${row.username}）`;
+  loadPreview(`/admin/users/${row.id}/permissions`);
+}
+
+function openFormPreview() {
+  const dept = departments.value.find((d) => d.id === form.department_id)?.name || "未分配部门";
+  const pos = positions.value.find((p) => p.id === form.position_id)?.name || "未分配岗位";
+  previewLabel.value = `${form.display_name || "当前编辑用户"} · ${roleLabels[form.role] || form.role} · ${dept} / ${pos}`;
+  loadPreview("/admin/permissions/preview", {
+    role: form.role,
+    department_id: form.department_id,
+    position_id: form.position_id,
+    permissions: form.permissions,
+  });
+}
+
+const meta = computed(() => session.meta || {});
+const canManage = computed(() => Boolean(meta.value.permissions?.can_manage_users));
 
 const resetOpen = ref(false);
 const resetTarget = ref(null);
@@ -42,6 +145,7 @@ async function load() {
     const response = await api.get("/admin/users");
     rows.value = response.data.items;
     departments.value = response.data.departments;
+    positions.value = response.data.positions || [];
     genders.value = response.data.genders;
   } catch (error) {
     ElMessage.error(error.message);
@@ -54,7 +158,8 @@ function openCreate() {
   dialogMode.value = "create";
   Object.assign(form, {
     id: null, username: "", display_name: "", password: "", role: "business",
-    department_id: null, gender: "", original_location: "", email: "",
+    department_id: null, position_id: null, permissions: [], gender: "",
+    email: "",
   });
   dialogOpen.value = true;
 }
@@ -68,8 +173,9 @@ function openEdit(row) {
     password: "",
     role: row.role,
     department_id: row.department_id || null,
+    position_id: row.position_id || null,
+    permissions: [...(row.permissions || [])],
     gender: row.gender || "",
-    original_location: row.original_location || "",
     email: row.email || "",
   });
   dialogOpen.value = true;
@@ -84,8 +190,9 @@ async function save() {
       password: form.password,
       role: form.role,
       department_id: form.department_id,
+      position_id: form.position_id,
+      permissions: form.permissions,
       gender: form.gender,
-      original_location: form.original_location,
       email: form.email,
     };
     const response = dialogMode.value === "create"
@@ -155,10 +262,10 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">用户与角色</h1>
-        <div class="page-subtitle">管理系统账号、角色与启停状态</div>
+        <div class="page-subtitle">系统账号与组织关系维护 · 权限链路：角色默认 → 上级部门 → 本部门 → 岗位 → 个人特例（优先级依次提高），可随时预览与查看来源</div>
       </div>
       <div class="page-actions">
-        <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建用户</el-button>
+        <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建用户</el-button>
       </div>
     </div>
 
@@ -182,13 +289,18 @@ onMounted(load);
         <el-table-column label="部门" width="120">
           <template #default="{ row }">{{ row.dept_name || row.department || "-" }}</template>
         </el-table-column>
+        <el-table-column label="岗位" width="150">
+          <template #default="{ row }">
+            <span>{{ row.position_name || "-" }}</span>
+            <el-tag v-if="(row.permissions || []).length" size="small" type="warning" effect="plain" style="margin-left: 6px">
+              个人规则 {{ row.permissions.length }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="性别" width="80">
           <template #default="{ row }">
             {{ genders.find((g) => g.value === row.gender)?.label || "-" }}
           </template>
-        </el-table-column>
-        <el-table-column label="原件存放位置" min-width="160" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.original_location || "-" }}</template>
         </el-table-column>
         <el-table-column label="邮箱" min-width="170" show-overflow-tooltip>
           <template #default="{ row }">{{ row.email || "-" }}</template>
@@ -198,54 +310,70 @@ onMounted(load);
             <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="190" align="right">
+        <el-table-column label="操作" width="230" align="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link @click="openReset(row)">重置密码</el-button>
-            <el-button
-              link
-              :type="row.is_active ? 'danger' : 'success'"
-              :disabled="row.id === currentUserId"
-              @click="toggle(row)"
-            >{{ row.is_active ? "停用" : "启用" }}</el-button>
+            <el-button link type="primary" @click="openUserPreview(row)">权限</el-button>
+            <template v-if="canManage">
+              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button link @click="openReset(row)">重置密码</el-button>
+              <el-button
+                link
+                :type="row.is_active ? 'danger' : 'success'"
+                :disabled="row.id === currentUserId"
+                @click="toggle(row)"
+              >{{ row.is_active ? "停用" : "启用" }}</el-button>
+            </template>
           </template>
         </el-table-column>
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建用户' : '编辑用户'" width="560px">
+    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建用户' : '编辑用户'" width="680px">
       <el-form label-position="top">
         <el-row :gutter="14">
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="用户名" :required="dialogMode === 'create'">
               <el-input v-model="form.username" :disabled="dialogMode === 'edit'" placeholder="登录账号" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="姓名" required>
               <el-input v-model="form.display_name" placeholder="真实姓名" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item :label="dialogMode === 'create' ? '初始密码' : '重置密码（留空不改）'">
               <el-input v-model="form.password" type="password" show-password placeholder="至少 6 位" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="角色" required>
               <el-select v-model="form.role" style="width: 100%">
                 <el-option v-for="(label, value) in roleLabels" :key="value" :label="label" :value="value" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="部门">
-              <el-select v-model="form.department_id" clearable placeholder="未分配" style="width: 100%">
-                <el-option v-for="d in departments" :key="d.id" :label="d.name" :value="d.id" />
+              <el-select v-model="form.department_id" clearable placeholder="未分配" style="width: 100%" @change="onDepartmentChange">
+                <el-option v-for="d in departments" :key="d.id" :label="d.label || d.name" :value="d.id" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="岗位">
+              <el-select v-model="form.position_id" clearable filterable placeholder="未分配" style="width: 100%">
+                <el-option
+                  v-for="p in filteredPositions"
+                  :key="p.id"
+                  :label="positionLabel(p)"
+                  :value="p.id"
+                />
+              </el-select>
+              <div class="tool-hint">先选部门，显示本部门、上级部门岗位与通用岗位（岗位适用于其所属部门及下级部门）；岗位规则覆盖部门规则</div>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
             <el-form-item label="性别">
               <el-select v-model="form.gender" clearable placeholder="未填写" style="width: 100%">
                 <el-option v-for="g in genders" :key="g.value" :label="g.label" :value="g.value" />
@@ -253,20 +381,71 @@ onMounted(load);
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="纸质原件默认存放位置">
-              <el-input v-model="form.original_location" placeholder="例如：总部档案室 A 柜；留空则按部门+姓名自动生成" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="24">
             <el-form-item label="邮箱（审批完成通知用）">
               <el-input v-model="form.email" placeholder="例如：name@example.com；启用 SMTP 后可接收通知邮件" />
             </el-form-item>
           </el-col>
+          <el-col :span="24">
+            <el-collapse>
+              <el-collapse-item name="personal">
+                <template #title>
+                  <span class="perm-collapse-title">
+                    个人权限特例（可选 · 最高优先级）
+                    <el-tag v-if="form.permissions.length" size="small" type="warning" effect="plain">
+                      已配置 {{ form.permissions.length }} 条
+                    </el-tag>
+                    <span v-else class="tool-hint">未配置，完全继承角色 / 部门 / 岗位</span>
+                  </span>
+                </template>
+                <PermissionPicker v-model="form.permissions" />
+              </el-collapse-item>
+            </el-collapse>
+          </el-col>
         </el-row>
       </el-form>
       <template #footer>
+        <el-button @click="openFormPreview">预览最终权限</el-button>
         <el-button @click="dialogOpen = false">取消</el-button>
         <el-button type="primary" :loading="busy" @click="save">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="previewOpen" :title="`权限预览 · ${previewLabel}`" width="780px">
+      <div v-loading="previewLoading">
+        <template v-if="previewData">
+          <div class="perm-preview-head">
+            <div class="perm-preview-summary">
+              <el-tag type="success" effect="plain">已授权 {{ previewData.effective_count }} / {{ previewData.total }}</el-tag>
+              <el-tag type="info" effect="plain">未授权 {{ previewData.total - previewData.effective_count }}</el-tag>
+              <span class="tool-hint">生效链路：角色默认 → 部门（上级→本部门）→ 岗位 → 个人特例</span>
+              <span v-if="previewData.department_path?.length" class="tool-hint">
+                部门链路：{{ previewData.department_path.join(" → ") }}
+              </span>
+            </div>
+            <el-radio-group v-model="previewFilter" size="small">
+              <el-radio-button value="all">全部</el-radio-button>
+              <el-radio-button value="effective">已授权</el-radio-button>
+              <el-radio-button value="denied">未授权</el-radio-button>
+            </el-radio-group>
+          </div>
+          <div v-for="group in previewGroups" :key="group.key" class="perm-preview-group">
+            <div class="perm-preview-group-title">{{ group.label }}</div>
+            <div class="perm-preview-items">
+              <div
+                v-for="item in group.items"
+                :key="item.key"
+                class="perm-preview-item"
+                :class="item.effective ? 'is-on' : 'is-off'"
+              >
+                <span class="perm-preview-label">{{ item.label }}</span>
+                <span class="perm-preview-source">{{ item.effective ? "允许" : "未授权" }} · {{ item.source }}</span>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="previewOpen = false">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -280,3 +459,18 @@ onMounted(load);
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.perm-collapse-title { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.perm-preview-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.perm-preview-summary { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.perm-preview-group { margin-bottom: 12px; }
+.perm-preview-group-title { font-size: 12.5px; font-weight: 700; color: var(--app-ink-soft); margin-bottom: 6px; }
+.perm-preview-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.perm-preview-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--app-line); font-size: 12.5px; }
+.perm-preview-item.is-on { background: #f0fdf4; border-color: #bbf7d0; }
+.perm-preview-item.is-off { background: #f8fafc; color: var(--app-muted); }
+.perm-preview-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.perm-preview-source { flex: none; font-size: 11px; color: var(--app-muted); }
+.perm-preview-item.is-on .perm-preview-source { color: #047857; }
+</style>

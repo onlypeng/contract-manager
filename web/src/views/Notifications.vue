@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, refreshUnread } from "../api";
+import { TODO_LABEL, todoBadge } from "../noticeText";
 
 const router = useRouter();
 const loading = ref(false);
@@ -96,8 +97,8 @@ onMounted(load);
       <div>
         <h1 class="page-title">通知中心</h1>
         <div class="page-subtitle">
-          待审批与审批完成等个人消息 · 未读 {{ unreadCount }} 条
-          <span v-if="unreadTodos" class="todo-count-badge">{{ unreadTodos }} 条待你审批</span>
+          个人消息与审批提醒 · 未读 {{ unreadCount }} 条
+          <span v-if="unreadTodos" class="todo-count-badge">{{ todoBadge(unreadTodos) }}</span>
         </div>
       </div>
       <div class="page-actions">
@@ -114,7 +115,7 @@ onMounted(load);
         <div class="notice-tools">
           <el-radio-group v-model="query.type" size="small">
             <el-radio-button value="all">全部</el-radio-button>
-            <el-radio-button value="approval_todo">待我审批</el-radio-button>
+            <el-radio-button value="approval_todo">{{ TODO_LABEL }}</el-radio-button>
             <el-radio-button value="approval_completed">审批完成</el-radio-button>
           </el-radio-group>
           <el-input v-model="query.keyword" clearable placeholder="搜索标题 / 内容 / 合同编号" style="width: 240px" />
@@ -135,7 +136,7 @@ onMounted(load);
           </div>
           <div class="notice-main">
             <div class="notice-head">
-              <el-tag v-if="isTodo(item)" size="small" type="warning" effect="light">待审批</el-tag>
+              <el-tag v-if="isTodo(item)" size="small" type="warning" effect="light">{{ TODO_LABEL }}</el-tag>
               <el-tag v-else size="small" type="success" effect="light">审批完成</el-tag>
               <strong>{{ item.title }}</strong>
               <span v-if="!item.is_read" class="notice-dot"></span>

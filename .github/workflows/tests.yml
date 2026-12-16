@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+      - name: Unit tests with coverage
+        run: python -m pytest tests/ -q --cov=app --cov-report=term --cov-report=xml
+      - name: End-to-end suites
+        run: |
+          python test_e2e_smoke.py
+          python test_e2e_approval.py
+          python test_e2e_security.py
+          python test_e2e_flow_rules.py
+          python test_e2e_batch.py
+          python test_e2e_external.py
+          python test_e2e_signed.py
+          python test_e2e_renewal.py
+          python test_e2e_permissions.py
+          python test_e2e_permission_org.py
+          python test_e2e_system_position.py
+          python test_e2e_org_hierarchy.py
+          python test_e2e_template_preview.py
+          python test_e2e_archive_location.py
+          python test_e2e_authz_regression.py
+          python test_e2e_prelaunch_fixes.py
+          python test_email_reminder.py
+          python test_backup_restore.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build SPA
+        working-directory: web
+        run: |
+          npm ci
+          npm run build

@@ -15,6 +15,10 @@
   --app-primary-soft: #eef2ff;
   --app-radius: 16px;
   --app-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px rgba(16, 24, 40, 0.045);
+  --app-warn-bg: #fff8ec;
+  --app-warn-line: #ffe4b8;
+  --app-warn-ink: #92610a;
+  --app-code-bg: var(--app-primary-soft);
 
   --el-color-primary: #4f46e5;
   --el-color-primary-light-3: #7c83f5;
@@ -61,12 +65,51 @@ a { color: var(--app-primary); text-decoration: none; }
 /* ---------- 布局 ---------- */
 .app-shell { min-height: 100vh; }
 
+.app-aside.is-collapsed .brand { padding: 0; justify-content: center; }
+
 .app-aside {
+  position: relative;
+  overflow: visible;
   background: #fff;
   border-right: 1px solid var(--app-line);
   display: flex;
   flex-direction: column;
   transition: width 0.2s ease;
+}
+
+/* Sidebar collapse toggle: a small round chevron anchored to the aside's
+   right edge, so it stays clickable both when the rail is collapsed (expand)
+   and when it is open — including the mobile overlay (click to close). */
+.aside-collapse-btn {
+  position: absolute;
+  top: 70px;
+  right: -13px;
+  z-index: 6;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--app-line);
+  background: #fff;
+  color: var(--app-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.10);
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease,
+    transform 0.15s ease, box-shadow 0.15s ease;
+}
+.aside-collapse-btn .el-icon { font-size: 14px; }
+.aside-collapse-btn:hover {
+  color: var(--app-primary);
+  border-color: var(--app-primary);
+  background: #fff;
+  box-shadow: 0 6px 14px rgba(79, 70, 229, 0.18);
+}
+.aside-collapse-btn:active { transform: scale(0.94); }
+.aside-collapse-btn:focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 2px;
 }
 
 .brand {
@@ -101,7 +144,7 @@ a { color: var(--app-primary); text-decoration: none; }
   letter-spacing: 0.08em;
 }
 
-.app-menu { border-right: 0; padding: 10px 8px; flex: 1; }
+.app-menu { border-right: 0; padding: 10px 8px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .app-menu .el-menu-item,
 .app-menu .el-sub-menu__title {
   height: 42px;
@@ -117,6 +160,38 @@ a { color: var(--app-primary); text-decoration: none; }
 }
 .app-menu .el-menu-item:hover,
 .app-menu .el-sub-menu__title:hover { background: #f6f8fc; }
+
+/* Icon-only rail: Element Plus wraps each collapsed item in a tooltip trigger
+   that keeps horizontal padding (and absolute positioning), which pushes the
+   icon off-centre. Neutralise the wrapper and centre the icon explicitly. */
+.app-aside.is-collapsed .app-menu.el-menu--collapse .el-menu-item,
+.app-aside.is-collapsed .app-menu.el-menu--collapse .el-sub-menu__title {
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 0;
+  margin-right: 0;
+}
+.app-aside.is-collapsed .app-menu.el-menu--collapse .el-menu-item .el-menu-tooltip__trigger {
+  position: static;
+  width: 100%;
+  height: 100%;
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.app-aside.is-collapsed .app-menu.el-menu--collapse .el-menu-item .el-icon,
+.app-aside.is-collapsed .app-menu.el-menu--collapse .el-sub-menu__title .el-icon {
+  margin: 0 !important;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
 
 .aside-foot {
   padding: 12px 16px;
@@ -145,6 +220,79 @@ a { color: var(--app-primary); text-decoration: none; }
 
 .app-main { padding: 22px 26px 40px; }
 .page { max-width: 1480px; margin: 0 auto; }
+
+/* ---------- 多开页签导航 ---------- */
+.page-tabs {
+  position: sticky;
+  top: 64px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 22px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: saturate(180%) blur(14px);
+  border-bottom: 1px solid var(--app-line);
+}
+.page-tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.page-tabs-scroll::-webkit-scrollbar { display: none; }
+.page-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--app-ink-soft);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.page-tab:hover { border-color: #c7d2fe; color: var(--app-primary); }
+.page-tab.is-active {
+  background: var(--app-primary-soft);
+  border-color: #c7d2fe;
+  color: var(--app-primary);
+  font-weight: 700;
+}
+.page-tab-label {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.page-tab-close {
+  font-size: 12px;
+  padding: 3px;
+  border-radius: 50%;
+  color: var(--app-muted);
+}
+.page-tab-close:hover { background: rgba(79, 70, 229, 0.14); color: var(--app-primary); }
+.page-tabs-more {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--app-muted);
+  cursor: pointer;
+}
+.page-tabs-more:hover { border-color: #c7d2fe; color: var(--app-primary); }
 
 /* ---------- 通用块 ---------- */
 .page-heading {
@@ -336,7 +484,83 @@ a { color: var(--app-primary); text-decoration: none; }
 
 @media (max-width: 900px) {
   .app-main { padding: 16px 12px 32px; }
+  .page-tabs { padding: 8px 12px; }
   .detail-hero { padding: 16px; }
   .app-header { padding: 0 12px; }
   .header-crumb { display: none; }
+
+  /* Icon-only rail stays in flow and sticks to the top; expanding turns it
+     into an overlay so the page underneath keeps its full width. */
+  .app-aside.is-mobile {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    align-self: flex-start;
+    z-index: 1201;
+  }
+  .app-aside.is-mobile.is-open {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: 224px !important;
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.05), 0 24px 48px rgba(15, 23, 42, 0.18);
+  }
+  .app-aside.is-mobile .aside-collapse-btn {
+    top: 72px;
+    right: -15px;
+    width: 30px;
+    height: 30px;
+  }
+  .aside-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    background: rgba(15, 23, 42, 0.42);
+  }
+
+  .page-heading { gap: 10px; margin-bottom: 14px; }
+  .page-title { font-size: 19px; }
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-value { font-size: 22px; }
+  .stat-card { padding: 13px 14px 11px; }
+}
+
+@media (max-width: 640px) {
+  .app-header { height: 56px; padding: 0 8px; }
+  .page-tabs { top: 56px; padding: 6px 10px; }
+  .page-tab-label { max-width: 112px; }
+  .header-left { gap: 6px; }
+  .header-right { gap: 4px; }
+  .header-title { font-size: 15px; }
+  .header-create-text,
+  .user-name,
+  .user-role { display: none; }
+  .user-chip { padding: 2px 4px; gap: 5px; }
+  .notice-bell { margin: 0; }
+
+  .app-main { padding: 12px 10px 28px; }
+  .panel-head { padding: 11px 14px; }
+  .panel-body { padding: 14px; }
+  .detail-hero { padding: 14px; }
+  .detail-hero h1 { font-size: 19px; }
+  .detail-tabs .el-tabs__header { padding: 0 8px; }
+
+  /* Dialogs and message boxes must never exceed the viewport. */
+  .el-dialog {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px);
+    margin-top: 5vh !important;
+  }
+  .el-dialog__header { padding: 15px 16px 10px; }
+  .el-dialog__body { padding: 14px 16px; }
+  .el-dialog__footer { padding: 10px 16px 14px; }
+  .el-message-box {
+    width: calc(100vw - 32px) !important;
+    max-width: calc(100vw - 32px);
+  }
+  .el-drawer { width: calc(100vw - 32px) !important; }
+
+  .el-table { font-size: 12.5px; }
+  .el-table .cell { padding: 0 8px; }
+  .el-pagination { flex-wrap: wrap; row-gap: 6px; }
+  .el-notification { width: calc(100vw - 24px) !important; }
 }

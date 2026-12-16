@@ -1,9 +1,11 @@
 """Contract ledger, detail, lifecycle actions and Excel export."""
-from datetime import date, timedelta
-from io import BytesIO
+import csv
+import json
+from datetime import date, datetime, timedelta
+from io import BytesIO, StringIO
 
 from flask import request, send_file
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from ..contracts import (
     SORT_OPTIONS,
@@ -16,23 +18,30 @@ from ..contracts import (
     auto_original_location,
 )
 from ..approvals import create_approval_instance
+from ..company import read_company
+from ..contract_body import archive_contract_body, load_template_row
+from ..table_fields import table_value_complete
+from ..template_vars import apply_system_values, contract_context
 from ..db import get_db
 from ..dictionaries import dict_default, dict_label, dict_options
-from ..files import has_current_sealed_scan, save_contract_file
+from ..files import MAGIC, has_current_sealed_scan, save_contract_file
 from ..groups import active_group_names, group_choices
+from ..templates import read_required_fields
 from ..notifications import (
     clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids,
 )
+from ..permission_catalog import user_permission_keys
 from ..permissions import (
     can_edit_contract, can_manage_contract, can_view_contract,
+    visible_contract_where,
 )
 from ..utils import (
-    generate_contract_no, log_action, now_str, parse_amount, parse_form_date,
-    validate_date_order,
+    allowed_file, generate_contract_no, log_action, now_str, parse_amount,
+    parse_form_date, validate_date_order,
 )
 from ._helpers import (
-    api_bp, api_login_required, api_role_required, arg, arg_int, as_dict, as_list,
-    body, fail, load_contract, ok, resolve_user,
+    api_bp, api_login_required, api_permission_required, arg, arg_int, as_dict,
+    as_list, body, fail, load_contract, ok, resolve_user,
 )
 
 PER_PAGE = 20
@@ -58,7 +67,110 @@ def _int_or_none(value):
         return None
 
 
-def _validate(db, form, contract=None):
+def _resolve_template_values(db, result, raw_json, contract_no=None):
+    """Merge typed values with fixed variables (company / counterparty / contract).
+
+    Returns a plain dict; ``None`` inputs degrade to an empty mapping so a
+    malformed payload cannot break contract creation.
+    """
+    try:
+        raw = json.loads(raw_json) if raw_json else {}
+    except (TypeError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    context = contract_context(dict(result, contract_no=contract_no))
+    counterparty = None
+    name = context.get("counterparty")
+    if name:
+        row = db.execute(
+            "SELECT * FROM counterparty WHERE name = ? LIMIT 1", (name,)
+        ).fetchone()
+        counterparty = dict(row) if row else None
+    return apply_system_values(raw, read_company(db), counterparty, context)
+
+
+def _required_field_errors(db, result, values):
+    """Return errors for template fields the template marks as mandatory.
+
+    An automatic variable (company / counterparty / contract source) is
+    considered satisfied when its resolved value is non-empty.
+    """
+    template_id = result.get("template_id")
+    if not template_id:
+        return []
+    template = db.execute(
+        "SELECT * FROM contract_template WHERE id = ?", (template_id,)
+    ).fetchone()
+    required = read_required_fields(template)
+    if not required:
+        return []
+    missing = []
+    for name in required:
+        value = (values or {}).get(name, "")
+        # A table field is satisfied by at least one non-empty data row.
+        filled = (table_value_complete(value) if isinstance(value, list)
+                  else bool(str(value).strip()))
+        if not filled:
+            missing.append(name)
+    return [f"模板必填字段「{name}」未填写。" for name in missing]
+
+
+def _template_values_json(payload):
+    """Serialise the template field map for storage; None when absent/empty."""
+    values = payload.get("template_values")
+    if isinstance(values, str):
+        try:
+            values = json.loads(values)
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(values, dict):
+        return None
+    clean = {}
+    for key, value in values.items():
+        name = str(key).strip()
+        if not name or value is None:
+            continue
+        # Table fields are lists of row objects; stringifying them would make
+        # archived values unusable for later preview/edit.
+        clean[name] = value if isinstance(value, (list, dict)) else str(value)
+    if not clean:
+        return None
+    try:
+        return json.dumps(clean, ensure_ascii=False)
+    except (ValueError, TypeError):
+        return None
+
+
+def _validate_department(db, raw_department, user, errors, current=None):
+    """Validate a contract department string server-side.
+
+    * empty means "use the operator's department" (handled by callers);
+    * non-empty must match an active department row;
+    * keeping the contract's existing department is always allowed;
+    * non admin/legal users may only pick their own department, so a forged
+      string cannot place a contract into another department's ledger.
+    """
+    raw = (raw_department or "").strip()
+    if not raw:
+        return None
+    if current and raw == current:
+        return raw
+    row = db.execute(
+        "SELECT name FROM department WHERE name = ? AND is_active = 1",
+        (raw,),
+    ).fetchone()
+    if row is None:
+        errors.append("请选择有效的启用部门。")
+        return None
+    if (user is not None and user["role"] not in ("admin", "legal")
+            and raw != (user["department"] or "")):
+        errors.append("只能选择本人所在部门。")
+        return None
+    return row["name"]
+
+
+def _validate(db, form, contract=None, user=None):
     errors = []
     title = form["title"]
     counterparty = form["counterparty"]
@@ -78,6 +190,11 @@ def _validate(db, form, contract=None):
         allowed.add(contract["group_name"])
     _check_group(selected_group, allowed, errors)
 
+    department = _validate_department(
+        db, form["department"], user, errors,
+        current=(contract["department"] if contract is not None else None),
+    )
+
     return {
         "errors": errors,
         "title": title,
@@ -89,7 +206,7 @@ def _validate(db, form, contract=None):
         "signed_date": signed_date,
         "end_date": end_date,
         "group_name": selected_group or None,
-        "department": form["department"] or None,
+        "department": department,
         "template_id": _int_or_none(form["template_id"]),
         "remark": form["remark"] or None,
     }
@@ -136,6 +253,12 @@ def contract_detail(contract_id):
 
     db = get_db()
     user = resolve_user()
+    # Linked counterparty master record (matched by exact name) — enrich the
+    # detail view without touching the free-text value stored on the contract.
+    counterparty = db.execute(
+        "SELECT * FROM counterparty WHERE name = ? LIMIT 1",
+        (contract["counterparty"],),
+    ).fetchone()
     files = db.execute(
         """SELECT f.*, u.display_name AS uploader_name
              FROM contract_file f
@@ -197,17 +320,70 @@ def contract_detail(contract_id):
             for row in resolve_recipient_ids(db, saved_ids)
         ]
 
+    template_values = {}
+    if contract["template_values"]:
+        try:
+            loaded = json.loads(contract["template_values"])
+            if isinstance(loaded, dict):
+                template_values = loaded
+        except (ValueError, TypeError):
+            pass
+
+    # Renewal chain: the source contract this one renews (if any) and every
+    # renewal created from this contract.
+    renewed_from = None
+    if contract["renewed_from_id"]:
+        row = db.execute(
+            "SELECT * FROM contract WHERE id = ?",
+            (contract["renewed_from_id"],),
+        ).fetchone()
+        if row is not None and can_view_contract(user, row):
+            renewed_from = {
+                "id": row["id"], "contract_no": row["contract_no"],
+                "title": row["title"], "status": row["status"],
+                "signed_date": row["signed_date"], "end_date": row["end_date"],
+            }
+    renewal_items = []
+    for row in db.execute(
+        "SELECT * FROM contract WHERE renewed_from_id = ? ORDER BY id DESC",
+        (contract_id,),
+    ).fetchall():
+        if can_view_contract(user, row):
+            renewal_items.append({
+                "id": row["id"], "contract_no": row["contract_no"],
+                "title": row["title"], "status": row["status"],
+                "start_date": row["start_date"], "end_date": row["end_date"],
+                "created_at": row["created_at"],
+            })
+
+    # Never expose internal storage coordinates / hashes to the browser.
+    file_items = []
+    for row in files:
+        item = dict(row)
+        item.pop("stored_path", None)
+        item.pop("file_hash", None)
+        file_items.append(item)
+
+    perm_keys = user_permission_keys(db, user)
+
+    def can(key):
+        return key in perm_keys
+
     return ok({
         "contract": dict(contract),
+        "template_values": template_values,
         "owner_name": owner["display_name"] if owner else None,
+        "counterparty_profile": as_dict(counterparty),
         "notify_recipients": notify_recipients,
         "type_label": dict_label(db, "contract_type", contract["contract_type"]),
         "days_left": days_left,
-        "files": as_list(files),
+        "files": file_items,
         "instance": as_dict(instance),
         "nodes": as_list(nodes),
         "logs": as_list(logs),
         "managers": as_list(managers),
+        "renewed_from": renewed_from,
+        "renewals": renewal_items,
         "users": as_list(db.execute(
             "SELECT id, username, display_name, department FROM user "
             "WHERE is_active = 1 ORDER BY display_name"
@@ -218,13 +394,19 @@ def contract_detail(contract_id):
             "privileged": privileged,
             "can_manage": can_manage,
             "can_edit": can_edit_contract(user, contract),
-            "can_grant": (privileged or contract["owner_id"] == user["id"]) and editable,
-            "can_write_files": editable and (can_manage or privileged),
-            "can_submit": contract["status"] == "draft" and (can_manage or privileged),
+            "can_grant": ((privileged or contract["owner_id"] == user["id"])
+                          and editable and can("contract_grant")),
+            "can_write_files": (editable and (can_manage or privileged)
+                                and can("contract_manage_files")),
+            "can_submit": (contract["status"] == "draft"
+                           and (can_manage or privileged) and can("contract_submit")),
             "can_sign": (contract["status"] == "approved"
-                         and (can_manage or privileged)),
-            "can_archive": contract["status"] == "signed" and privileged,
-            "can_terminate": editable and privileged,
+                         and (can_manage or privileged) and can("contract_sign")),
+            "can_archive": (contract["status"] == "signed"
+                            and (can_manage or privileged) and can("contract_archive")),
+            "can_renew": (contract["status"] in ("approved", "signed", "archived")
+                          and (can_manage or privileged) and can("contract_renew")),
+            "can_terminate": (editable and privileged and can("contract_terminate")),
         },
     })
 
@@ -232,26 +414,63 @@ def contract_detail(contract_id):
 # ---------------------------------------------------------------------------
 # Create / update
 # ---------------------------------------------------------------------------
-@api_bp.post("/contracts")
-@api_role_required("business", "legal")
-def create_contract():
-    db = get_db()
-    user = resolve_user()
-    form = _form(body())
-    result = _validate(db, form)
-    if result["errors"]:
-        return fail("提交的信息有误，请检查。", 422, result["errors"])
+def _create_contract_record(db, user, payload):
+    """Validate and persist one contract.
+
+    Shared by the single create endpoint and batch import so both enforce the
+    exact same validation and produce identical records.
+
+    Returns ``(data, errors, fail_message)``; ``errors`` is empty on success.
+    """
+    form = _form(payload)
+    result = _validate(db, form, user=user)
+    errors = list(result["errors"])
+
+    # Optional renewal link: the new contract copies from an existing effective
+    # contract (approved / signed / archived) and then runs the normal flow.
+    renewed_from_id = _int_or_none((payload or {}).get("renewed_from_id"))
+    renewed_from_row = None
+    if renewed_from_id:
+        renewed_from_row = db.execute(
+            "SELECT * FROM contract WHERE id = ?", (renewed_from_id,)
+        ).fetchone()
+        if renewed_from_row is None:
+            errors.append("续期来源合同不存在。")
+            renewed_from_id = None
+        elif not can_view_contract(user, renewed_from_row):
+            errors.append("你没有权限基于该合同创建续期合同。")
+            renewed_from_id = None
+        elif "contract_renew" not in user_permission_keys(db, user):
+            errors.append("你没有续期合同的权限。")
+            renewed_from_id = None
+        elif renewed_from_row["status"] not in ("approved", "signed", "archived"):
+            errors.append("只有已通过、已签署或已归档的合同可以续期。")
+            renewed_from_id = None
+
+    if errors:
+        return None, errors, "提交的信息有误，请检查。"
 
     now = now_str()
     contract_no = generate_contract_no(db)
     location = auto_original_location(user)
+
+    resolved_values = _resolve_template_values(
+        db, result, _template_values_json(payload), contract_no
+    )
+    template_values = (
+        json.dumps(resolved_values, ensure_ascii=False) if resolved_values else None
+    )
+    seal_enabled = 1 if (payload or {}).get("seal", True) else 0
+    required_errors = _required_field_errors(db, result, resolved_values)
+    if required_errors:
+        return None, required_errors, "模板必填字段未填写。"
     cursor = db.execute(
         """INSERT INTO contract
              (contract_no, title, contract_type, counterparty, amount, currency,
               start_date, signed_date, end_date, owner_id, department, department_id,
-              template_id, group_name, status, original_location, remark,
-              created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)""",
+              template_id, template_values, seal_enabled, group_name, status,
+              original_location, remark, renewed_from_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)""",
         (
             contract_no, result["title"], result["contract_type"],
             result["counterparty"], result["amount"], result["currency"],
@@ -259,15 +478,232 @@ def create_contract():
             user["id"],
             result["department"] or user["department"],
             _department_id(db, result["department"] or user["department"]),
-            result["template_id"], result["group_name"], location,
-            result["remark"], now, now,
+            result["template_id"], template_values, seal_enabled,
+            result["group_name"], location, result["remark"], renewed_from_id,
+            now, now,
         ),
     )
     contract_id = cursor.lastrowid
     db.commit()
-    log_action("contract", "create", object_id=contract_id,
-               contract_id=contract_id, detail=f"创建合同 {contract_no}")
-    return ok({"id": contract_id, "contract_no": contract_no}, message="合同已创建。")
+    if renewed_from_id:
+        log_action("contract", "create", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"基于原合同 #{renewed_from_id} 创建续期合同 {contract_no}")
+    else:
+        log_action("contract", "create", object_id=contract_id,
+                   contract_id=contract_id, detail=f"创建合同 {contract_no}")
+
+    # Render the template into a body PDF so the contract carries its document.
+    # Best-effort: a rendering problem must not undo a successful creation.
+    body_file_id = None
+    if result["template_id"]:
+        template = load_template_row(result["template_id"])
+        if template is not None:
+            body_file_id = archive_contract_body(
+                contract_id, user["id"], template, resolved_values,
+                result["title"], seal=bool(seal_enabled),
+            )
+    return (
+        {"id": contract_id, "contract_no": contract_no, "body_file_id": body_file_id},
+        None,
+        None,
+    )
+
+
+@api_bp.post("/contracts")
+@api_permission_required("contract_create")
+def create_contract():
+    data, errors, fail_message = _create_contract_record(
+        get_db(), resolve_user(), body()
+    )
+    if errors:
+        return fail(fail_message, 422, errors)
+    return ok(data, message="合同已创建。")
+
+
+# ---------------------------------------------------------------------------
+# Batch import
+# ---------------------------------------------------------------------------
+IMPORT_MAX_ROWS = 500
+IMPORT_HEADERS = {
+    "标题": "title", "title": "title",
+    "合同类型": "contract_type", "contract_type": "contract_type",
+    "相对方": "counterparty", "counterparty": "counterparty",
+    "金额": "amount", "amount": "amount",
+    "币种": "currency", "currency": "currency",
+    "开始日期": "start_date", "start_date": "start_date",
+    "签订日期": "signed_date", "signed_date": "signed_date",
+    "结束日期": "end_date", "end_date": "end_date",
+    "分组": "group_name", "group_name": "group_name",
+    "部门": "department", "department": "department",
+    "签署人": "signer", "signer": "signer",
+    "备注": "remark", "remark": "remark",
+}
+IMPORT_TEMPLATE_HEADERS = [
+    "标题", "合同类型", "相对方", "金额", "币种",
+    "开始日期", "签订日期", "结束日期", "分组", "部门", "签署人", "备注",
+]
+
+
+def _cell_text(value):
+    """Normalise a spreadsheet cell into the string form validators expect."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _decode_csv(raw):
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def _rows_from_matrix(matrix):
+    """Map a header + data matrix into payload dicts; return (rows, error)."""
+    matrix = [
+        list(row) for row in matrix
+        if row is not None and any(_cell_text(cell) for cell in row)
+    ]
+    if not matrix:
+        return None, "导入内容为空。"
+    columns = []
+    for header in matrix[0]:
+        text = _cell_text(header)
+        columns.append(IMPORT_HEADERS.get(text) or IMPORT_HEADERS.get(text.lower()))
+    if "title" not in columns or "counterparty" not in columns:
+        return None, "表头需至少包含「标题」与「相对方」两列（可下载导入模板参考）。"
+    rows = []
+    for row in matrix[1:]:
+        payload = {}
+        for index, key in enumerate(columns):
+            if key and index < len(row):
+                payload[key] = _cell_text(row[index])
+        rows.append(payload)
+    if not rows:
+        return None, "未找到可导入的数据行。"
+    return rows, None
+
+
+@api_bp.get("/contracts/import-template")
+@api_permission_required("contract_import")
+def import_contract_template():
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "合同导入"
+    sheet.append(IMPORT_TEMPLATE_HEADERS)
+    guide = workbook.create_sheet("填写说明")
+    guide.append(["字段", "是否必填", "说明"])
+    guide.append(["标题", "必填", "合同名称"])
+    guide.append(["相对方", "必填", "合同相对方名称"])
+    guide.append(["合同类型", "必填", "需与系统「合同类型」字典中的启用选项一致"])
+    guide.append(["金额", "选填", "数字，可带小数"])
+    guide.append(["币种", "选填", "需与系统「币种」字典一致，留空使用默认币种"])
+    guide.append(["开始日期/签订日期/结束日期", "选填", "格式 YYYY-MM-DD"])
+    guide.append(["分组", "选填", "需为系统中已有的启用分组名称"])
+    guide.append(["部门", "选填", "留空则使用导入人所在部门"])
+    guide.append(["签署人/备注", "选填", "文本"])
+    guide.append([])
+    guide.append(["提示", "", "支持 .xlsx 与 .csv（UTF-8 编码）；单次最多 500 条；每行独立校验，失败行不影响其他行。"])
+
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    return send_file(
+        output,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name="contract_import_template.xlsx",
+    )
+
+
+@api_bp.post("/contracts/batch-import")
+@api_permission_required("contract_import")
+def batch_import_contracts():
+    db = get_db()
+    user = resolve_user()
+    upload = request.files.get("file")
+
+    if upload is not None and upload.filename:
+        filename = upload.filename.lower()
+        try:
+            if filename.endswith(".csv"):
+                text = _decode_csv(upload.read())
+                if text is None:
+                    return fail("CSV 编码无法识别，请使用 UTF-8 保存后重试。", 422)
+                matrix = list(csv.reader(StringIO(text)))
+            elif filename.endswith((".xlsx", ".xlsm")):
+                workbook = load_workbook(upload, data_only=True, read_only=True)
+                try:
+                    matrix = [list(row) for row in workbook.active.iter_rows(values_only=True)]
+                finally:
+                    workbook.close()
+            else:
+                return fail("仅支持 .xlsx 或 .csv 文件。", 422)
+        except Exception:
+            return fail("文件解析失败，请确认文件为有效的 Excel 或 CSV。", 422)
+        rows, error = _rows_from_matrix(matrix)
+    else:
+        payload = body() or {}
+        csv_text = payload.get("csv")
+        raw_rows = payload.get("rows")
+        if isinstance(csv_text, str) and csv_text.strip():
+            rows, error = _rows_from_matrix(list(csv.reader(StringIO(csv_text))))
+        elif isinstance(raw_rows, list):
+            rows = [
+                {str(k).strip(): _cell_text(v) for k, v in row.items()}
+                for row in raw_rows if isinstance(row, dict)
+            ]
+            rows = [row for row in rows if any(row.values())]
+            error = None if rows else "未找到可导入的数据行。"
+        else:
+            return fail("请上传导入文件或粘贴 CSV 数据。", 422)
+
+    if error:
+        return fail(error, 422)
+    if len(rows) > IMPORT_MAX_ROWS:
+        return fail(f"单次最多导入 {IMPORT_MAX_ROWS} 条，当前 {len(rows)} 条。", 422)
+
+    items = []
+    created = 0
+    for index, row in enumerate(rows, start=1):
+        try:
+            data, errors, _message = _create_contract_record(db, user, row)
+        except Exception:
+            db.rollback()
+            data, errors = None, ["导入该行时发生错误，请检查数据后重试。"]
+        if errors:
+            items.append({
+                "row": index,
+                "ok": False,
+                "title": row.get("title", ""),
+                "errors": errors if isinstance(errors, list) else [str(errors)],
+            })
+        else:
+            created += 1
+            items.append({
+                "row": index,
+                "ok": True,
+                "id": data["id"],
+                "contract_no": data["contract_no"],
+                "title": row.get("title", ""),
+            })
+
+    failed = len(rows) - created
+    log_action("contract", "import",
+               detail=f"批量导入合同：共 {len(rows)} 条，成功 {created} 条，失败 {failed} 条")
+    return ok(
+        {"total": len(rows), "created": created, "failed": failed, "items": items},
+        message=f"导入完成：成功 {created} 条，失败 {failed} 条。",
+    )
 
 
 @api_bp.put("/contracts/<int:contract_id>")
@@ -278,8 +714,9 @@ def update_contract(contract_id):
         return error
 
     db = get_db()
+    user = resolve_user()
     form = _form(body())
-    result = _validate(db, form, contract=contract)
+    result = _validate(db, form, contract=contract, user=user)
     if result["errors"]:
         return fail("提交的信息有误，请检查。", 422, result["errors"])
 
@@ -290,31 +727,110 @@ def update_contract(contract_id):
         ).fetchone()
         location = auto_original_location(owner) if owner else None
 
+    resolved_values = _resolve_template_values(
+        db, result, _template_values_json(body()), contract["contract_no"]
+    )
+    template_values = (
+        json.dumps(resolved_values, ensure_ascii=False) if resolved_values else None
+    )
+    seal_enabled = 1 if (body() or {}).get("seal", True) else 0
+    required_errors = _required_field_errors(db, result, resolved_values)
+    if required_errors:
+        return fail("模板必填字段未填写。", 422, required_errors)
+
+    previous_values = contract["template_values"] or None
+    previous_seal = (
+        contract["seal_enabled"] if "seal_enabled" in contract.keys() else 1
+    )
     db.execute(
         """UPDATE contract SET
              title = ?, contract_type = ?, counterparty = ?, amount = ?,
              currency = ?, start_date = ?, signed_date = ?, end_date = ?,
-             department = ?, department_id = ?, template_id = ?, group_name = ?,
-             original_location = ?, remark = ?, updated_at = ?
+             department = ?, department_id = ?, template_id = ?, template_values = ?,
+             seal_enabled = ?, group_name = ?, original_location = ?, remark = ?,
+             signer = ?, updated_at = ?
            WHERE id = ?""",
         (
             result["title"], result["contract_type"], result["counterparty"],
             result["amount"], result["currency"], result["start_date"],
             result["signed_date"], result["end_date"], result["department"],
             _department_id(db, result["department"]), result["template_id"],
-            result["group_name"], location, result["remark"], now_str(), contract_id,
+            template_values, seal_enabled, result["group_name"], location,
+            result["remark"], form["signer"] or contract["signer"], now_str(),
+            contract_id,
         ),
     )
     db.commit()
     log_action("contract", "update", object_id=contract_id,
                contract_id=contract_id, detail="编辑合同基本信息")
-    return ok({"id": contract_id}, message="合同已更新。")
+
+    # Regenerate the body only when the template, its values or the seal option
+    # actually changed, so a plain metadata edit does not create a new version.
+    body_file_id = None
+    changed = (
+        (template_values or None) != previous_values
+        or seal_enabled != previous_seal
+    )
+    if result["template_id"] and changed:
+        template = load_template_row(result["template_id"])
+        if template is not None:
+            body_file_id = archive_contract_body(
+                contract_id, resolve_user()["id"], template, resolved_values,
+                result["title"], seal=bool(seal_enabled),
+            )
+    return ok({"id": contract_id, "body_file_id": body_file_id}, message="合同已更新。")
+
+
+def _validate_sealed_uploads(files, label):
+    """Validate uploaded scan files (extension + magic number) for any endpoint.
+
+    ``label`` is the human name used in the missing-file message so external
+    registration and signed-contract entry can keep their own wording.
+    """
+    errors = []
+    if not files:
+        errors.append(f"请上传{label}（PDF / JPG / PNG）。")
+    if len(files) > 9:
+        errors.append("盖章件最多上传 9 个文件，请合并或分批上传。")
+    for item in files:
+        if not allowed_file(item.filename):
+            errors.append(f"「{item.filename}」格式不受支持，仅允许 PDF / JPG / JPEG / PNG。")
+            continue
+        ext = item.filename.rsplit(".", 1)[1].lower()
+        head = item.stream.read(16)
+        item.stream.seek(0)
+        if not MAGIC[ext](head):
+            errors.append(f"「{item.filename}」内容与扩展名不符，请上传有效的图片或 PDF 文件。")
+    return errors
+
+
+def _save_scan_pages(contract_id, files, remark_prefix, warnings):
+    """Persist multi-page scans: page 1 as main, others as page2/page3...
+
+    Each page type owns its own version chain, so multiple photos coexist as
+    current pages instead of superseding one another.
+    """
+    for index, item in enumerate(files, start=1):
+        file_type = "main" if index == 1 else f"page{index}"
+        remark = remark_prefix if index == 1 else f"{remark_prefix}第 {index} 页"
+        _fid, upload_error = save_contract_file(
+            contract_id, item, "sealed_scan", file_type, remark
+        )
+        if upload_error:
+            warnings.append(f"第 {index} 页上传失败：{upload_error}")
 
 
 @api_bp.post("/contracts/external")
-@api_role_required("business", "legal")
+@api_permission_required("contract_external")
 def create_external_contract():
-    """Register an already-signed contract that was drafted outside the system."""
+    """Register a counterparty-stamped contract and route it into approval.
+
+    The counterparty's stamped scan/photo is mandatory (one or several pages).
+    A fresh registration starts as ``draft``; with ``submit=1`` it immediately
+    enters the dedicated external approval flow (``approval_flow.source =
+    'external'``). Passing approval marks it ``signed`` because the stamped
+    document already exists.
+    """
     db = get_db()
     user = resolve_user()
     form = _form(request.form)
@@ -329,12 +845,18 @@ def create_external_contract():
     amount = parse_amount(form["amount"], errors)
     validate_date_order(None, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
+    validated_dept = _validate_department(db, form["department"], user, errors)
+
+    sealed_files = [
+        item for item in request.files.getlist("sealed_scan")
+        if item is not None and item.filename
+    ]
+    errors.extend(_validate_sealed_uploads(
+        sealed_files, "对方盖章的合同扫描件或照片"
+    ))
     if errors:
         return fail("提交的信息有误，请检查。", 422, errors)
 
-    sealed = request.files.get("sealed_scan")
-    has_sealed = bool(sealed and sealed.filename)
-    status = "signed" if has_sealed else "approved"
     now = now_str()
     contract_no = generate_contract_no(db)
     location = auto_original_location(user)
@@ -345,25 +867,20 @@ def create_external_contract():
               source, group_name, status, signed_date, signer,
               original_location, remark, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
-                   'external', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   'external', ?, 'draft', ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, form["title"], contract_type, form["counterparty"],
             amount, currency, form["start_date"] or None, end_date,
-            user["id"], form["department"] or user["department"],
-            _department_id(db, form["department"] or user["department"]),
-            form["group_name"] or None, status, signed_date,
+            user["id"], validated_dept or user["department"],
+            _department_id(db, validated_dept or user["department"]),
+            form["group_name"] or None, signed_date,
             form["signer"] or user["display_name"], location,
             form["remark"] or None, now, now,
         ),
     )
     contract_id = cursor.lastrowid
     warnings = []
-    if has_sealed:
-        _fid, upload_error = save_contract_file(
-            contract_id, sealed, "sealed_scan", "main", "外部合同盖章件"
-        )
-        if upload_error:
-            warnings.append(f"合同已登记，但盖章件上传失败：{upload_error}")
+    _save_scan_pages(contract_id, sealed_files, "外部合同盖章件", warnings)
     attachment = request.files.get("attachment")
     if attachment and attachment.filename:
         _fid, upload_error = save_contract_file(
@@ -373,20 +890,175 @@ def create_external_contract():
             warnings.append(f"附件上传失败：{upload_error}")
 
     db.commit()
+    status = "draft"
+    want_submit = (request.form.get("submit") or "").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    if want_submit:
+        _instance_id, submit_error = _start_approval(db, contract_id)
+        if submit_error:
+            warnings.append(f"合同已保存为草稿，但提交审批失败：{submit_error}")
+        else:
+            status = "approving"
+
     log_action("contract", "register_external", object_id=contract_id,
                contract_id=contract_id,
-               detail=f"登记外部合同 {contract_no}（{form['counterparty']}），状态 {status}")
+               detail=f"登记外部合同 {contract_no}（{form['counterparty']}），"
+                      f"盖章件 {len(sealed_files)} 页，状态 {status}")
+    message = (
+        "外部合同已登记并提交审批。" if status == "approving" else "外部合同已登记为草稿。"
+    )
     return ok({
         "id": contract_id,
         "contract_no": contract_no,
         "status": status,
         "warnings": warnings,
-    }, message="外部合同已登记。")
+    }, message=message)
+
+
+# ---------------------------------------------------------------------------
+# Already-signed contract entry & management
+# ---------------------------------------------------------------------------
+@api_bp.post("/contracts/signed")
+@api_permission_required("contract_signed_entry")
+def create_signed_contract():
+    """Record a contract that was already signed offline by both parties.
+
+    Unlike external registration (counterparty-stamped document awaiting our
+    approval), these contracts are fully executed, so they skip approval and
+    are stored directly as ``signed`` with source ``signed`` for later
+    management (edit metadata, attach files, archive or terminate).
+    """
+    db = get_db()
+    user = resolve_user()
+    form = _form(request.form)
+    errors = []
+    raw_signed = form["signed_date"]
+    raw_end = form["end_date"]
+    if not (form["title"] and form["counterparty"] and raw_signed and raw_end):
+        errors.append("标题、相对方、签订日期和到期日期均为必填项。")
+    contract_type, currency = _check_contract_enums(db, form, errors)
+    signed_date = parse_form_date(raw_signed, "签订日期", errors)
+    end_date = parse_form_date(raw_end, "到期日期", errors)
+    start_date = parse_form_date(form["start_date"], "开始日期", errors)
+    amount = parse_amount(form["amount"], errors)
+    validate_date_order(start_date, signed_date, end_date, errors)
+    _check_group(form["group_name"], active_group_names(db), errors)
+    validated_dept = _validate_department(db, form["department"], user, errors)
+
+    sealed_files = [
+        item for item in request.files.getlist("sealed_scan")
+        if item is not None and item.filename
+    ]
+    errors.extend(_validate_sealed_uploads(
+        sealed_files, "已签署的合同扫描件或照片（双方签字盖章）"
+    ))
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
+
+    now = now_str()
+    contract_no = generate_contract_no(db)
+    location = auto_original_location(user)
+    cursor = db.execute(
+        """INSERT INTO contract
+             (contract_no, title, contract_type, counterparty, amount, currency,
+              start_date, signed_date, end_date, owner_id, department, department_id,
+              template_id, source, group_name, status, signer,
+              original_location, remark, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
+                   'signed', ?, 'signed', ?, ?, ?, ?, ?)""",
+        (
+            contract_no, form["title"], contract_type, form["counterparty"],
+            amount, currency, start_date, signed_date, end_date,
+            user["id"], validated_dept or user["department"],
+            _department_id(db, validated_dept or user["department"]),
+            form["group_name"] or None, form["signer"] or user["display_name"],
+            location, form["remark"] or None, now, now,
+        ),
+    )
+    contract_id = cursor.lastrowid
+    warnings = []
+    _save_scan_pages(contract_id, sealed_files, "已签合同扫描件", warnings)
+    attachment = request.files.get("attachment")
+    if attachment and attachment.filename:
+        _fid, upload_error = save_contract_file(
+            contract_id, attachment, "attachment", None, None
+        )
+        if upload_error:
+            warnings.append(f"附件上传失败：{upload_error}")
+    db.commit()
+    log_action("contract", "register_signed", object_id=contract_id,
+               contract_id=contract_id,
+               detail=f"录入已签合同 {contract_no}（{form['counterparty']}），"
+                      f"签署件 {len(sealed_files)} 页")
+    return ok({
+        "id": contract_id,
+        "contract_no": contract_no,
+        "status": "signed",
+        "warnings": warnings,
+    }, message="已签订合同已录入。")
+
+
+@api_bp.get("/contracts/signed/summary")
+@api_login_required
+def signed_contracts_summary():
+    """Headline numbers for the signed-contract management page."""
+    user = resolve_user()
+    db = get_db()
+    scope_sql, scope_params = visible_contract_where(user)
+    today = date.today()
+    soon = (today + timedelta(days=30)).isoformat()
+    row = db.execute(
+        f"""SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN c.status = 'signed' THEN 1 ELSE 0 END) AS active,
+                   SUM(CASE WHEN c.status = 'archived' THEN 1 ELSE 0 END) AS archived,
+                   SUM(CASE WHEN c.status = 'signed' AND c.end_date IS NOT NULL
+                             AND c.end_date >= ? AND c.end_date <= ? THEN 1 ELSE 0 END) AS expiring,
+                   COALESCE(SUM(CASE WHEN c.status IN ('signed', 'archived')
+                                     THEN c.amount ELSE 0 END), 0) AS amount_total
+              FROM contract c
+             WHERE {scope_sql} AND c.source = 'signed'""",
+        [today.isoformat(), soon] + list(scope_params),
+    ).fetchone()
+    return ok({
+        "total": row["total"] or 0,
+        "active": row["active"] or 0,
+        "archived": row["archived"] or 0,
+        "expiring": row["expiring"] or 0,
+        "amount_total": row["amount_total"] or 0,
+    })
 
 
 # ---------------------------------------------------------------------------
 # Lifecycle
 # ---------------------------------------------------------------------------
+def _start_approval(db, contract_id):
+    """Atomically move a draft contract into approval.
+
+    Returns ``(instance_id, error_message)``. On failure the draft status is
+    restored so the caller sees no half-submitted contract.
+    """
+    claimed = db.execute(
+        "UPDATE contract SET status = 'approving', updated_at = ? "
+        "WHERE id = ? AND status = 'draft'",
+        (now_str(), contract_id),
+    )
+    if claimed.rowcount == 0:
+        return None, "合同状态已变化，请刷新后重试。"
+    db.commit()
+
+    instance_id = create_approval_instance(contract_id)
+    if not instance_id:
+        # No valid approver: restore the draft so the user can retry later.
+        db.execute(
+            "UPDATE contract SET status = 'draft', updated_at = ? WHERE id = ?",
+            (now_str(), contract_id),
+        )
+        db.commit()
+        return None, "审批链未配置有效审批人，请联系管理员。"
+    return instance_id, None
+
+
 @api_bp.post("/contracts/<int:contract_id>/submit")
 @api_login_required
 def submit_contract(contract_id):
@@ -395,20 +1067,21 @@ def submit_contract(contract_id):
         return error
     user = resolve_user()
     db = get_db()
-    if not (can_manage_contract(user, contract) or user["role"] in ("admin", "legal")):
+    perm_keys = user_permission_keys(db, user)
+    if ("contract_submit" not in perm_keys
+            or not (can_manage_contract(user, contract)
+                    or user["role"] in ("admin", "legal"))):
         return fail("你没有权限提交这份合同。", 403)
     if contract["status"] != "draft":
         return fail("只有草稿状态的合同可以提交审批。", 409)
+    if (contract["source"] == "external"
+            and not has_current_sealed_scan(contract_id)):
+        return fail("请先上传对方盖章的合同扫描件或照片，再提交审批。", 409)
 
-    instance_id = create_approval_instance(contract_id)
-    if not instance_id:
-        return fail("审批链未配置有效审批人，请联系管理员。", 409)
+    _instance_id, submit_error = _start_approval(db, contract_id)
+    if submit_error:
+        return fail(submit_error, 409)
 
-    db.execute(
-        "UPDATE contract SET status = 'approving', updated_at = ? WHERE id = ?",
-        (now_str(), contract_id),
-    )
-    db.commit()
     log_action("contract", "submit", object_id=contract_id,
                contract_id=contract_id, detail="提交审批")
     return ok({"status": "approving"}, message="已提交审批。")
@@ -422,7 +1095,9 @@ def sign_contract(contract_id):
         return error
     user = resolve_user()
     db = get_db()
-    if user["role"] not in ("admin", "legal") and not can_manage_contract(user, contract):
+    if ("contract_sign" not in user_permission_keys(db, user)
+            or (user["role"] not in ("admin", "legal")
+                and not can_manage_contract(user, contract))):
         return fail("你没有权限操作这份合同。", 403)
     if contract["status"] != "approved":
         return fail("只有已通过的合同可以标记为已签署。", 409)
@@ -430,7 +1105,16 @@ def sign_contract(contract_id):
         return fail("请先上传当前有效的已盖章扫描件。", 409)
 
     payload = body()
-    signed_date = (payload.get("signed_date") or "").strip() or date.today().isoformat()
+    errors = []
+    signed_date = parse_form_date(
+        payload.get("signed_date"), "签署日期", errors
+    ) or date.today().isoformat()
+    # A signature date outside the contract term is almost always a typo.
+    validate_date_order(
+        contract["start_date"], signed_date, contract["end_date"], errors
+    )
+    if errors:
+        return fail("签署信息有误，请检查。", 422, errors)
     signer = (payload.get("signer") or "").strip() or user["display_name"]
     db.execute(
         """UPDATE contract SET status = 'signed', signed_date = ?, signer = ?,
@@ -444,11 +1128,15 @@ def sign_contract(contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/archive")
-@api_role_required("legal")
+@api_permission_required("contract_archive")
 def archive_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
         return error
+    user = resolve_user()
+    if not (can_manage_contract(user, contract)
+            or user["role"] in ("admin", "legal")):
+        return fail("你没有权限归档这份合同。", 403)
     if contract["status"] != "signed":
         return fail("只有已签署的合同可以归档。", 409)
     db = get_db()
@@ -463,11 +1151,15 @@ def archive_contract(contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/terminate")
-@api_role_required("legal")
+@api_permission_required("contract_terminate")
 def terminate_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
         return error
+    user = resolve_user()
+    if not (can_manage_contract(user, contract)
+            or user["role"] in ("admin", "legal")):
+        return fail("你没有权限终止这份合同。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("该合同已归档或已终止，不能重复操作。", 409)
     reason = (body().get("reason") or "").strip() or "无"
@@ -498,7 +1190,12 @@ def add_manager(contract_id):
     ).fetchone()
     if contract is None:
         return fail("合同不存在。", 404)
-    if user["role"] not in ("admin", "legal") and contract["owner_id"] != user["id"]:
+    if not can_view_contract(user, contract):
+        return fail("你没有权限访问这份合同。", 403)
+    if "contract_grant" not in user_permission_keys(db, user):
+        return fail("你没有添加管理人的权限。", 403)
+    if (user["role"] not in ("admin", "legal")
+            and not can_manage_contract(user, contract)):
         return fail("你没有权限修改管理人。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("合同已归档或终止，不能修改管理人。", 409)
@@ -535,7 +1232,12 @@ def remove_manager(contract_id, user_id):
     ).fetchone()
     if contract is None:
         return fail("合同不存在。", 404)
-    if user["role"] not in ("admin", "legal") and contract["owner_id"] != user["id"]:
+    if not can_view_contract(user, contract):
+        return fail("你没有权限访问这份合同。", 403)
+    if "contract_grant" not in user_permission_keys(db, user):
+        return fail("你没有修改管理人的权限。", 403)
+    if (user["role"] not in ("admin", "legal")
+            and not can_manage_contract(user, contract)):
         return fail("你没有权限修改管理人。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("合同已归档或终止，不能修改管理人。", 409)
@@ -618,7 +1320,7 @@ def group_summary():
 
 
 @api_bp.get("/contracts/export")
-@api_login_required
+@api_permission_required("contract_export")
 def export_contracts():
     user = resolve_user()
     where, params, _filters = _build_filters(user, request.args)
@@ -635,7 +1337,9 @@ def export_contracts():
     for row in rows:
         sheet.append([
             row["contract_no"], row["title"],
-            "外部登记" if row["source"] == "external" else "系统内创建",
+            {"external": "外部登记", "signed": "已签录入"}.get(
+                row["source"], "系统内创建"
+            ),
             row["group_name"], row["contract_type"], row["counterparty"],
             row["amount"], row["currency"], row["start_date"], row["signed_date"],
             row["end_date"], row["owner_name"], row["department"],

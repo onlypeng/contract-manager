@@ -2,7 +2,8 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api, refreshUnread } from "../api";
+import { api, refreshUnread, session } from "../api";
+import { TODO_LABEL, TODO_UNIT, todoBadge, todoEmpty } from "../noticeText";
 
 const router = useRouter();
 const loading = ref(false);
@@ -21,6 +22,69 @@ const form = reactive({
 
 const todos = computed(() => data.value.todos || []);
 const done = computed(() => data.value.done || []);
+const perms = computed(() => session.meta?.permissions || {});
+
+// Batch approval selection
+const selectedIds = ref([]);
+const batchOpen = ref(false);
+const batchBusy = ref(false);
+const batchComment = ref("");
+const batchResult = ref(null);
+const allSelected = computed(
+  () => todos.value.length > 0 && todos.value.every((node) => selectedIds.value.includes(node.id))
+);
+const someSelected = computed(
+  () => selectedIds.value.length > 0 && !allSelected.value
+);
+
+function toggleOne(id, checked) {
+  if (checked) {
+    if (!selectedIds.value.includes(id)) selectedIds.value = [...selectedIds.value, id];
+  } else {
+    selectedIds.value = selectedIds.value.filter((item) => item !== id);
+  }
+}
+
+function toggleAll(checked) {
+  selectedIds.value = checked ? todos.value.map((node) => node.id) : [];
+}
+
+function openBatch() {
+  if (!selectedIds.value.length) {
+    ElMessage.warning("请先勾选要批量通过的待办。");
+    return;
+  }
+  batchComment.value = "";
+  batchResult.value = null;
+  batchOpen.value = true;
+}
+
+async function submitBatch() {
+  batchBusy.value = true;
+  const titleById = new Map(todos.value.map((node) => [node.id, node.title]));
+  try {
+    const response = await api.post("/approvals/batch-approve", {
+      node_ids: selectedIds.value,
+      comment: batchComment.value,
+    });
+    const result = response.data;
+    batchResult.value = {
+      ...result,
+      items: (result.items || []).map((item) => ({
+        ...item,
+        title: titleById.get(item.node_id) || "",
+      })),
+    };
+    ElMessage.success(response.message);
+    selectedIds.value = [];
+    await Promise.all([load(), refreshUnread()]);
+    if (!result.failed) batchOpen.value = false;
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    batchBusy.value = false;
+  }
+}
 
 const modeMeta = {
   approve: { title: "通过审批", button: "确认通过", type: "success" },
@@ -94,47 +158,73 @@ onMounted(load);
   <div v-loading="loading">
     <div class="page-heading">
       <div>
-        <h1 class="page-title">我的待办</h1>
-        <div class="page-subtitle">待我审批 {{ todos.length }} 项 · 通过、退回与转交均会留痕</div>
+        <h1 class="page-title">待办审批</h1>
+        <div class="page-subtitle">待我处理的审批 · {{ TODO_LABEL }} {{ todos.length }} {{ TODO_UNIT }} · 通过、退回与转交均留痕</div>
       </div>
       <div v-if="todos.length" class="page-actions">
-        <el-tag type="warning" effect="dark">{{ todos.length }} 项待处理</el-tag>
+        <el-tag type="warning" effect="dark">{{ todoBadge(todos.length) }}</el-tag>
       </div>
     </div>
 
     <div v-if="todos.length">
-      <div v-for="node in todos" :key="node.id" class="todo-card">
+      <div class="todo-toolbar">
+        <el-checkbox
+          :model-value="allSelected"
+          :indeterminate="someSelected"
+          @change="toggleAll"
+        >
+          全选（已选 {{ selectedIds.length }} / {{ todos.length }}）
+        </el-checkbox>
+        <el-button v-if="perms.can_approve" type="success" size="small" :disabled="!selectedIds.length" @click="openBatch">
+          <el-icon><Select /></el-icon> 批量通过
+        </el-button>
+      </div>
+      <div
+        v-for="node in todos"
+        :key="node.id"
+        class="todo-card"
+        :class="{ 'is-selected': selectedIds.includes(node.id) }"
+      >
         <div class="todo-head">
-          <div style="min-width: 0">
-            <p class="todo-title">{{ node.title }}</p>
-            <div class="todo-meta">
-              <span class="mono">{{ node.contract_no }}</span> · {{ node.counterparty }}
-            </div>
-            <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
-              <span class="node-chip"><el-icon><Position /></el-icon>节点 {{ node.node_order }}：{{ node.node_name }}</span>
-              <span class="tool-hint">发起于 {{ node.instance_created }}</span>
+          <div class="todo-main">
+            <el-checkbox
+              :model-value="selectedIds.includes(node.id)"
+              class="todo-check"
+              @change="(checked) => toggleOne(node.id, checked)"
+            />
+            <div style="min-width: 0">
+              <p class="todo-title">{{ node.title }}</p>
+              <div class="todo-meta">
+                <span class="mono">{{ node.contract_no }}</span> · {{ node.counterparty }}
+              </div>
+              <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
+                <span class="node-chip"><el-icon><Position /></el-icon>节点 {{ node.node_order }}：{{ node.node_name }}</span>
+                <span class="tool-hint">发起于 {{ node.instance_created }}</span>
+              </div>
             </div>
           </div>
           <div class="page-actions">
             <el-button @click="router.push(`/contracts/${node.contract_id}`)">
               <el-icon><View /></el-icon>查看合同
             </el-button>
-            <el-button type="success" @click="open(node, 'approve')">
-              <el-icon><Check /></el-icon>通过
-            </el-button>
-            <el-button type="danger" plain @click="open(node, 'reject')">
-              <el-icon><Close /></el-icon>退回
-            </el-button>
-            <el-button plain @click="open(node, 'transfer')">
-              <el-icon><Switch /></el-icon>转交
-            </el-button>
+            <template v-if="perms.can_approve">
+              <el-button type="success" @click="open(node, 'approve')">
+                <el-icon><Check /></el-icon>通过
+              </el-button>
+              <el-button type="danger" plain @click="open(node, 'reject')">
+                <el-icon><Close /></el-icon>退回
+              </el-button>
+              <el-button plain @click="open(node, 'transfer')">
+                <el-icon><Switch /></el-icon>转交
+              </el-button>
+            </template>
           </div>
         </div>
       </div>
     </div>
 
     <div v-else class="panel" style="margin-bottom: 14px">
-      <div class="empty-state"><el-icon><CircleCheck /></el-icon>当前没有待办审批，处理完毕</div>
+      <div class="empty-state"><el-icon><CircleCheck /></el-icon>{{ todoEmpty }}，处理完毕</div>
     </div>
 
     <div class="panel">
@@ -255,6 +345,54 @@ onMounted(load);
         </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="batchOpen" title="批量通过审批" width="620px">
+      <el-alert
+        type="success"
+        :closable="false"
+        show-icon
+        title="将对你勾选的待办统一通过并写入同一审批意见；每条待办独立校验，已流转或已处理的会自动跳过。"
+        style="margin-bottom: 14px"
+      />
+      <el-form label-position="top">
+        <el-form-item label="审批意见（将应用到所有选中待办）">
+          <el-input
+            v-model="batchComment"
+            type="textarea"
+            :rows="3"
+            placeholder="填写审批意见，将记录在流程中"
+          />
+        </el-form-item>
+      </el-form>
+      <div v-if="batchResult" class="batch-result">
+        <div class="import-summary">
+          <el-tag type="info">共 {{ batchResult.total }} 条</el-tag>
+          <el-tag type="success">成功 {{ batchResult.approved }} 条</el-tag>
+          <el-tag v-if="batchResult.failed" type="danger">失败 {{ batchResult.failed }} 条</el-tag>
+        </div>
+        <el-table
+          v-if="batchResult.failed"
+          :data="batchResult.items.filter((item) => !item.ok)"
+          size="small"
+          border
+          max-height="220"
+        >
+          <el-table-column prop="title" label="合同" min-width="160" show-overflow-tooltip />
+          <el-table-column prop="message" label="失败原因" min-width="200" show-overflow-tooltip />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="batchOpen = false">关闭</el-button>
+        <el-button
+          type="success"
+          :loading="batchBusy"
+          :disabled="!selectedIds.length"
+          @click="submitBatch"
+        >
+          确认批量通过（{{ selectedIds.length }}）
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -265,4 +403,21 @@ onMounted(load);
   border-top: 1px solid var(--app-line, #e8ebf2); padding-top: 12px; margin: 4px 0 12px;
 }
 .option-hint { float: right; color: var(--app-muted); font-size: 12px; }
+.todo-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  background: #fff;
+  border: 1px solid var(--app-line);
+  border-radius: 10px;
+}
+.todo-main { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1 1 260px; }
+.todo-check { margin-top: 1px; height: auto; }
+.todo-card.is-selected { border-color: #a7f3d0; box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.12); }
+.batch-result { margin-top: 4px; }
+.import-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 </style>

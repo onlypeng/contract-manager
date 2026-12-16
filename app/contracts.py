@@ -3,8 +3,8 @@ from datetime import date, timedelta
 from io import BytesIO
 
 from flask import (
-    Blueprint, abort, flash, g, redirect, render_template, request,
-    send_file, url_for,
+    Blueprint, abort, current_app, flash, g, redirect, render_template,
+    request, send_file, url_for,
 )
 from openpyxl import Workbook
 
@@ -79,19 +79,33 @@ def _department_id(db, name):
     return row["id"] if row else None
 
 
-def auto_original_location(user):
-    """Paper-original storage location assigned from the logged-in user.
+DEFAULT_ARCHIVE_LOCATION = "合同档案（纸质原件）"
 
-    Admins maintain each user's default location in user management. When a
-    user has none configured, a stable label derived from their department and
-    name is used so the field is always filled and never user-editable.
+
+def unified_archive_location():
+    """Company-wide paper-original archive directory (same for every contract).
+
+    Configurable via ``CONTRACT_ARCHIVE_LOCATION``; never derived from the
+    creator, department or a per-user default anymore.
     """
-    configured = (user["original_location"] or "").strip()
-    if configured:
-        return configured
-    department = (user["department"] or "").strip()
-    owner = user["display_name"]
-    return f"{department} / {owner}（纸质原件）" if department else f"{owner}（纸质原件）"
+    try:
+        configured = current_app.config.get("CONTRACT_ARCHIVE_LOCATION")
+    except RuntimeError:
+        configured = None
+    if not configured:
+        import os
+
+        configured = os.environ.get("CONTRACT_ARCHIVE_LOCATION")
+    return (configured or "").strip() or DEFAULT_ARCHIVE_LOCATION
+
+
+def auto_original_location(user=None):
+    """Return the unified archive directory for a contract.
+
+    Kept with the old signature (``user`` ignored) so existing call sites and
+    legacy routes keep working while all contracts share one directory.
+    """
+    return unified_archive_location()
 
 
 def _dict_form_options(db, contract_type=None, currency=None):
@@ -162,11 +176,27 @@ def _build_filters(user, args):
         conditions.append("c.contract_type = ?")
         params.append(contract_type)
     if keyword:
-        conditions.append(
-            "(c.title LIKE ? OR c.contract_no LIKE ? OR c.counterparty LIKE ?)"
+        # LIKE always works and also covers short keywords (<3 chars) that the
+        # trigram FTS index cannot match. It now spans remark and the filled
+        # template body (template_values) as well as the basic columns.
+        like_sql = (
+            "(c.title LIKE ? OR c.contract_no LIKE ? OR c.counterparty LIKE ? "
+            "OR COALESCE(c.remark, '') LIKE ? OR COALESCE(c.template_values, '') LIKE ?)"
         )
         like = f"%{keyword}%"
-        params.extend([like, like, like])
+        like_params = [like, like, like, like, like]
+        db = get_db()
+        fts_present = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='contract_fts'"
+        ).fetchone()
+        from .search import fts_condition
+        fts_sql, fts_params = fts_condition(keyword)
+        if fts_present and fts_sql:
+            conditions.append(f"(({like_sql}) OR {fts_sql})")
+            params.extend(like_params + fts_params)
+        else:
+            conditions.append(like_sql)
+            params.extend(like_params)
     if date_from:
         conditions.append("c.end_date >= ?")
         params.append(date_from)

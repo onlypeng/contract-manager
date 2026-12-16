@@ -38,6 +38,26 @@ const routes = [
         props: { external: true },
       },
       {
+        path: "signed-contracts",
+        name: "signed-contracts",
+        // 已签合同 is fully merged into 合同台账: source=signed filters the
+        // unified ledger. Old links keep working.
+        redirect: { path: "/contracts", query: { source: "signed" } },
+      },
+      {
+        path: "signed-contracts/new",
+        name: "signed-contract-new",
+        component: () => import("./views/SignedContractEditor.vue"),
+        meta: { title: "录入已签合同" },
+      },
+      {
+        path: "contracts/:id/renew",
+        name: "contract-renew",
+        component: () => import("./views/ContractEditor.vue"),
+        meta: { title: "合同续期" },
+        props: { renew: true },
+      },
+      {
         path: "contracts/:id",
         name: "contract-detail",
         component: () => import("./views/ContractDetail.vue"),
@@ -53,7 +73,7 @@ const routes = [
         path: "approvals",
         name: "approvals",
         component: () => import("./views/Approvals.vue"),
-        meta: { title: "我的待办" },
+        meta: { title: "待办审批" },
       },
       {
         path: "notifications",
@@ -74,10 +94,22 @@ const routes = [
         meta: { title: "分组汇总" },
       },
       {
+        path: "counterparties",
+        name: "counterparties",
+        component: () => import("./views/Counterparties.vue"),
+        meta: { title: "相对方管理" },
+      },
+      {
         path: "templates",
         name: "templates",
         component: () => import("./views/Templates.vue"),
         meta: { title: "模板管理" },
+      },
+      {
+        path: "templates/guide",
+        name: "template-guide",
+        component: () => import("./views/TemplateGuide.vue"),
+        meta: { title: "模板制作说明" },
       },
       {
         path: "admin/users",
@@ -90,6 +122,12 @@ const routes = [
         name: "departments",
         component: () => import("./views/Departments.vue"),
         meta: { title: "部门管理" },
+      },
+      {
+        path: "admin/positions",
+        name: "positions",
+        component: () => import("./views/Positions.vue"),
+        meta: { title: "岗位管理" },
       },
       {
         path: "admin/flows",
@@ -114,6 +152,12 @@ const routes = [
         name: "logs",
         component: () => import("./views/Logs.vue"),
         meta: { title: "操作日志" },
+      },
+      {
+        path: "admin/company",
+        name: "company-settings",
+        component: () => import("./views/CompanySettings.vue"),
+        meta: { title: "公司信息" },
       },
       {
         path: "admin/email-settings",

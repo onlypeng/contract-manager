@@ -5,8 +5,9 @@ from flask import current_app, request, send_file
 
 from ..db import get_db
 from ..files import _type_clause, save_contract_file
+from ..permission_catalog import has_permission
 from ..permissions import can_manage_contract, can_view_contract
-from ..utils import log_action, now_str
+from ..utils import log_action, now_str, safe_upload_path
 from ._helpers import (
     api_bp, api_login_required, body, fail, ok, resolve_user,
 )
@@ -22,6 +23,26 @@ def _load(contract_id, file_id):
     return db, row
 
 
+def _load_contract(contract_id):
+    return get_db().execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+
+
+def _can_write_contract_files(db, user, contract):
+    """Overlay rule shared by set-current / delete / upload.
+
+    The caller must hold ``contract_manage_files`` AND (be admin/legal or be
+    the contract owner / an explicitly granted manager). Uploader identity
+    alone never grants write access after management rights are revoked.
+    """
+    if not has_permission(db, user, "contract_manage_files"):
+        return False
+    if user["role"] in ("admin", "legal"):
+        return True
+    return can_manage_contract(user, contract)
+
+
 @api_bp.post("/contracts/<int:contract_id>/files")
 @api_login_required
 def upload_file(contract_id):
@@ -34,16 +55,26 @@ def upload_file(contract_id):
         return fail("合同不存在。", 404)
     if not can_view_contract(user, contract):
         return fail("你没有权限访问这份合同。", 403)
-    if user["role"] not in ("admin", "legal") and not can_manage_contract(user, contract):
+    if (not has_permission(db, user, "contract_manage_files")
+            or (user["role"] not in ("admin", "legal")
+                and not can_manage_contract(user, contract))):
         return fail("你没有权限上传文件。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("合同已归档或终止，文件为只读。", 409)
 
     category = (request.form.get("file_category") or "attachment").strip()
-    if category not in ("draft", "attachment", "sealed_scan"):
-        category = "attachment"
+    # ``draft`` is server-managed only (template body archive); accepting it
+    # from clients would let a hand-made PDF be frozen as the signed body.
+    if category not in ("attachment", "sealed_scan"):
+        return fail("不支持的文件类别，仅可上传附件或盖章扫描件。", 422)
     file_type = (request.form.get("file_type") or "").strip() or None
-    if category != "sealed_scan":
+    if category == "sealed_scan":
+        import re as _re
+        if not file_type:
+            file_type = "main"
+        if not _re.match(r"^(main|page[1-9]\d*)$", file_type):
+            return fail("盖章扫描件页码类型无效。", 422)
+    else:
         file_type = None
     remark = (request.form.get("remark") or "").strip() or None
 
@@ -71,8 +102,8 @@ def download_file(contract_id, file_id):
     db, row = _load(contract_id, file_id)
     if row is None:
         return fail("文件不存在。", 404)
-    absolute = os.path.join(current_app.config["UPLOAD_FOLDER"], row["stored_path"])
-    if not os.path.isfile(absolute):
+    absolute = safe_upload_path(row["stored_path"])
+    if not absolute or not os.path.isfile(absolute):
         return fail("文件已丢失，请联系管理员。", 404)
     log_action("file", "download", object_id=file_id, contract_id=contract_id,
                detail=f"下载文件：{row['original_name']}")
@@ -89,11 +120,13 @@ def download_file(contract_id, file_id):
 def set_current(contract_id, file_id):
     db = get_db()
     user = resolve_user()
-    contract = db.execute(
-        "SELECT status FROM contract WHERE id = ?", (contract_id,)
-    ).fetchone()
+    contract = _load_contract(contract_id)
     if contract is None:
         return fail("合同不存在。", 404)
+    if not can_view_contract(user, contract):
+        return fail("你没有权限访问这份合同。", 403)
+    if not _can_write_contract_files(db, user, contract):
+        return fail("你没有权限修改该文件。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("合同已归档或终止，文件为只读。", 409)
 
@@ -102,8 +135,6 @@ def set_current(contract_id, file_id):
         return fail("文件不存在。", 404)
     if row["file_category"] != "sealed_scan":
         return fail("只有已盖章扫描件可以设为当前版本。", 409)
-    if user["role"] not in ("admin", "legal") and row["uploaded_by"] != user["id"]:
-        return fail("你没有权限修改该文件。", 403)
 
     type_sql, type_value = _type_clause(row["file_type"])
     db.execute(
@@ -124,16 +155,18 @@ def set_current(contract_id, file_id):
 def delete_file(contract_id, file_id):
     db = get_db()
     user = resolve_user()
+    contract = _load_contract(contract_id)
+    if contract is None:
+        return fail("合同不存在。", 404)
+    if not can_view_contract(user, contract):
+        return fail("你没有权限访问这份合同。", 403)
+    if not _can_write_contract_files(db, user, contract):
+        return fail("你没有权限删除该文件。", 403)
+    if contract["status"] in ("archived", "terminated"):
+        return fail("合同已归档或终止，文件为只读。", 409)
     db, row = _load(contract_id, file_id)
     if row is None:
         return fail("文件不存在。", 404)
-    if user["role"] != "admin" and row["uploaded_by"] != user["id"]:
-        return fail("你没有权限删除该文件。", 403)
-    contract = db.execute(
-        "SELECT status FROM contract WHERE id = ?", (contract_id,)
-    ).fetchone()
-    if contract and contract["status"] in ("archived", "terminated"):
-        return fail("合同已归档或终止，文件为只读。", 409)
 
     was_current = row["is_current"]
     db.execute(
@@ -147,3 +180,82 @@ def delete_file(contract_id, file_id):
                if was_current and row["file_category"] == "sealed_scan"
                else "文件已删除。")
     return ok({"message": message})
+
+
+# ---------------------------------------------------------------------------
+# Contract body versions
+# ---------------------------------------------------------------------------
+@api_bp.get("/contracts/<int:contract_id>/body-versions")
+@api_login_required
+def body_versions(contract_id):
+    """List archived body drafts (auto-generated PDFs) oldest first.
+
+    Bodies are stored as ``file_category='draft', file_type='main'``. The one
+    frozen at approval is the version that was actually signed; later drafts
+    are new working versions.
+    """
+    db = get_db()
+    user = resolve_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        return fail("合同不存在。", 404)
+    if not can_view_contract(user, contract):
+        return fail("你没有权限查看这份合同。", 403)
+    rows = db.execute(
+        """SELECT f.*, u.display_name AS uploader_name
+             FROM contract_file f
+             LEFT JOIN user u ON u.id = f.uploaded_by
+            WHERE f.contract_id = ? AND f.file_category = 'draft'
+              AND COALESCE(f.file_type, '') = 'main'
+              AND f.deleted_at IS NULL
+            ORDER BY f.version_no DESC, f.id DESC""",
+        (contract_id,),
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["frozen"] = bool(row["frozen_at"])
+        item["current"] = bool(row["is_current"])
+        # Internal storage details are never needed by the browser.
+        item.pop("stored_path", None)
+        item.pop("file_hash", None)
+        items.append(item)
+    frozen = next((i for i in items if i["frozen"]), None)
+    return ok({
+        "items": items,
+        "frozen_id": frozen["id"] if frozen else None,
+        "total": len(items),
+    })
+
+
+@api_bp.get("/contracts/<int:contract_id>/body-versions/<int:file_id>/view")
+@api_login_required
+def view_body_version(contract_id, file_id):
+    """Inline body PDF for preview (no attachment header)."""
+    db = get_db()
+    user = resolve_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        return fail("合同不存在。", 404)
+    if not can_view_contract(user, contract):
+        return fail("你没有权限查看该文件。", 403)
+    db, row = _load(contract_id, file_id)
+    if row is None:
+        return fail("文件不存在。", 404)
+    if row["file_category"] != "draft" or (row["file_type"] or "") != "main":
+        return fail("该文件不是合同正文版本。", 409)
+    absolute = safe_upload_path(row["stored_path"])
+    if not absolute or not os.path.isfile(absolute):
+        return fail("文件已丢失，请联系管理员。", 404)
+    log_action("file", "view", object_id=file_id, contract_id=contract_id,
+               detail=f"预览正文版本：{row['original_name']}")
+    return send_file(
+        absolute,
+        mimetype=row["mime_type"] or "application/pdf",
+        as_attachment=False,
+        download_name=row["original_name"],
+    )

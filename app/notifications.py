@@ -220,6 +220,22 @@ def todo_unread_count(db, user_id):
     ).fetchone()["c"]
 
 
+def todo_notification_text(contract, node):
+    """Build the canonical title/body for an 'approval_todo' reminder.
+
+    Single source of truth for todo reminder wording so the inbox, the toast
+    popup and the approval page always read the same way.
+    """
+    title = f"待我审批：{contract['title']}"
+    body = "\n".join([
+        f"合同编号：{contract['contract_no']}",
+        f"相对方：{contract['counterparty']}",
+        f"审批节点：第 {node['node_order']} 步 · {node['node_name']}",
+        "请登录系统及时处理。",
+    ])
+    return title, body
+
+
 def ensure_todo_notification(db, contract, instance, node):
     """Create (once) an unread todo reminder for the node's current approver.
 
@@ -233,13 +249,7 @@ def ensure_todo_notification(db, contract, instance, node):
     if approver is None:
         return 0
 
-    title = f"待你审批：{contract['title']}"
-    body_parts = [
-        f"合同编号：{contract['contract_no']}",
-        f"相对方：{contract['counterparty']}",
-        f"审批节点：{node['node_name']}（第 {node['node_order']} 步）",
-        "请尽快登录系统处理该审批。",
-    ]
+    title, body = todo_notification_text(contract, node)
     cursor = db.execute(
         """INSERT OR IGNORE INTO notification
              (user_id, contract_id, instance_id, node_id, notify_type,
@@ -247,7 +257,7 @@ def ensure_todo_notification(db, contract, instance, node):
            VALUES (?, ?, ?, ?, 'approval_todo', ?, ?, ?, 0, ?)""",
         (
             approver["id"], contract["id"], instance["id"], node["id"],
-            title, "\n".join(body_parts), "/approvals", now_str(),
+            title, body, "/approvals", now_str(),
         ),
     )
     return cursor.rowcount if cursor.rowcount > 0 else 0
@@ -271,21 +281,25 @@ def sync_todo_notifications(db, instance_id):
     if contract is None:
         return {"cleared": 0, "created": 0}
 
-    active_node = None
+    active_nodes = []
     if instance["status"] == "pending" and instance["current_node_order"] is not None:
-        active_node = db.execute(
+        # Every pending peer at the active order is active. For and-sign all
+        # approvers must see a todo; for or-sign either can act.
+        active_nodes = db.execute(
             "SELECT * FROM approval_node WHERE instance_id = ? AND node_order = ? "
-            "AND result = 'pending' ORDER BY id LIMIT 1",
+            "AND result = 'pending' ORDER BY id",
             (instance_id, instance["current_node_order"]),
-        ).fetchone()
+        ).fetchall()
 
     now = now_str()
-    if active_node is not None:
+    active_ids = [n["id"] for n in active_nodes]
+    if active_ids:
+        placeholders = ",".join("?" for _ in active_ids)
         cur = db.execute(
-            "UPDATE notification SET is_read = 1, read_at = ? "
-            "WHERE instance_id = ? AND notify_type = 'approval_todo' "
-            "AND is_read = 0 AND node_id != ?",
-            (now, instance_id, active_node["id"]),
+            f"UPDATE notification SET is_read = 1, read_at = ? "
+            f"WHERE instance_id = ? AND notify_type = 'approval_todo' "
+            f"AND is_read = 0 AND node_id NOT IN ({placeholders})",
+            [now, instance_id] + active_ids,
         )
     else:
         cur = db.execute(
@@ -296,8 +310,8 @@ def sync_todo_notifications(db, instance_id):
     cleared = cur.rowcount
 
     created = 0
-    if active_node is not None:
-        created = ensure_todo_notification(db, contract, instance, active_node)
+    for node in active_nodes:
+        created += ensure_todo_notification(db, contract, instance, node)
     db.commit()
     return {"cleared": cleared, "created": created}
 

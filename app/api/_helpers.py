@@ -1,8 +1,10 @@
 """Shared helpers for the JSON API: responses, JWT and auth decorators.
 
 The API is stateless: every request carries ``Authorization: Bearer <token>``.
-File downloads additionally accept ``?token=`` because the browser cannot set
-headers on a plain link.
+Query-string tokens (``?token=``) are deliberately NOT accepted: URLs end up
+in access logs, browser history and Referer headers, so binary downloads and
+previews must be fetched with the Authorization header and turned into Blob
+URLs on the client.
 """
 import base64
 import hashlib
@@ -86,16 +88,36 @@ def _secret():
     return current_app.config["SECRET_KEY"].encode("utf-8")
 
 
-def create_token(user_id, ttl=TOKEN_TTL_SECONDS):
+def create_token(user_id, token_version, ttl=TOKEN_TTL_SECONDS):
+    """Mint a token bound to the user's current ``token_version``.
+
+    ``token_version`` is required (no default) so no caller can accidentally
+    sign a ver=0 token that would be invalid for a user whose version has been
+    bumped. Bumping ``user.token_version`` (logout, password change,
+    deactivation) invalidates every earlier token without a session store.
+    """
     now = int(time.time())
     header = {"alg": "HS256", "typ": "JWT"}
-    payload = {"sub": int(user_id), "iat": now, "exp": now + ttl}
+    payload = {
+        "sub": int(user_id), "ver": int(token_version),
+        "iat": now, "exp": now + ttl,
+    }
     segments = ".".join(
         _b64encode(json.dumps(part, separators=(",", ":")).encode("utf-8"))
         for part in (header, payload)
     )
     signature = hmac.new(_secret(), segments.encode("ascii"), hashlib.sha256).digest()
     return segments + "." + _b64encode(signature)
+
+
+def revoke_tokens(user_id):
+    """Invalidate all outstanding tokens for a user by bumping the version."""
+    db = get_db()
+    db.execute(
+        "UPDATE user SET token_version = COALESCE(token_version, 0) + 1 WHERE id = ?",
+        (user_id,),
+    )
+    db.commit()
 
 
 def decode_token(token):
@@ -120,10 +142,15 @@ def decode_token(token):
 
 
 def _request_token():
+    """Extract the bearer token from the Authorization header only.
+
+    Never fall back to ``?token=``: credentials in URLs leak through access
+    logs, proxies, browser history and Referer headers.
+    """
     header = request.headers.get("Authorization", "")
     if header.lower().startswith("bearer "):
-        return header[7:].strip()
-    return arg("token") or None
+        return header[7:].strip() or None
+    return None
 
 
 def resolve_user():
@@ -133,9 +160,14 @@ def resolve_user():
     user = None
     payload = decode_token(_request_token())
     if payload and payload.get("sub"):
-        user = get_db().execute(
+        row = get_db().execute(
             "SELECT * FROM user WHERE id = ? AND is_active = 1", (payload["sub"],)
         ).fetchone()
+        # A token is only valid while its version still matches the user's.
+        # Legacy tokens without ``ver`` are treated as version 0 for a smooth
+        # upgrade of databases that predate this field.
+        if row is not None and int(payload.get("ver", 0)) == int(row["token_version"] or 0):
+            user = row
     g._api_user = user
     if user is not None:
         g._api_user_id = user["id"]
@@ -159,6 +191,30 @@ def api_role_required(*roles):
         def wrapped(*args, **kwargs):
             user = resolve_user()
             if user["role"] != "admin" and user["role"] not in roles:
+                return fail("你没有权限执行该操作。", 403)
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    return decorator
+
+
+def api_permission_required(*keys):
+    """Require at least one of the fine-grained permission keys.
+
+    Permissions are resolved from role defaults plus department / position
+    rules (see ``app.permission_catalog``), so menu and button grants also
+    enforce the matching backend endpoints.
+    """
+    def decorator(view):
+        @wraps(view)
+        @api_login_required
+        def wrapped(*args, **kwargs):
+            from ..permission_catalog import user_permission_keys
+
+            user = resolve_user()
+            granted = user_permission_keys(get_db(), user)
+            if not any(key in granted for key in keys):
                 return fail("你没有权限执行该操作。", 403)
             return view(*args, **kwargs)
 

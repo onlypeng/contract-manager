@@ -9,10 +9,37 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 
+# Keys shipped as examples/defaults. They are fine for local development but
+# must never reach a production deployment.
+DEV_SECRET_KEY = "dev-only-secret-key-change-me"
+INSECURE_SECRET_KEYS = {
+    DEV_SECRET_KEY,
+    "change-me",
+    "change-me-in-production",
+    "replace-with-a-long-random-string",
+    "secret",
+    "dev",
+    "changeme",
+}
+
+
+def secret_key_is_insecure(key):
+    """True when ``key`` is a known placeholder or too short to be safe."""
+    if not key or key in INSECURE_SECRET_KEYS:
+        return True
+    return len(key) < 16
+
 
 class Config:
     # --- security -------------------------------------------------------
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-secret-key-change-me")
+    SECRET_KEY = os.environ.get("SECRET_KEY", DEV_SECRET_KEY)
+    # Fail-fast guard: set PRODUCTION=1 to reject weak/default signing keys.
+    PRODUCTION = os.environ.get("PRODUCTION", "0") == "1"
+
+    # --- logging --------------------------------------------------------
+    # text (default) for humans, json for centralized log collectors.
+    LOG_FORMAT = os.environ.get("LOG_FORMAT", "text")
+    LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
     REMEMBER_COOKIE_HTTPONLY = True
@@ -20,6 +47,11 @@ class Config:
     # --- storage ---------------------------------------------------------
     DATABASE = os.environ.get("DATABASE_PATH", os.path.join(DATA_DIR, "app.db"))
     UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", UPLOAD_DIR)
+    # Every contract shares one paper-original archive directory (not derived
+    # from the creator/user). Override at deployment level if needed.
+    CONTRACT_ARCHIVE_LOCATION = os.environ.get(
+        "CONTRACT_ARCHIVE_LOCATION", "合同档案（纸质原件）"
+    )
 
     # --- uploads ---------------------------------------------------------
     # Max upload size enforced by Flask. If you put an external reverse proxy
@@ -32,10 +64,26 @@ class Config:
         "image/png",
     }
 
+    # --- document conversion ---------------------------------------------
+    # auto (default) tries LibreOffice, then WPS/Word COM, then the built-in
+    # renderer. Pin one with PDF_CONVERTER=libreoffice|wps|word|builtin.
+    PDF_CONVERTER = os.environ.get("PDF_CONVERTER", "auto")
+    # Optional Gotenberg service (MIT). When set, it is tried first so
+    # conversion runs outside the app container. See
+    # docker-compose.gotenberg.yml. Requires Gotenberg >= 8.32.0 (SSRF fix).
+    GOTENBERG_URL = os.environ.get("GOTENBERG_URL", "")
+
     # --- approvals -------------------------------------------------------
     APPROVAL_CHAINS_PATH = os.environ.get(
         "APPROVAL_CHAINS_PATH", os.path.join(BASE_DIR, "approval_chains.json")
     )
+
+    # --- rate limiting ---------------------------------------------------
+    # Per-user sliding window for expensive template render / PDF conversion
+    # endpoints. In-process only: a single gunicorn worker is the supported
+    # topology. Behind multiple workers, move this to Redis / the gateway.
+    TEMPLATE_RENDER_RATE_LIMIT = int(os.environ.get("TEMPLATE_RENDER_RATE_LIMIT", "60"))
+    TEMPLATE_RENDER_RATE_WINDOW = int(os.environ.get("TEMPLATE_RENDER_RATE_WINDOW", "60"))
 
     # --- scheduler -------------------------------------------------------
     # Set SCHEDULER_ENABLED=0 for worker processes that should not run the

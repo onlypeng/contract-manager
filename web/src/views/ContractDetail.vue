@@ -2,10 +2,13 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, download, session } from "../api";
+import { api, download, openBlob, session } from "../api";
+import { useViewport } from "../viewport";
+import { setTabTitle } from "../tabs";
 
 const route = useRoute();
 const router = useRouter();
+const { isMobile } = useViewport();
 const loading = ref(false);
 const detail = ref(null);
 const activeTab = ref("overview");
@@ -22,6 +25,40 @@ const managerForm = reactive({ username: "" });
 const signForm = reactive({ signed_date: "", signer: "" });
 const terminateForm = reactive({ reason: "" });
 
+const payments = ref([]);
+const paymentSummary = ref(null);
+const paymentPermission = ref(false);
+const paymentCurrency = ref("CNY");
+
+const paymentOpen = ref(false);
+const paymentMode = ref("create");
+const paymentForm = reactive({
+  id: null, direction: "receivable", stage: "", due_date: "",
+  amount: null, method: "", note: "",
+});
+
+const settleOpen = ref(false);
+const settleForm = reactive({
+  id: null, label: "", remaining: 0, amount: null, paid_date: "",
+});
+
+// ---- 补充协议 ----
+const supplements = ref([]);
+const supplementSummary = ref(null);
+const supplementCurrency = ref("CNY");
+const supplementPermission = ref(false);
+const supplementTypes = ref([]);
+const supplementStatuses = ref([]);
+const supplementOpen = ref(false);
+const supplementMode = ref("create");
+const supplementForm = reactive({
+  id: null, supplement_no: "", title: "", supp_type: "amount",
+  signed_date: "", effective_date: "", amount_delta: null,
+  new_end_date: "", reason: "", note: "", status: "effective",
+});
+const supplementFileTarget = ref(null);
+const supplementFileInput = ref(null);
+
 const contractId = computed(() => Number(route.params.id));
 const contract = computed(() => detail.value?.contract || {});
 const permissions = computed(() => detail.value?.permissions || {});
@@ -31,6 +68,7 @@ const managers = computed(() => detail.value?.managers || []);
 const logs = computed(() => detail.value?.logs || []);
 const instance = computed(() => detail.value?.instance || null);
 const notifyRecipients = computed(() => detail.value?.notify_recipients || []);
+const counterpartyProfile = computed(() => detail.value?.counterparty_profile || null);
 
 const statusMap = computed(() =>
   Object.fromEntries((session.meta?.statuses || []).map((item) => [item.value, item.label]))
@@ -45,6 +83,16 @@ const statusTag = {
 };
 
 const categoryLabel = { draft: "正文草稿", attachment: "普通附件", sealed_scan: "已盖章扫描件" };
+
+function fileTypeLabel(type) {
+  if (!type) return "-";
+  if (type === "main") return "主合同";
+  if (type === "annex") return "盖章页";
+  if (type === "supplement") return "补充协议";
+  const page = /^page(\d+)$/.exec(type);
+  if (page) return `第 ${page[1]} 页`;
+  return type;
+}
 const resultLabel = { pending: "待处理", approved: "已通过", rejected: "已退回", transferred: "已转交" };
 const resultTag = { approved: "success", rejected: "danger", transferred: "info", pending: "warning" };
 
@@ -52,17 +100,347 @@ const sealedCount = computed(() => files.value.filter((f) => f.file_category ===
 
 const sealedFiles = computed(() => files.value.filter((f) => f.file_category === "sealed_scan"));
 
+// ---- 正文版本 ----
+const bodyVersions = ref([]);
+const bodyFrozenId = ref(null);
+
+async function loadBodyVersions() {
+  try {
+    const response = await api.get(`/contracts/${contractId.value}/body-versions`);
+    bodyVersions.value = response.data.items || [];
+    bodyFrozenId.value = response.data.frozen_id || null;
+  } catch (error) {
+    // Non-critical: an older deployment may not expose this endpoint.
+  }
+}
+
+async function viewBodyVersion(fileId) {
+  try {
+    const win = await openBlob(`/contracts/${contractId.value}/body-versions/${fileId}/view`);
+    if (!win) ElMessage.warning("预览窗口被浏览器拦截，请允许站点弹出窗口后重试。");
+  } catch (error) {
+    ElMessage.error(error.message || "打开正文失败。");
+  }
+}
+
+function downloadBodyVersion(row) {
+  download(`/contracts/${contractId.value}/files/${row.id}`, row.original_name);
+}
+
 async function load() {
   loading.value = true;
   try {
     const response = await api.get(`/contracts/${contractId.value}`);
     detail.value = response.data;
+    const current = response.data.contract || {};
+    if (current.contract_no) {
+      const label = current.title ? `${current.contract_no} · ${current.title}` : current.contract_no;
+      setTabTitle(route.path, label);
+    }
     signForm.signed_date = response.data.contract.signed_date || "";
     signForm.signer = response.data.contract.signer || session.user?.display_name || "";
+    await Promise.all([loadPayments(), loadSupplements(), loadBodyVersions()]);
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadPayments() {
+  try {
+    const response = await api.get(`/contracts/${contractId.value}/payments`);
+    payments.value = response.data.items;
+    paymentSummary.value = response.data.summary;
+    paymentPermission.value = Boolean(response.data.permissions?.can_edit_payments);
+    paymentCurrency.value = response.data.currency || "CNY";
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+async function loadSupplements() {
+  try {
+    const response = await api.get(`/contracts/${contractId.value}/supplements`);
+    supplements.value = response.data.items;
+    supplementSummary.value = response.data.summary;
+    supplementCurrency.value = response.data.currency || "CNY";
+    supplementPermission.value = Boolean(response.data.permissions?.can_edit);
+    supplementTypes.value = response.data.types || [];
+    supplementStatuses.value = response.data.statuses || [];
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+const supplementTypeLabel = { amount: "金额变更", term: "期限变更", scope: "内容变更", other: "其他约定" };
+const supplementTypeTag = { amount: "primary", term: "warning", scope: "info", other: "info" };
+const supplementStatusTag = { effective: "success", draft: "info" };
+const supplementDeltaClass = (value) => (Number(value) > 0 ? "delta-up" : Number(value) < 0 ? "delta-down" : "");
+
+function supplementMoney(value) {
+  return `${Number(value || 0).toLocaleString("zh-CN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ${supplementCurrency.value}`;
+}
+
+function openSupplementCreate() {
+  supplementMode.value = "create";
+  Object.assign(supplementForm, {
+    id: null, supplement_no: "", title: "", supp_type: "amount",
+    signed_date: todayIso(), effective_date: "", amount_delta: null,
+    new_end_date: "", reason: "", note: "", status: "effective",
+  });
+  supplementOpen.value = true;
+}
+
+function openSupplementEdit(row) {
+  supplementMode.value = "edit";
+  Object.assign(supplementForm, {
+    id: row.id, supplement_no: row.supplement_no, title: row.title,
+    supp_type: row.supp_type, signed_date: row.signed_date || "",
+    effective_date: row.effective_date || "", amount_delta: row.amount_delta,
+    new_end_date: row.new_end_date || "", reason: row.reason || "",
+    note: row.note || "", status: row.status,
+  });
+  supplementOpen.value = true;
+}
+
+async function saveSupplement() {
+  if (!supplementForm.supplement_no || !supplementForm.title) {
+    ElMessage.warning("请填写补充协议编号和名称。");
+    return;
+  }
+  const payload = {
+    supplement_no: supplementForm.supplement_no,
+    title: supplementForm.title,
+    supp_type: supplementForm.supp_type,
+    signed_date: supplementForm.signed_date || "",
+    effective_date: supplementForm.effective_date || "",
+    amount_delta: supplementForm.amount_delta == null ? 0 : Number(supplementForm.amount_delta),
+    new_end_date: supplementForm.new_end_date || "",
+    reason: supplementForm.reason || "",
+    note: supplementForm.note || "",
+    status: supplementForm.status,
+  };
+  busy.value = true;
+  try {
+    const response = supplementMode.value === "create"
+      ? await api.post(`/contracts/${contractId.value}/supplements`, payload)
+      : await api.put(`/supplements/${supplementForm.id}`, payload);
+    ElMessage.success(response.message);
+    supplementOpen.value = false;
+    await loadSupplements();
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function deleteSupplement(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除补充协议「${row.title}」？已应用到主合同的协议不可删除。`,
+      "删除补充协议", { type: "warning" }
+    );
+    const response = await api.del(`/supplements/${row.id}`);
+    ElMessage.success(response.message);
+    await loadSupplements();
+  } catch (error) {
+    if (error !== "cancel" && error?.message) ElMessage.error(error.message);
+  }
+}
+
+async function applySupplement(row) {
+  try {
+    await ElMessageBox.confirm(
+      `应用后「${row.title}」的金额变动（${row.delta_text}）${
+        row.new_end_date ? `与到期日变更（${row.new_end_date}）` : ""
+      }将写入主合同，且不可重复应用。确认继续？`,
+      "应用补充协议", { type: "warning" }
+    );
+    const response = await api.post(`/supplements/${row.id}/apply`, {});
+    ElMessage.success(response.message);
+    await load();
+  } catch (error) {
+    if (error !== "cancel" && error?.message) ElMessage.error(error.message);
+  }
+}
+
+function pickSupplementFile(row) {
+  supplementFileTarget.value = row;
+  if (supplementFileInput.value) supplementFileInput.value.value = "";
+  supplementFileInput.value?.click();
+}
+
+async function onSupplementFilePicked(event) {
+  const file = event.target.files?.[0];
+  const row = supplementFileTarget.value;
+  if (!file || !row) return;
+  const form = new FormData();
+  form.append("file", file);
+  busy.value = true;
+  try {
+    const response = await api.upload(
+      `/contracts/${contractId.value}/supplements/${row.id}/attachment`, form
+    );
+    ElMessage.success(response.message);
+    await loadSupplements();
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    busy.value = false;
+    supplementFileTarget.value = null;
+  }
+}
+
+function downloadSupplementFile(row) {
+  if (row.attachment?.id) {
+    download(`/contracts/${contractId.value}/files/${row.attachment.id}`, row.attachment.original_name);
+  }
+}
+
+const paymentStatusTag = { planned: "info", partial: "warning", overdue: "danger", paid: "success" };
+const directionLabel = { receivable: "应收", payable: "应付" };
+const summaryBuckets = computed(() => {
+  const summary = paymentSummary.value;
+  return summary ? [summary.receivable, summary.payable] : [];
+});
+
+function moneyText(value) {
+  return `${Number(value || 0).toLocaleString("zh-CN", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })} ${paymentCurrency.value}`;
+}
+
+function todayIso() {
+  return new Date().toLocaleDateString("sv-SE");
+}
+
+function openPaymentCreate(direction = "receivable") {
+  paymentMode.value = "create";
+  Object.assign(paymentForm, {
+    id: null,
+    direction,
+    stage: "",
+    due_date: "",
+    amount: null,
+    method: "",
+    note: "",
+  });
+  paymentOpen.value = true;
+}
+
+function openPaymentEdit(row) {
+  paymentMode.value = "edit";
+  Object.assign(paymentForm, {
+    id: row.id,
+    direction: row.direction,
+    stage: row.stage || "",
+    due_date: row.due_date || "",
+    amount: row.amount,
+    method: row.method || "",
+    note: row.note || "",
+  });
+  paymentOpen.value = true;
+}
+
+async function savePayment() {
+  if (!paymentForm.amount || Number(paymentForm.amount) <= 0) {
+    ElMessage.warning("请填写大于 0 的计划金额");
+    return;
+  }
+  const payload = {
+    direction: paymentForm.direction,
+    stage: paymentForm.stage,
+    due_date: paymentForm.due_date || "",
+    amount: Number(paymentForm.amount),
+    method: paymentForm.method,
+    note: paymentForm.note,
+  };
+  busy.value = true;
+  try {
+    const response = paymentMode.value === "create"
+      ? await api.post(`/contracts/${contractId.value}/payments`, payload)
+      : await api.put(`/payments/${paymentForm.id}`, payload);
+    ElMessage.success(response.message);
+    paymentOpen.value = false;
+    await loadPayments();
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function deletePayment(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${row.stage || directionLabel[row.direction] || "该期"}」计划后不可恢复，确定继续？`,
+      "删除收付款计划",
+      { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch (error) {
+    return;
+  }
+  try {
+    const response = await api.del(`/payments/${row.id}`);
+    ElMessage.success(response.message);
+    await loadPayments();
+  } catch (error) {
+    ElMessage.error(error.message);
+  }
+}
+
+function openSettle(row) {
+  settleForm.id = row.id;
+  settleForm.label = `${directionLabel[row.direction] || ""}${row.stage ? " · " + row.stage : ""}`;
+  settleForm.remaining = row.outstanding;
+  settleForm.amount = row.outstanding;
+  settleForm.paid_date = todayIso();
+  settleOpen.value = true;
+}
+
+async function doSettle() {
+  if (!settleForm.amount || Number(settleForm.amount) <= 0) {
+    ElMessage.warning("请填写大于 0 的本次金额");
+    return;
+  }
+  busy.value = true;
+  try {
+    const response = await api.post(`/payments/${settleForm.id}/settle`, {
+      amount: Number(settleForm.amount),
+      paid_date: settleForm.paid_date || todayIso(),
+    });
+    ElMessage.success(response.message);
+    settleOpen.value = false;
+    await loadPayments();
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function resetPayment(row) {
+  try {
+    await ElMessageBox.confirm(
+      `清除「${row.stage || "该期"}」已登记的 ${moneyText(row.paid_amount)}，计划金额保持不变。确定继续？`,
+      "清除收付记录",
+      { confirmButtonText: "清除", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch (error) {
+    return;
+  }
+  try {
+    const response = await api.post(`/payments/${row.id}/reset`, {});
+    ElMessage.success(response.message);
+    await loadPayments();
+  } catch (error) {
+    ElMessage.error(error.message);
   }
 }
 
@@ -82,9 +460,13 @@ async function runAction(path, payload, successMessage) {
 }
 
 async function submitApproval() {
+  const external = detail.value?.contract?.source === "external";
+  const hint = external
+    ? "提交后将进入外部合同审批流程（业务复核 → 法务审核 → 管理员终审），期间不能修改主要信息。确定提交？"
+    : "提交后将按合同类型进入审批流程，期间不能修改主要信息。确定提交？";
   try {
     await ElMessageBox.confirm(
-      "提交后将按合同类型进入审批流程，期间不能修改主要信息。确定提交？",
+      hint,
       "提交审批",
       { confirmButtonText: "提交", cancelButtonText: "取消", type: "warning" }
     );
@@ -240,6 +622,9 @@ onMounted(load);
           <span>·</span>
           <span>{{ detail.type_label }}</span>
           <el-tag v-if="contract.source === 'external'" type="warning" size="small" effect="plain">外部登记</el-tag>
+          <el-tag v-else-if="contract.source === 'signed'" type="success" size="small" effect="plain">已签录入</el-tag>
+          <el-tag v-if="contract.renewed_from_id" type="primary" size="small" effect="plain">续签合同</el-tag>
+          <el-tag v-if="(detail.renewals || []).length" type="success" size="small" effect="plain">已续签</el-tag>
           <el-tag v-if="contract.group_name" type="info" size="small" effect="plain">{{ contract.group_name }}</el-tag>
         </div>
         <h1>{{ contract.title }}</h1>
@@ -283,6 +668,9 @@ onMounted(load);
         <el-button v-if="permissions.can_archive" type="info" @click="archive">
           <el-icon><Box /></el-icon>归档
         </el-button>
+        <el-button v-if="permissions.can_renew" type="primary" plain @click="router.push(`/contracts/${contractId}/renew`)">
+          <el-icon><RefreshRight /></el-icon>续期
+        </el-button>
 
         <el-dropdown trigger="click">
           <el-button>更多操作<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
@@ -314,24 +702,62 @@ onMounted(load);
             <el-row :gutter="18">
               <el-col :xs="24" :lg="15">
                 <div class="section-title">基本信息</div>
-                <el-descriptions :column="2" border size="small">
+                <el-descriptions :column="isMobile ? 1 : 2" border size="small">
                   <el-descriptions-item label="来源">
-                    {{ contract.source === "external" ? "外部登记" : "系统内创建" }}
+                    {{ contract.source === "external" ? "外部登记" : contract.source === "signed" ? "已签录入" : "系统内创建" }}
                   </el-descriptions-item>
                   <el-descriptions-item label="分组">{{ contract.group_name || "-" }}</el-descriptions-item>
                   <el-descriptions-item label="负责人">{{ detail.owner_name || contract.owner_id }}</el-descriptions-item>
                   <el-descriptions-item label="部门">{{ contract.department || "-" }}</el-descriptions-item>
                   <el-descriptions-item label="签署日期">{{ contract.signed_date || "-" }}</el-descriptions-item>
                   <el-descriptions-item label="签署人">{{ contract.signer || "-" }}</el-descriptions-item>
-                  <el-descriptions-item label="纸质原件位置" :span="2">
+                  <el-descriptions-item label="纸质原件位置" :span="isMobile ? 1 : 2">
                     {{ contract.original_location || "-" }}
                   </el-descriptions-item>
                   <el-descriptions-item label="创建时间">{{ contract.created_at }}</el-descriptions-item>
                   <el-descriptions-item label="最近更新">{{ contract.updated_at }}</el-descriptions-item>
-                  <el-descriptions-item v-if="contract.remark" label="备注" :span="2">
+                  <el-descriptions-item v-if="detail.renewed_from" label="续签来源" :span="isMobile ? 1 : 2">
+                    <el-button link type="primary" @click="router.push(`/contracts/${detail.renewed_from.id}`)">
+                      {{ detail.renewed_from.contract_no }} · {{ detail.renewed_from.title }}
+                    </el-button>
+                  </el-descriptions-item>
+                  <el-descriptions-item v-if="(detail.renewals || []).length" label="续签记录" :span="isMobile ? 1 : 2">
+                    <div class="renewal-links">
+                      <el-button
+                        v-for="item in detail.renewals"
+                        :key="item.id"
+                        link
+                        type="primary"
+                        @click="router.push(`/contracts/${item.id}`)"
+                      >
+                        {{ item.contract_no }} · {{ item.title }}
+                        <el-tag size="small" effect="plain" :type="statusTag[item.status] || 'info'" style="margin-left: 6px">
+                          {{ statusMap[item.status] || item.status }}
+                        </el-tag>
+                      </el-button>
+                    </div>
+                  </el-descriptions-item>
+                  <el-descriptions-item v-if="contract.remark" label="备注" :span="isMobile ? 1 : 2">
                     {{ contract.remark }}
                   </el-descriptions-item>
                 </el-descriptions>
+
+                <div v-if="counterpartyProfile" class="cp-block">
+                  <div class="section-title" style="margin-top: 18px">
+                    相对方档案
+                    <el-tag v-if="counterpartyProfile.category" size="small" effect="plain">{{ counterpartyProfile.category }}</el-tag>
+                  </div>
+                  <el-descriptions :column="isMobile ? 1 : 2" border size="small">
+                    <el-descriptions-item label="名称" :span="isMobile ? 1 : 2">{{ counterpartyProfile.name }}</el-descriptions-item>
+                    <el-descriptions-item label="联系人">{{ counterpartyProfile.contact_person || "-" }}</el-descriptions-item>
+                    <el-descriptions-item label="联系电话">{{ counterpartyProfile.contact_phone || "-" }}</el-descriptions-item>
+                    <el-descriptions-item label="邮箱">{{ counterpartyProfile.email || "-" }}</el-descriptions-item>
+                    <el-descriptions-item label="税号">{{ counterpartyProfile.tax_no || "-" }}</el-descriptions-item>
+                    <el-descriptions-item label="地址" :span="isMobile ? 1 : 2">{{ counterpartyProfile.address || "-" }}</el-descriptions-item>
+                    <el-descriptions-item label="银行账户" :span="isMobile ? 1 : 2">{{ counterpartyProfile.bank_account || "-" }}</el-descriptions-item>
+                  </el-descriptions>
+                </div>
+                <div v-else class="tool-hint" style="margin-top: 14px">该相对方尚未建立档案，可在「相对方管理」中补充联系人、税号、银行账户等信息。</div>
               </el-col>
 
               <el-col :xs="24" :lg="9">
@@ -364,6 +790,209 @@ onMounted(load);
           </div>
         </el-tab-pane>
 
+        <el-tab-pane name="payments">
+          <template #label>
+            <span class="tab-label">
+              <el-icon><Money /></el-icon>收付款
+              <el-badge v-if="payments.length" :value="payments.length" type="info" class="tab-badge" />
+            </span>
+          </template>
+          <div class="panel-body">
+            <div class="pay-summary">
+              <div v-for="bucket in summaryBuckets" :key="bucket.direction" class="pay-sum-card">
+                <div class="pay-sum-head">
+                  <span class="pay-sum-label">
+                    {{ bucket.direction === "receivable" ? "应收" : "应付" }}
+                    <span class="tool-hint">{{ bucket.direction === "receivable" ? "相对方欠我方" : "我方需支付" }}</span>
+                  </span>
+                  <el-tag v-if="bucket.overdue > 0" type="danger" size="small" effect="light">
+                    逾期 {{ moneyText(bucket.overdue) }}
+                  </el-tag>
+                </div>
+                <div class="pay-sum-value">{{ moneyText(bucket.outstanding) }}</div>
+                <div class="pay-sum-sub">
+                  计划 {{ moneyText(bucket.plan) }} · 已{{ bucket.direction === "receivable" ? "收" : "付" }}
+                  {{ moneyText(bucket.paid) }} · {{ bucket.count }} 期
+                </div>
+              </div>
+            </div>
+
+            <div class="pay-toolbar">
+              <span class="tool-hint">
+                {{ paymentPermission ? "按合同金额分期登记；登记收付后自动计算未收付与逾期。" : "合同已归档或终止，收付款记录为只读。" }}
+              </span>
+              <div class="page-actions">
+                <el-button v-if="paymentPermission" size="small" type="primary" plain @click="openPaymentCreate('receivable')">
+                  <el-icon><Plus /></el-icon>添加应收
+                </el-button>
+                <el-button v-if="paymentPermission" size="small" @click="openPaymentCreate('payable')">
+                  <el-icon><Plus /></el-icon>添加应付
+                </el-button>
+              </div>
+            </div>
+
+            <el-table :data="payments" size="small" empty-text="还没有登记收付款计划">
+              <el-table-column label="方向" width="76">
+                <template #default="{ row }">
+                  <el-tag size="small" effect="plain" :type="row.direction === 'receivable' ? 'success' : 'warning'">
+                    {{ directionLabel[row.direction] || row.direction }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="期次" min-width="130">
+                <template #default="{ row }">
+                  <strong>{{ row.stage || "未命名期次" }}</strong>
+                  <div v-if="row.method" class="tool-hint">{{ row.method }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="计划日期" width="120">
+                <template #default="{ row }">
+                  <span>{{ row.due_date || "-" }}</span>
+                  <div
+                    v-if="row.status === 'overdue' && row.days_left != null"
+                    class="tool-hint pay-overdue"
+                  >逾期 {{ -row.days_left }} 天</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="计划金额" width="130" align="right">
+                <template #default="{ row }"><span class="num-strong">{{ moneyText(row.amount) }}</span></template>
+              </el-table-column>
+              <el-table-column label="已收付" width="150">
+                <template #default="{ row }">
+                  <span class="num-strong">{{ moneyText(row.paid_amount) }}</span>
+                  <div v-if="row.paid_date" class="tool-hint">{{ row.paid_date }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="未收付" width="130" align="right">
+                <template #default="{ row }">{{ moneyText(row.outstanding) }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="paymentStatusTag[row.status] || 'info'">{{ row.status_label }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="190" align="right">
+                <template #default="{ row }">
+                  <template v-if="paymentPermission">
+                    <el-button v-if="row.outstanding > 0" link type="primary" @click="openSettle(row)">登记</el-button>
+                    <el-button v-if="row.paid_amount > 0" link @click="resetPayment(row)">清除</el-button>
+                    <el-button link type="primary" @click="openPaymentEdit(row)">编辑</el-button>
+                    <el-button link type="danger" @click="deletePayment(row)">删除</el-button>
+                  </template>
+                  <span v-else class="tool-hint">-</span>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane name="supplements">
+          <template #label>
+            <span class="tab-label">
+              <el-icon><Tickets /></el-icon>补充协议
+              <el-badge v-if="supplements.length" :value="supplements.length" type="info" class="tab-badge" />
+            </span>
+          </template>
+          <div class="panel-body">
+            <div class="supp-summary">
+              <div class="supp-sum-card">
+                <div class="supp-sum-label">合同当前金额</div>
+                <div class="supp-sum-value">{{ supplementMoney(supplementSummary?.current_amount) }}</div>
+                <div class="supp-sum-sub">到期日 {{ supplementSummary?.current_end_date || "未设定" }}</div>
+              </div>
+              <div class="supp-sum-card">
+                <div class="supp-sum-label">待应用变更 / 预计金额</div>
+                <div class="supp-sum-value" :class="supplementDeltaClass(supplementSummary?.pending_delta)">
+                  {{ (Number(supplementSummary?.pending_delta) || 0) >= 0 ? "+" : "" }}{{ supplementMoney(supplementSummary?.pending_delta) }}
+                </div>
+                <div class="supp-sum-sub">全部应用后约 {{ supplementMoney(supplementSummary?.adjusted_amount) }}</div>
+              </div>
+              <div class="supp-sum-card">
+                <div class="supp-sum-label">已生效 / 已应用</div>
+                <div class="supp-sum-value">{{ supplementSummary?.effective_count || 0 }} <span class="supp-sum-unit">份</span></div>
+                <div class="supp-sum-sub">其中 {{ supplementSummary?.applied_count || 0 }} 份已应用至主合同</div>
+              </div>
+            </div>
+
+            <div class="pay-toolbar">
+              <span class="tool-hint">
+                {{ supplementPermission
+                  ? "记录签约后的金额与期限变更；应用后金额/到期日将写入主合同，按最新生效日期展示变更后到期日。"
+                  : "合同已归档或终止，补充协议为只读。" }}
+              </span>
+              <el-button v-if="supplementPermission" size="small" type="primary" plain @click="openSupplementCreate">
+                <el-icon><Plus /></el-icon>添加补充协议
+              </el-button>
+            </div>
+
+            <el-table :data="supplements" size="small" empty-text="还没有登记补充协议">
+              <el-table-column label="编号 / 名称" min-width="180">
+                <template #default="{ row }">
+                  <strong>{{ row.title }}</strong>
+                  <div class="tool-hint mono">{{ row.supplement_no }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="类型" width="100">
+                <template #default="{ row }">
+                  <el-tag size="small" effect="plain" :type="supplementTypeTag[row.supp_type] || 'info'">
+                    {{ supplementTypeLabel[row.supp_type] || row.type_label }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="签署 / 生效" width="130">
+                <template #default="{ row }">
+                  <span>{{ row.signed_date || "-" }}</span>
+                  <div v-if="row.effective_date" class="tool-hint">生效 {{ row.effective_date }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="金额变动" width="130" align="right">
+                <template #default="{ row }">
+                  <span :class="supplementDeltaClass(row.amount_delta)">{{ row.delta_text }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="变更后到期日" width="120">
+                <template #default="{ row }">{{ row.new_end_date || "-" }}</template>
+              </el-table-column>
+              <el-table-column label="状态" width="110">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="supplementStatusTag[row.status] || 'info'" effect="light">
+                    {{ row.status_label }}
+                  </el-tag>
+                  <div v-if="row.is_applied" class="tool-hint supp-applied">已应用</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="盖章件" width="110">
+                <template #default="{ row }">
+                  <el-button v-if="row.attachment" link type="primary" @click="downloadSupplementFile(row)">
+                    {{ row.attachment.original_name }}
+                  </el-button>
+                  <el-button v-else-if="supplementPermission" link @click="pickSupplementFile(row)">上传</el-button>
+                  <span v-else class="tool-hint">-</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="200" align="right">
+                <template #default="{ row }">
+                  <template v-if="supplementPermission">
+                    <el-button v-if="!row.is_applied && row.status === 'effective'" link type="primary" @click="applySupplement(row)">应用</el-button>
+                    <el-button v-if="row.attachment && supplementPermission" link @click="pickSupplementFile(row)">替换</el-button>
+                    <el-button v-if="!row.is_applied" link type="primary" @click="openSupplementEdit(row)">编辑</el-button>
+                    <el-button v-if="!row.is_applied" link type="danger" @click="deleteSupplement(row)">删除</el-button>
+                    <span v-if="row.is_applied" class="tool-hint">已锁定</span>
+                  </template>
+                  <span v-else class="tool-hint">-</span>
+                </template>
+              </el-table-column>
+            </el-table>
+            <input
+              ref="supplementFileInput"
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png"
+              style="display: none"
+              @change="onSupplementFilePicked"
+            />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane name="files">
           <template #label>
             <span class="tab-label"><el-icon><Paperclip /></el-icon>文件<el-badge :value="files.length" type="info" class="tab-badge" /></span>
@@ -391,14 +1020,18 @@ onMounted(load);
               </template>
             </el-table-column>
             <el-table-column label="类型" width="100">
-              <template #default="{ row }">{{ row.file_type || "-" }}</template>
+              <template #default="{ row }">{{ fileTypeLabel(row.file_type) }}</template>
             </el-table-column>
-            <el-table-column label="版本" width="70">
-              <template #default="{ row }"><span class="num-strong">v{{ row.version_no }}</span></template>
-            </el-table-column>
-            <el-table-column label="状态" width="80">
+            <el-table-column label="版本" width="92">
               <template #default="{ row }">
-                <el-tag v-if="row.is_current" type="success" size="small">当前</el-tag>
+                <span class="num-strong">v{{ row.version_no }}</span>
+                <div v-if="row.frozen_at" class="tool-hint">{{ row.frozen_at }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="96">
+              <template #default="{ row }">
+                <el-tag v-if="row.frozen_at" type="warning" size="small" effect="dark">已定版</el-tag>
+                <el-tag v-else-if="row.is_current" type="success" size="small">当前</el-tag>
                 <span v-else class="tool-hint">历史</span>
               </template>
             </el-table-column>
@@ -414,7 +1047,7 @@ onMounted(load);
                   @click="setCurrent(row)"
                 >设为当前</el-button>
                 <el-button
-                  v-if="permissions.editable && (session.user.role === 'admin' || row.uploaded_by === session.user.id)"
+                  v-if="permissions.editable && (permissions.privileged || row.uploaded_by === session.user.id)"
                   link
                   type="danger"
                   @click="deleteFile(row)"
@@ -422,6 +1055,45 @@ onMounted(load);
               </template>
             </el-table-column>
           </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane name="body-versions">
+          <template #label>
+            <span class="tab-label"><el-icon><Files /></el-icon>正文版本<el-badge :value="bodyVersions.length" type="info" class="tab-badge" /></span>
+          </template>
+          <div class="panel-head">
+            <span class="panel-title">
+              <el-icon><Files /></el-icon>合同正文版本
+              <span class="tool-hint">保存合同生成草稿；审批通过的版本为已定版，之后重新生成会产生新版本</span>
+            </span>
+          </div>
+          <el-table :data="bodyVersions" size="small" empty-text="还没有归档的正文版本">
+            <el-table-column label="版本" width="90">
+              <template #default="{ row }"><span class="num-strong">v{{ row.version_no }}</span></template>
+            </el-table-column>
+            <el-table-column prop="original_name" label="文件名" min-width="200" />
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag v-if="row.frozen" type="warning" size="small" effect="dark">已定版</el-tag>
+                <el-tag v-else-if="row.current" type="success" size="small">当前草稿</el-tag>
+                <span v-else class="tool-hint">历史</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="uploaded_at" label="生成时间" width="160" />
+            <el-table-column prop="uploader_name" label="生成人" width="110" />
+            <el-table-column prop="file_size" label="大小" width="100">
+              <template #default="{ row }">{{ row.file_size ? `${Math.round(row.file_size / 1024)} KB` : "-" }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="180" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="viewBodyVersion(row.id)">查看</el-button>
+                <el-button link size="small" @click="downloadBodyVersion(row)">下载</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div v-if="bodyFrozenId" class="tool-hint" style="margin-top: 10px">
+            <el-icon><InfoFilled /></el-icon> 已定版版本为审批通过后锁定的正文，以该版本为准。
+          </div>
         </el-tab-pane>
 
         <el-tab-pane name="approval">
@@ -511,22 +1183,24 @@ onMounted(load);
     <el-dialog v-model="uploadOpen" title="上传合同文件" width="520px">
       <el-form label-position="top">
         <el-row :gutter="14">
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="文件分类">
               <el-select v-model="uploadForm.file_category">
                 <el-option label="普通附件" value="attachment" />
-                <el-option label="正文草稿" value="draft" />
                 <el-option label="已盖章扫描件" value="sealed_scan" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col v-if="uploadForm.file_category === 'sealed_scan'" :span="12">
+          <el-col v-if="uploadForm.file_category === 'sealed_scan'" :xs="24" :sm="12">
             <el-form-item label="盖章件子类型">
               <el-select v-model="uploadForm.file_type">
-                <el-option label="main（主合同）" value="main" />
-                <el-option label="annex（盖章页）" value="annex" />
-                <el-option label="supplement（补充协议）" value="supplement" />
+                <el-option label="主合同（main）" value="main" />
+                <el-option label="第 2 页" value="page2" />
+                <el-option label="第 3 页" value="page3" />
+                <el-option label="第 4 页" value="page4" />
+                <el-option label="第 5 页" value="page5" />
               </el-select>
+              <div class="tool-hint">多页扫描件请逐页上传，分别选择对应页码。</div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -542,7 +1216,7 @@ onMounted(load);
       </el-form>
       <template #footer>
         <el-button @click="uploadOpen = false">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="doUpload">上传</el-button>
+        <el-button type="primary" :loading="busy" @click="doUpload">确认上传</el-button>
       </template>
     </el-dialog>
 
@@ -571,12 +1245,12 @@ onMounted(load);
     <el-dialog v-model="signOpen" title="标记为已签署" width="460px">
       <el-form label-position="top">
         <el-row :gutter="14">
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="签署日期">
               <el-date-picker v-model="signForm.signed_date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="签署人">
               <el-input v-model="signForm.signer" />
             </el-form-item>
@@ -601,6 +1275,180 @@ onMounted(load);
       <template #footer>
         <el-button @click="terminateOpen = false">取消</el-button>
         <el-button type="danger" :loading="busy" @click="doTerminate">确认终止</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 收付款计划 -->
+    <el-dialog
+      v-model="paymentOpen"
+      :title="paymentMode === 'create' ? '添加收付款计划' : '编辑收付款计划'"
+      width="540px"
+    >
+      <el-form label-position="top">
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="方向">
+              <el-select v-model="paymentForm.direction" style="width: 100%">
+                <el-option label="应收（相对方付我方）" value="receivable" />
+                <el-option label="应付（我方付相对方）" value="payable" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="期次名称">
+              <el-input v-model="paymentForm.stage" placeholder="如 首付款 / 尾款 / 质保金" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="计划日期">
+              <el-date-picker
+                v-model="paymentForm.due_date"
+                type="date"
+                value-format="YYYY-MM-DD"
+                placeholder="YYYY-MM-DD"
+                style="width: 100%"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="计划金额">
+              <el-input-number
+                v-model="paymentForm.amount"
+                :min="0"
+                :precision="2"
+                :step="1000"
+                controls-position="right"
+                style="width: 100%"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="收付方式">
+              <el-input v-model="paymentForm.method" placeholder="如 银行转账 / 商业承兑" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="备注">
+              <el-input v-model="paymentForm.note" placeholder="可选" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </el-form>
+      <template #footer>
+        <el-button @click="paymentOpen = false">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="savePayment">确认保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 登记收付款 -->
+    <el-dialog v-model="settleOpen" title="登记收付款" width="440px">
+      <div class="settle-head">
+        <span>{{ settleForm.label }}</span>
+        <span class="tool-hint">未收付 {{ moneyText(settleForm.remaining) }}</span>
+      </div>
+      <el-form label-position="top">
+        <el-form-item label="本次金额">
+          <el-input-number
+            v-model="settleForm.amount"
+            :min="0"
+            :max="settleForm.remaining"
+            :precision="2"
+            :step="1000"
+            controls-position="right"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="收付日期">
+          <el-date-picker
+            v-model="settleForm.paid_date"
+            type="date"
+            value-format="YYYY-MM-DD"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <div class="tool-hint">可分次登记，累计金额达到计划金额后自动结清。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="settleOpen = false">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="doSettle">确认登记</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 补充协议 -->
+    <el-dialog
+      v-model="supplementOpen"
+      :title="supplementMode === 'create' ? '添加补充协议' : '编辑补充协议'"
+      width="620px"
+    >
+      <el-form label-position="top">
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="补充协议编号" required>
+              <el-input v-model="supplementForm.supplement_no" placeholder="如 BC-2026-001" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="名称" required>
+              <el-input v-model="supplementForm.title" placeholder="如 关于调整合同金额的补充协议" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="变更类型">
+              <el-select v-model="supplementForm.supp_type" style="width: 100%">
+                <el-option v-for="t in supplementTypes" :key="t.value" :label="t.label" :value="t.value" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="状态">
+              <el-select v-model="supplementForm.status" style="width: 100%">
+                <el-option v-for="s in supplementStatuses" :key="s.value" :label="s.label" :value="s.value" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="签署日期">
+              <el-date-picker v-model="supplementForm.signed_date" type="date" value-format="YYYY-MM-DD" placeholder="YYYY-MM-DD" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="生效日期">
+              <el-date-picker v-model="supplementForm.effective_date" type="date" value-format="YYYY-MM-DD" placeholder="YYYY-MM-DD" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="金额变动">
+              <el-input-number
+                v-model="supplementForm.amount_delta"
+                :precision="2"
+                :step="1000"
+                controls-position="right"
+                style="width: 100%"
+                placeholder="正数增加 / 负数减少"
+              />
+              <div class="tool-hint">正数表示增加合同金额，负数表示减少；0 表示不涉及金额。</div>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="变更后到期日">
+              <el-date-picker v-model="supplementForm.new_end_date" type="date" value-format="YYYY-MM-DD" placeholder="YYYY-MM-DD" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24">
+            <el-form-item label="变更事由 / 主要内容">
+              <el-input v-model="supplementForm.reason" type="textarea" :rows="2" placeholder="简述本次变更的原因与内容" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24">
+            <el-form-item label="备注">
+              <el-input v-model="supplementForm.note" placeholder="可选" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </el-form>
+      <template #footer>
+        <el-button @click="supplementOpen = false">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="saveSupplement">确认保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -634,4 +1482,95 @@ onMounted(load);
 }
 .notify-summary { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--app-line); }
 .notify-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cp-block :deep(.el-descriptions__label) { width: 96px; }
+
+.pay-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.pay-sum-card {
+  border: 1px solid var(--app-line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fbfcff, #fff);
+  padding: 13px 16px;
+}
+.pay-sum-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pay-sum-label { font-size: 12px; font-weight: 750; color: var(--app-muted); letter-spacing: 0.04em; }
+.pay-sum-value {
+  font-size: 21px;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  margin: 4px 0 3px;
+  font-variant-numeric: tabular-nums;
+}
+.pay-sum-sub { font-size: 11.5px; color: var(--app-muted); }
+.pay-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 0 12px;
+}
+.pay-overdue { color: #be123c; }
+.settle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: #f6f8fc;
+  font-size: 13px;
+  font-weight: 650;
+}
+/* ---- 补充协议 ---- */
+.supp-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.supp-sum-card {
+  border: 1px solid var(--app-line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fbfcff, #fff);
+  padding: 13px 16px;
+}
+.supp-sum-label { font-size: 12px; font-weight: 750; color: var(--app-muted); letter-spacing: 0.04em; }
+.supp-sum-value {
+  font-size: 20px;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  margin: 4px 0 3px;
+  font-variant-numeric: tabular-nums;
+}
+.supp-sum-unit { font-size: 12px; font-weight: 600; color: var(--app-muted); }
+.supp-sum-sub { font-size: 11.5px; color: var(--app-muted); }
+.delta-up { color: #be123c; }
+.delta-down { color: #047857; }
+.supp-applied { color: var(--app-primary); font-weight: 650; }
+.renewal-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.renewal-links .el-button + .el-button { margin-left: 0; }
+@media (max-width: 900px) {
+  .supp-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .pay-summary { grid-template-columns: minmax(0, 1fr); }
+  .supp-summary { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

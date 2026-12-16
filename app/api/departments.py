@@ -1,10 +1,25 @@
 """Department master data with hierarchy, managers and safe deletion."""
 from ..db import get_db
 from ..departments import _descendant_ids, _references, department_choices
+from ..org_hierarchy import department_ancestor_ids
+from ..permission_catalog import (
+    forbidden_rule_keys, normalize_rules, serialize_rules, user_permission_keys,
+)
 from ..utils import log_action, now_str
 from ._helpers import (
-    api_bp, api_login_required, api_role_required, as_list, body, fail, ok,
+    api_bp, api_login_required, api_permission_required, as_list, body, fail, ok,
+    resolve_user,
 )
+
+
+def _caller_department_chain_contains(db, caller, department_id):
+    """True when ``department_id`` is the caller's own department or an ancestor."""
+    if caller["role"] == "admin":
+        return False
+    caller_dept = caller["department_id"] if "department_id" in caller.keys() else None
+    if not caller_dept:
+        return False
+    return department_id in department_ancestor_ids(db, caller_dept)
 
 
 def _int(value):
@@ -23,6 +38,7 @@ def _form(payload):
         "description": (payload.get("description") or "").strip() or None,
         "is_active": 1 if payload.get("is_active", True) else 0,
         "sort_order": _int(payload.get("sort_order")) or 0,
+        "permissions": serialize_rules(payload.get("permissions")),
     }
 
 
@@ -69,6 +85,7 @@ def list_departments():
     rows = db.execute(
         """SELECT d.*, p.name AS parent_name, u.display_name AS manager_name,
                   (SELECT COUNT(*) FROM user x WHERE x.department_id = d.id) AS user_count,
+                  (SELECT COUNT(*) FROM position pos WHERE pos.department_id = d.id) AS position_count,
                   (SELECT COUNT(*) FROM contract c WHERE c.department_id = d.id) AS contract_count
              FROM department d
              LEFT JOIN department p ON p.id = d.parent_id
@@ -76,8 +93,25 @@ def list_departments():
             ORDER BY d.sort_order, d.name"""
     ).fetchall()
     choices = department_choices(db)
+    joined = {row["id"]: row for row in rows}
+    perm_keys = user_permission_keys(db, resolve_user())
+    can_manage = "department_manage" in perm_keys
+    can_view_rules = can_manage or "menu_departments" in perm_keys
+    items = []
+    # Return rows in org-tree order (root → children) with a depth field so
+    # the UI can indent the hierarchy consistently.
+    for row, depth in choices:
+        joined_row = joined.get(row["id"])
+        if joined_row is None:
+            continue
+        item = dict(joined_row)
+        item["permissions"] = normalize_rules(item.get("permissions"))
+        item["depth"] = depth
+        if not can_view_rules:
+            item.pop("permissions", None)
+        items.append(item)
     return ok({
-        "items": as_list(rows),
+        "items": items,
         "choices": [
             {"id": row["id"], "name": row["name"], "depth": depth,
              "label": ("　" * depth) + row["name"]}
@@ -86,13 +120,13 @@ def list_departments():
         "users": as_list(db.execute(
             "SELECT id, display_name, role FROM user WHERE is_active = 1 "
             "ORDER BY display_name"
-        ).fetchall()),
-        "can_manage": True,
+        ).fetchall()) if can_view_rules else [],
+        "can_manage": can_manage,
     })
 
 
 @api_bp.get("/departments/<int:department_id>")
-@api_role_required("admin")
+@api_permission_required("department_manage")
 def department_detail(department_id):
     db = get_db()
     dept = db.execute(
@@ -100,8 +134,10 @@ def department_detail(department_id):
     ).fetchone()
     if dept is None:
         return fail("部门不存在。", 404)
+    dept_payload = dict(dept)
+    dept_payload["permissions"] = normalize_rules(dept_payload.get("permissions"))
     return ok({
-        "department": dict(dept),
+        "department": dept_payload,
         "references": _references(db, department_id),
         "choices": [
             {"id": row["id"], "name": row["name"], "depth": depth,
@@ -116,22 +152,37 @@ def department_detail(department_id):
 
 
 @api_bp.post("/departments")
-@api_role_required("admin")
+@api_permission_required("department_manage")
 def create_department():
     db = get_db()
+    caller = resolve_user()
     form = _form(body())
     errors = _validate(db, form)
     if errors:
         return fail("提交的信息有误。", 422, errors)
+    payload_rules = body().get("permissions")
+    forbidden = forbidden_rule_keys(db, caller, payload_rules)
+    if forbidden:
+        return fail(
+            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
+        )
+
+    # A non-admin must not make themselves a department manager: that would
+    # let them land on department_manager approval nodes and self-approve
+    # their own contracts (separation-of-duties, H-2/F-04).
+    if (caller["role"] != "admin" and form["manager_id"]
+            and form["manager_id"] == caller["id"]):
+        return fail("不能将本人设置为部门负责人。", 403)
 
     now = now_str()
     cursor = db.execute(
         """INSERT INTO department
-             (name, code, parent_id, manager_id, description, is_active,
-              sort_order, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             (name, code, parent_id, manager_id, description, permissions,
+              is_active, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (form["name"], form["code"], form["parent_id"], form["manager_id"],
-         form["description"], form["is_active"], form["sort_order"], now, now),
+         form["description"], form["permissions"], form["is_active"],
+         form["sort_order"], now, now),
     )
     db.commit()
     log_action("department", "create", object_id=cursor.lastrowid,
@@ -140,9 +191,10 @@ def create_department():
 
 
 @api_bp.put("/departments/<int:department_id>")
-@api_role_required("admin")
+@api_permission_required("department_manage")
 def update_department(department_id):
     db = get_db()
+    caller = resolve_user()
     dept = db.execute(
         "SELECT * FROM department WHERE id = ?", (department_id,)
     ).fetchone()
@@ -154,6 +206,28 @@ def update_department(department_id):
     errors = _validate(db, form, department_id)
     if errors:
         return fail("提交的信息有误。", 422, errors)
+    forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
+    if forbidden:
+        return fail(
+            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
+        )
+    # Separation of duties: a non-admin may not appoint themselves as a
+    # manager of any department (self-approval via department_manager nodes),
+    # nor change the manager of their own / an ancestor department.
+    if (caller["role"] != "admin" and form["manager_id"]
+            and form["manager_id"] == caller["id"]):
+        return fail("不能将本人设置为部门负责人。", 403)
+    if _caller_department_chain_contains(db, caller, department_id):
+        rules_changed = (
+            set(normalize_rules(dept["permissions"]))
+            != set(normalize_rules(form["permissions"]))
+        )
+        if (rules_changed or form["parent_id"] != dept["parent_id"]
+                or form["is_active"] != dept["is_active"]
+                or form["manager_id"] != dept["manager_id"]):
+            return fail(
+                "不能修改本人所在部门及上级部门的权限规则、负责人、上级或启停状态。", 403
+            )
 
     renamed = form["name"] != dept["name"]
     synced = 0
@@ -171,11 +245,11 @@ def update_department(department_id):
     db.execute(
         """UPDATE department SET
              name = ?, code = ?, parent_id = ?, manager_id = ?, description = ?,
-             is_active = ?, sort_order = ?, updated_at = ?
+             permissions = ?, is_active = ?, sort_order = ?, updated_at = ?
            WHERE id = ?""",
         (form["name"], form["code"], form["parent_id"], form["manager_id"],
-         form["description"], form["is_active"], form["sort_order"],
-         now_str(), department_id),
+         form["description"], form["permissions"], form["is_active"],
+         form["sort_order"], now_str(), department_id),
     )
     db.commit()
     detail = f"编辑部门 {dept['name']} → {form['name']}"
@@ -187,14 +261,17 @@ def update_department(department_id):
 
 
 @api_bp.post("/departments/<int:department_id>/toggle")
-@api_role_required("admin")
+@api_permission_required("department_manage")
 def toggle_department(department_id):
     db = get_db()
+    caller = resolve_user()
     dept = db.execute(
         "SELECT id, name, is_active FROM department WHERE id = ?", (department_id,)
     ).fetchone()
     if dept is None:
         return fail("部门不存在。", 404)
+    if _caller_department_chain_contains(db, caller, department_id):
+        return fail("不能停用或启用本人所在部门及上级部门。", 403)
     new_value = 0 if dept["is_active"] else 1
     db.execute(
         "UPDATE department SET is_active = ?, updated_at = ? WHERE id = ?",
@@ -208,14 +285,17 @@ def toggle_department(department_id):
 
 
 @api_bp.delete("/departments/<int:department_id>")
-@api_role_required("admin")
+@api_permission_required("department_manage")
 def delete_department(department_id):
     db = get_db()
+    caller = resolve_user()
     dept = db.execute(
         "SELECT * FROM department WHERE id = ?", (department_id,)
     ).fetchone()
     if dept is None:
         return fail("部门不存在。", 404)
+    if _caller_department_chain_contains(db, caller, department_id):
+        return fail("不能删除本人所在部门及上级部门。", 403)
 
     refs = _references(db, department_id)
     total = sum(refs.values())
@@ -258,6 +338,12 @@ def delete_department(department_id):
             "UPDATE approval_flow_node SET department_id = ? WHERE department_id = ?",
             (target_id, department_id),
         )
+    # Positions tied to this department follow the migration target, or become
+    # shared (通用) positions when the department is removed without a target.
+    db.execute(
+        "UPDATE position SET department_id = ? WHERE department_id = ?",
+        (target_id, department_id),
+    )
     db.execute("DELETE FROM department WHERE id = ?", (department_id,))
     db.commit()
     log_action("department", "delete", object_id=department_id,

@@ -124,20 +124,39 @@ def _parse_nodes(db, raw):
         if not node_name:
             errors.append(f"第 {index} 个节点缺少名称。")
         if approver_type not in APPROVER_TYPES:
-            errors.append(f"第 {index} 个节点的审批人来源无效。")
-        elif approver_type == "role" and role not in ROLES:
-            errors.append(f"第 {index} 个节点请选择有效的角色。")
-        elif approver_type == "department_manager" and department_id:
-            if not db.execute(
+            errors.append(f"第 {index} 个节点的审批人来源无效，应为按角色或按部门负责人。")
+            continue
+        elif approver_type == "role":
+            if role not in ROLES:
+                errors.append(f"第 {index} 个节点请选择有效的角色。")
+        elif approver_type == "department_manager":
+            if department_id and not db.execute(
                 "SELECT 1 FROM department WHERE id = ?", (department_id,)
             ).fetchone():
                 errors.append(f"第 {index} 个节点选择的部门不存在。")
                 department_id = None
+        from .flow_rules import VALID_MODES, VALID_OPS
+
+        sign_mode = (item.get("sign_mode") or "single").strip()
+        if sign_mode not in VALID_MODES:
+            errors.append(f"第 {index} 个节点的签署方式无效。")
+            sign_mode = "single"
+        condition_field = (item.get("condition_field") or "").strip() or None
+        condition_op = (item.get("condition_op") or "eq").strip() or "eq"
+        condition_value = item.get("condition_value")
+        condition_value = "" if condition_value is None else str(condition_value).strip()
+        if condition_field and condition_op not in VALID_OPS:
+            errors.append(f"第 {index} 个节点的判断条件运算符无效。")
+            condition_op = "eq"
         nodes.append({
             "node_name": node_name,
             "approver_type": approver_type,
             "approver_role": role if approver_type == "role" else None,
             "department_id": department_id if approver_type == "department_manager" else None,
+            "sign_mode": sign_mode,
+            "condition_field": condition_field,
+            "condition_op": condition_op if condition_field else None,
+            "condition_value": condition_value if condition_field else None,
         })
     return nodes, errors
 
@@ -194,10 +213,13 @@ def edit_flow(flow_id):
             db.execute(
                 """INSERT INTO approval_flow_node
                      (flow_id, node_order, node_name, approver_type,
-                      approver_role, department_id, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                      approver_role, department_id, sign_mode,
+                      condition_field, condition_op, condition_value, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (flow_id, order, node["node_name"], node["approver_type"],
-                 node["approver_role"], node["department_id"], now),
+                 node["approver_role"], node["department_id"], node["sign_mode"],
+                 node["condition_field"], node["condition_op"],
+                 node["condition_value"], now),
             )
         db.commit()
         log_action("approval_flow", "update", object_id=flow_id,

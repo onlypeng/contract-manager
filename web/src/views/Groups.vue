@@ -133,7 +133,7 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">分组管理</h1>
-        <div class="page-subtitle">独立维护项目 / 业务线 / 客户群分组，合同录入时统一从这里选择</div>
+        <div class="page-subtitle">合同分组维护 · 独立管理项目 / 业务线 / 客户群分组，合同录入时统一从这里选择</div>
       </div>
       <div class="page-actions">
         <el-button @click="router.push('/groups/summary')"><el-icon><DataAnalysis /></el-icon>分组汇总</el-button>
@@ -228,12 +228,12 @@ onMounted(load);
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选" />
         </el-form-item>
         <el-row :gutter="14">
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="排序值">
               <el-input-number v-model="form.sort_order" :min="0" style="width: 100%" />
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="状态">
               <el-switch v-model="form.is_active" active-text="启用" inactive-text="停用" />
             </el-form-item>
