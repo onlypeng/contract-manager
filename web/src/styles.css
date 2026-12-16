@@ -115,6 +115,8 @@ a { color: var(--app-primary); text-decoration: none; }
 
 .app-menu { border-right: 0; padding: 10px 8px; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .app-menu.el-menu--collapse .el-sub-menu__icon-arrow { display: none !important; }
+/* Collapsed rail uses the custom .rail-tip (no delayed built-in tooltip). */
+.el-popper.app-menu-popper.is-dark { display: none !important; }
 .app-menu .el-menu-item,
 .app-menu .el-sub-menu__title {
   height: 42px;

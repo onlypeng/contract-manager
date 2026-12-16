@@ -60,18 +60,50 @@ function go(path) {
   router.push(path);
 }
 
+const railTip = ref({ visible: false, label: "", top: 0, left: 0 });
+
+function hideRailTip() {
+  if (railTip.value.visible) railTip.value = { visible: false, label: "", top: 0, left: 0 };
+}
+
+// Custom label tooltip for the icon-only rail: a single element updated on
+// hover, so sweeping the mouse across icons never leaves the previous title
+// behind (Element Plus' built-in tooltip has a 200ms close delay).
+function onRailOver(event) {
+  if (!collapsed.value) return;
+  const item = event.target.closest?.(".el-menu-item[data-rail-label]");
+  if (!item) {
+    hideRailTip();
+    return;
+  }
+  const label = item.dataset.railLabel || "";
+  if (!label || (railTip.value.visible && railTip.value.label === label)) return;
+  const rect = item.getBoundingClientRect();
+  railTip.value = {
+    visible: true,
+    label,
+    top: Math.min(Math.max(rect.top + rect.height / 2, 20), window.innerHeight - 20),
+    left: rect.right + 12,
+  };
+}
+
 function toggleAside() {
+  hideRailTip();
   collapsed.value = !collapsed.value;
 }
 
 // On phones the expanded rail is an overlay, so close it once a route is picked.
 function onMenuSelect() {
+  hideRailTip();
   if (isMobile.value) collapsed.value = true;
 }
 
 watch(isMobile, (mobile) => {
+  hideRailTip();
   collapsed.value = mobile;
 });
+watch(collapsed, hideRailTip);
+watch(() => route.fullPath, hideRailTip);
 
 async function loadUnread(notify = false) {
   const previous = notifiedTodos;
@@ -183,19 +215,23 @@ function runTabMenuCommand(command) {
       <el-menu
         :default-active="activeMenu"
         :collapse="collapsed"
+        :collapse-transition="false"
+        popper-class="app-menu-popper"
         class="app-menu"
         router
         @select="onMenuSelect"
+        @mouseover="onRailOver"
+        @mouseleave="hideRailTip"
       >
-        <el-menu-item v-if="menus.dashboard" index="/">
+        <el-menu-item v-if="menus.dashboard" index="/" data-rail-label="工作台">
           <el-icon><Grid /></el-icon>
           <template #title>工作台</template>
         </el-menu-item>
-        <el-menu-item v-if="menus.contracts" index="/contracts">
+        <el-menu-item v-if="menus.contracts" index="/contracts" data-rail-label="合同台账">
           <el-icon><FolderOpened /></el-icon>
           <template #title>合同台账</template>
         </el-menu-item>
-        <el-menu-item v-if="menus.approvals" index="/approvals">
+        <el-menu-item v-if="menus.approvals" index="/approvals" data-rail-label="待办审批">
           <el-icon><Tickets /></el-icon>
           <template #title>待办审批</template>
         </el-menu-item>
@@ -210,12 +246,12 @@ function runTabMenuCommand(command) {
             <el-menu-item v-if="menus.group_summary" index="/groups/summary">分组汇总</el-menu-item>
           </el-sub-menu>
         </template>
-        <el-menu-item v-if="menus.counterparties" index="/counterparties">
+        <el-menu-item v-if="menus.counterparties" index="/counterparties" data-rail-label="相对方管理">
           <el-icon><OfficeBuilding /></el-icon>
           <template #title>相对方管理</template>
         </el-menu-item>
 
-        <el-menu-item v-if="menus.templates" index="/templates">
+        <el-menu-item v-if="menus.templates" index="/templates" data-rail-label="模板管理">
           <el-icon><Files /></el-icon>
           <template #title>模板管理</template>
         </el-menu-item>
@@ -231,11 +267,11 @@ function runTabMenuCommand(command) {
             <el-menu-item v-if="menus.positions" index="/admin/positions">职位管理</el-menu-item>
           </el-sub-menu>
         </template>
-        <el-menu-item v-if="menus.flows" index="/admin/flows">
+        <el-menu-item v-if="menus.flows" index="/admin/flows" data-rail-label="审批流程">
           <el-icon><Connection /></el-icon>
           <template #title>审批流程</template>
         </el-menu-item>
-        <el-menu-item v-if="menus.company" index="/admin/company">
+        <el-menu-item v-if="menus.company" index="/admin/company" data-rail-label="公司信息">
           <el-icon><Postcard /></el-icon>
           <template #title>公司信息</template>
         </el-menu-item>
@@ -255,6 +291,13 @@ function runTabMenuCommand(command) {
 
       <div v-show="!collapsed" class="aside-foot">轻量合同管理系统 v2.0</div>
     </el-aside>
+
+    <div
+      v-if="railTip.visible"
+      class="rail-tip"
+      :style="{ top: railTip.top + 'px', left: railTip.left + 'px' }"
+      role="tooltip"
+    >{{ railTip.label }}</div>
 
     <el-container>
       <el-header class="app-header">
@@ -439,4 +482,25 @@ function runTabMenuCommand(command) {
 .tab-context-menu button:hover { background: #f4f6fb; color: var(--app-primary); }
 .tab-context-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
 .tab-context-menu button:disabled:hover { background: transparent; color: var(--app-ink); }
+
+/* Lightweight label tooltip for the collapsed icon rail. */
+.rail-tip {
+  position: fixed;
+  z-index: 2600;
+  transform: translateY(-50%);
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: #303133;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+  animation: railTipIn 0.12s ease-out;
+}
+@keyframes railTipIn {
+  from { opacity: 0; transform: translate(-4px, -50%); }
+  to { opacity: 1; transform: translate(0, -50%); }
+}
 </style>
