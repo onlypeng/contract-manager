@@ -101,10 +101,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">工作台</h1>
-        <div class="page-subtitle">合同全景总览 · 数据范围：{{ data?.scope_label || "按当前账号权限" }}</div>
-      </div>
       <div class="page-actions">
         <el-button v-if="perms.menus?.group_summary" @click="router.push('/groups/summary')">
           <el-icon><DataAnalysis /></el-icon> 分组视图

@@ -48,10 +48,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">分组汇总</h1>
-        <div class="page-subtitle">分组统计分析 · 按分组聚合合同数量、金额与 30 天内到期情况</div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManage" @click="router.push('/groups')"><el-icon><Setting /></el-icon>分组维护</el-button>
       </div>

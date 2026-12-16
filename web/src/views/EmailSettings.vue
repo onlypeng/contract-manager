@@ -79,10 +79,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">邮件设置</h1>
-        <div class="page-subtitle">SMTP 邮件配置 · 用于到期提醒与盖章件催办邮件</div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManage" :loading="testing" @click="sendTest"><el-icon><Promotion /></el-icon>发送测试邮件</el-button>
         <el-button v-if="canManage" type="primary" :loading="saving" @click="save"><el-icon><Check /></el-icon>保存</el-button>

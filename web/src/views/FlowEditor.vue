@@ -179,10 +179,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">流程设计</h1>
-        <div class="page-subtitle">流程节点设计 · 按顺序依次审批，支持单人 / 或签 / 会签与条件节点</div>
-      </div>
       <div class="page-actions">
         <el-button @click="router.push('/admin/flows')"><el-icon><Back /></el-icon>返回列表</el-button>
         <el-button :loading="previewLoading" @click="previewFlow"><el-icon><View /></el-icon>预览审批人</el-button>

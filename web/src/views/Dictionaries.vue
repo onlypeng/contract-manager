@@ -219,10 +219,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">数据字典</h1>
-        <div class="page-subtitle">数据字典维护 · 统一管理合同类型、币种、性别等枚举值，供台账、表单与统计共用</div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManageDicts" type="primary" @click="openTypeCreate"><el-icon><Collection /></el-icon>新建类型</el-button>
       </div>

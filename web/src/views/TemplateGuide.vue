@@ -172,10 +172,6 @@ async function fetchSample(sample) {
 <template>
   <div>
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">模板制作说明</h1>
-        <div class="page-subtitle">模板制作指南 · 占位符、动态表格、PDF 表单域与系统固定变量说明</div>
-      </div>
       <div class="page-actions">
         <el-button @click="$router.push('/templates')"><el-icon><Back /></el-icon>返回模板管理</el-button>
         <el-button type="primary" :loading="downloading === 'docx'" @click="fetchSample(samples[0])">

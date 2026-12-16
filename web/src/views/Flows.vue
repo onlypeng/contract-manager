@@ -91,10 +91,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">审批流程</h1>
-        <div class="page-subtitle">审批流程配置 · 按合同类型或外部来源匹配审批节点，审批人按角色或部门负责人自动指派</div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManageFlows" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建流程</el-button>
       </div>

@@ -139,10 +139,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">相对方管理</h1>
-        <div class="page-subtitle">相对方档案维护 · 合同录入时可直接选择并自动回填模板变量</div>
-      </div>
       <div class="page-actions">
         <el-input v-model="keyword" clearable placeholder="搜索名称 / 联系人 / 税号" style="width: 240px" @keyup.enter="load" @clear="load" />
         <el-button @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>

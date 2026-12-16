@@ -94,13 +94,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">通知中心</h1>
-        <div class="page-subtitle">
-          个人消息与审批提醒 · 未读 {{ unreadCount }} 条
-          <span v-if="unreadTodos" class="todo-count-badge">{{ todoBadge(unreadTodos) }}</span>
-        </div>
-      </div>
       <div class="page-actions">
         <el-button :loading="busy" :disabled="!unreadCount" @click="markAll">
           <el-icon><CircleCheck /></el-icon>全部标为已读

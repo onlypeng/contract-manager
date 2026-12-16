@@ -260,10 +260,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">用户管理</h1>
-        <div class="page-subtitle">系统账号与组织关系维护 <HintTip content="权限优先级：角色默认 → 上级部门 → 本部门 → 职位 → 个人特例（依次提高），可随时预览与查看来源。" /></div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建用户</el-button>
       </div>

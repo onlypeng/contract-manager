@@ -250,10 +250,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">模板管理</h1>
-        <div class="page-subtitle">合同模板维护 · 上传、启停并在新建合同时选用</div>
-      </div>
       <div class="page-actions">
         <el-button v-if="perms.menus?.template_guide" @click="$router.push('/templates/guide')"><el-icon><QuestionFilled /></el-icon>模板制作说明</el-button>
         <el-button v-if="canManage" type="primary" @click="openUpload"><el-icon><UploadFilled /></el-icon>上传模板</el-button>

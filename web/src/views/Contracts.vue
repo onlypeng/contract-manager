@@ -279,10 +279,6 @@ onMounted(load);
 <template>
   <div>
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">合同台账</h1>
-        <div class="page-subtitle">合同全生命周期台账 · 共 {{ total }} 条 · 按来源区分系统内创建 / 外部登记 / 已签录入，按当前账号数据权限展示</div>
-      </div>
       <div class="page-actions">
         <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
           <el-icon><Download /></el-icon> 外部合同登记

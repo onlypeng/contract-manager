@@ -131,10 +131,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">分组管理</h1>
-        <div class="page-subtitle">合同分组维护 · 独立管理项目 / 业务线 / 客户群分组，合同录入时统一从这里选择</div>
-      </div>
       <div class="page-actions">
         <el-button @click="router.push('/groups/summary')"><el-icon><DataAnalysis /></el-icon>分组汇总</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建分组</el-button>

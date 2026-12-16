@@ -97,9 +97,13 @@ onMounted(() => {
   // Poll so a just-approved contract surfaces on the approver's screen
   // without requiring a manual refresh.
   unreadTimer = window.setInterval(() => loadUnread(true), 15000);
+  document.addEventListener("click", closeTabMenu);
+  document.addEventListener("contextmenu", closeTabMenu);
 });
 onUnmounted(() => {
   if (unreadTimer) window.clearInterval(unreadTimer);
+  document.removeEventListener("click", closeTabMenu);
+  document.removeEventListener("contextmenu", closeTabMenu);
 });
 watch(() => route.fullPath, () => loadUnread());
 
@@ -121,13 +125,33 @@ function removeTab(tab) {
   if (wasActive && next) router.push(next.fullPath || next.path);
 }
 
-function onTabCommand(command) {
-  if (command === "others") {
-    closeOtherTabs(route.path);
+function onTabCommand(command, key = route.path) {
+  if (command === "close") {
+    removeTab({ key });
+  } else if (command === "others") {
+    const kept = closeOtherTabs(key);
+    if (!tabs.value.some((t) => t.key === route.path) && kept) {
+      router.push(kept.fullPath || kept.path);
+    }
   } else if (command === "all") {
     const home = closeAllTabs();
     router.push(home.fullPath || "/");
   }
+}
+
+// ---- Tab context menu -----------------------------------------------------
+const tabMenu = ref({ visible: false, x: 0, y: 0, key: "" });
+
+function openTabMenu(tab, event) {
+  tabMenu.value = { visible: true, x: event.clientX, y: event.clientY, key: tab.key };
+}
+function closeTabMenu() {
+  tabMenu.value.visible = false;
+}
+function runTabMenuCommand(command) {
+  const key = tabMenu.value.key;
+  closeTabMenu();
+  onTabCommand(command, key);
 }
 </script>
 
@@ -284,6 +308,7 @@ function onTabCommand(command) {
             :class="{ 'is-active': tab.key === route.path }"
             :title="tab.title"
             @click="selectTab(tab)"
+            @contextmenu.stop.prevent="openTabMenu(tab, $event)"
           >
             <span class="page-tab-label">{{ tab.title }}</span>
             <el-icon
@@ -300,6 +325,7 @@ function onTabCommand(command) {
           </button>
           <template #dropdown>
             <el-dropdown-menu>
+              <el-dropdown-item command="close" :disabled="route.path === '/'">关闭当前页签</el-dropdown-item>
               <el-dropdown-item command="others">关闭其他页签</el-dropdown-item>
               <el-dropdown-item command="all">关闭全部页签</el-dropdown-item>
             </el-dropdown-menu>
@@ -313,6 +339,24 @@ function onTabCommand(command) {
         </div>
       </el-main>
     </el-container>
+
+    <div
+      v-if="tabMenu.visible"
+      class="tab-context-menu"
+      :style="{ left: tabMenu.x + 'px', top: tabMenu.y + 'px' }"
+      @click.stop
+      @contextmenu.stop.prevent
+    >
+      <button type="button" :disabled="tabMenu.key === '/'" @click="runTabMenuCommand('close')">
+        <el-icon><Close /></el-icon>关闭当前
+      </button>
+      <button type="button" @click="runTabMenuCommand('others')">
+        <el-icon><DocumentRemove /></el-icon>关闭其他
+      </button>
+      <button type="button" @click="runTabMenuCommand('all')">
+        <el-icon><Delete /></el-icon>关闭全部
+      </button>
+    </div>
   </el-container>
 </template>
 
@@ -358,4 +402,31 @@ function onTabCommand(command) {
 }
 .user-name { font-weight: 650; font-size: 13.5px; }
 .notice-bell { margin: 0 4px; }
+.tab-context-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 148px;
+  padding: 5px;
+  background: #fff;
+  border: 1px solid var(--app-line);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+}
+.tab-context-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-ink);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.tab-context-menu button:hover { background: #f4f6fb; color: var(--app-primary); }
+.tab-context-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
+.tab-context-menu button:disabled:hover { background: transparent; color: var(--app-ink); }
 </style>

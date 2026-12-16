@@ -171,10 +171,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">职位管理</h1>
-        <div class="page-subtitle">职位 = 公司职能权限包 <HintTip content="归属部门的职位适用于该部门及下级部门，留空为通用职位；权限优先级：上级部门 → 本部门 → 职位 → 个人特例。" /></div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" @click="openCreate">
           <el-icon><Plus /></el-icon>新建职位

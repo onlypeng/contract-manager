@@ -164,10 +164,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">部门管理</h1>
-        <div class="page-subtitle">组织架构与部门权限维护 <HintTip content="部门规则自上而下继承，职位适用于所属及下级部门；用户权限优先级：角色默认 → 上级部门 → 本部门 → 职位 → 个人特例。" /></div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建部门</el-button>
       </div>

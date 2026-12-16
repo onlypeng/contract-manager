@@ -263,10 +263,11 @@ a { color: var(--app-primary); text-decoration: none; }
 .page-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px 18px;
-  align-items: flex-end;
-  justify-content: space-between;
-  margin-bottom: 18px;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 16px;
+  min-height: 32px;
 }
 .page-title { font-size: 21px; font-weight: 760; letter-spacing: -0.025em; margin: 0; }
 .page-subtitle { color: var(--app-muted); font-size: 12.5px; margin-top: 4px; }

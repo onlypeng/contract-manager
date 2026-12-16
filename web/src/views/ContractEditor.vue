@@ -869,15 +869,6 @@ onMounted(async () => {
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">{{ title }}</h1>
-        <div class="page-subtitle">
-          <template v-if="isRenew">基于原合同续期 · 自动带入原合同信息与模板内容，可修改后保存并提交完整审批</template>
-          <template v-else-if="isExternal">登记对方已盖章的合同 · 上传盖章扫描件或照片后提交审批，通过后变为「已签署」</template>
-          <template v-else-if="isEdit">修改合同信息 · 纸质原件统一存放于公司合同档案</template>
-          <template v-else>创建新合同 · 保存后可上传文件并提交审批</template>
-        </div>
-      </div>
       <div class="page-actions">
         <el-button @click="router.back()"><el-icon><Back /></el-icon>返回</el-button>
       </div>

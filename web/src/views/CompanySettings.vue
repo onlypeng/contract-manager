@@ -135,12 +135,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">公司信息</h1>
-        <div class="page-subtitle">
-          本公司主体资料 · 创建合同时自动填入模板对应的固定变量，无需重复填写
-        </div>
-      </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" :loading="saving" @click="save">
           保存

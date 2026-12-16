@@ -91,15 +91,6 @@ async function submit() {
 
 <template>
   <div>
-    <div class="page-heading">
-      <div>
-        <h1 class="page-title">录入已签合同</h1>
-        <div class="page-subtitle">
-          补录双方已签署完成的合同 · 保存后直接为「已签署」，无需审批
-        </div>
-      </div>
-    </div>
-
     <div class="inline-note">功能区别说明 <HintTip content="与「外部合同登记」的区别：外部登记用于对方先盖章、需我方内部审批后才生效的合同；本功能用于双方均已签署完成、仅需补录归档管理的合同。" /></div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">

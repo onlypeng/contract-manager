@@ -157,10 +157,6 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
-      <div>
-        <h1 class="page-title">待办审批</h1>
-        <div class="page-subtitle">待我处理的审批 · {{ TODO_LABEL }} {{ todos.length }} {{ TODO_UNIT }} · 通过、退回与转交均留痕</div>
-      </div>
       <div v-if="todos.length" class="page-actions">
         <el-tag type="warning" effect="dark">{{ todoBadge(todos.length) }}</el-tag>
       </div>
