@@ -43,3 +43,6 @@ API_SECURITY_AUDIT.md
 /backup.sh
 /restore.sh
 /seed.py
+
+# Vite transient config files
+web/vite.config.js.timestamp-*.mjs
