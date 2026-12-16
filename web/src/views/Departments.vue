@@ -166,20 +166,14 @@ onMounted(load);
     <div class="page-heading">
       <div>
         <h1 class="page-title">部门管理</h1>
-        <div class="page-subtitle">组织架构与部门权限维护 · 部门树自上而下继承规则，岗位适用于所属部门及下级部门；用户权限 = 角色默认 → 上级部门 → 本部门 → 岗位 → 个人特例</div>
+        <div class="page-subtitle">组织架构与部门权限维护 <HintTip content="部门规则自上而下继承，职位适用于所属及下级部门；用户权限优先级：角色默认 → 上级部门 → 本部门 → 职位 → 个人特例。" /></div>
       </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建部门</el-button>
       </div>
     </div>
 
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      title="部门支持上下级、负责人与专属岗位；上级部门的权限规则会自动向下级部门继承叠加，下级部门可再覆盖。归属本部门的岗位适用于本部门及其下级部门。删除部门前必须把用户、合同、审批节点迁移到其他部门（部门下岗位将随迁移目标调整或转为通用岗位）；改名可选择同步已关联记录。"
-      style="margin-bottom: 14px"
-    />
+    <div class="inline-note">部门规则说明 <HintTip content="部门支持上下级、负责人与专属职位；上级部门的权限规则会自动向下级部门继承叠加，下级部门可再覆盖。归属本部门的职位适用于本部门及其下级部门。删除部门前必须把用户、合同、审批节点迁移到其他部门（部门下职位将随迁移目标调整或转为通用职位）；改名可选择同步已关联记录。" /></div>
 
     <div class="panel">
       <div class="panel-head">
@@ -207,7 +201,7 @@ onMounted(load);
         <el-table-column label="用户" width="80" align="right">
           <template #default="{ row }"><span class="num-strong">{{ row.user_count }}</span></template>
         </el-table-column>
-        <el-table-column label="岗位" width="90" align="right">
+        <el-table-column label="职位" width="90" align="right">
           <template #default="{ row }">
             <el-button
               link
@@ -293,7 +287,7 @@ onMounted(load);
           <el-col :span="24">
             <el-form-item label="部门权限规则（继承 / 允许 / 禁止）">
               <div class="tool-hint" style="margin-bottom: 8px">
-                部门规则对本部门及全部下级部门成员生效：上级部门规则先继承，本部门可再覆盖；优先级高于角色默认、低于岗位规则；「禁止」可收回角色或上级部门已授予的同一权限。
+                部门规则对本部门及全部下级部门成员生效：上级部门规则先继承，本部门可再覆盖；优先级高于角色默认、低于职位规则；「禁止」可收回角色或上级部门已授予的同一权限。
               </div>
               <PermissionPicker v-model="form.permissions" />
             </el-form-item>

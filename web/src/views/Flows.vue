@@ -100,13 +100,7 @@ onMounted(load);
       </div>
     </div>
 
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      title="流程按「合同类型」匹配（default 为兜底流程）；外部登记合同单独走「外部合同审批」流程（按来源匹配，不区分类型）。节点按顺序依次审批；停用后新提交的合同将回退到 default 流程。修改流程不影响已发起的审批。"
-      style="margin-bottom: 14px"
-    />
+    <div class="inline-note">流程匹配说明 <HintTip content="流程按「合同类型」匹配（default 为兜底流程）；外部登记合同单独走「外部合同审批」流程（按来源匹配，不区分类型）。节点按顺序依次审批；停用后新提交的合同将回退到 default 流程。修改流程不影响已发起的审批。" /></div>
 
     <div class="panel">
       <div class="panel-head">

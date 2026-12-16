@@ -115,7 +115,7 @@ const routes = [
         path: "admin/users",
         name: "users",
         component: () => import("./views/Users.vue"),
-        meta: { title: "用户与角色" },
+        meta: { title: "用户管理" },
       },
       {
         path: "admin/departments",
@@ -127,7 +127,7 @@ const routes = [
         path: "admin/positions",
         name: "positions",
         component: () => import("./views/Positions.vue"),
-        meta: { title: "岗位管理" },
+        meta: { title: "职位管理" },
       },
       {
         path: "admin/flows",

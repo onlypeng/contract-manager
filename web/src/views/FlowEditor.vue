@@ -205,7 +205,7 @@ onMounted(load);
                 <el-option v-for="t in typeOptions" :key="t.value" :label="t.label" :value="t.value" />
               </el-select>
               <div class="tool-hint" v-if="flowSource === 'external'">
-                外部合同审批流程按「合同来源 = 外部登记」匹配，不区分合同类型；停用后外部合同回退到对应类型 / default 流程
+                按来源匹配，不区分类型 <HintTip content="外部合同审批流程按「合同来源 = 外部登记」匹配；停用后外部合同回退到对应类型 / default 流程。" />
               </div>
               <div class="tool-hint" v-else>default 为兜底流程；同一类型只能有一个流程</div>
             </el-form-item>
@@ -317,14 +317,11 @@ onMounted(load);
                 </el-col>
               </el-row>
               <div class="tool-hint">
-                <template v-if="node.approver_type === 'role'">
-                  按「{{ roleLabels[node.approver_role] || node.approver_role }}」角色匹配审批人；优先合同所属部门的同角色用户。
-                </template>
-                <template v-else>
-                  取所选部门的负责人；未选择部门时使用合同自身所属部门的负责人。
-                </template>
-                <span v-if="node.sign_mode === 'or'"> 或签：任一人通过即进入下一节点。</span>
-                <span v-if="node.sign_mode === 'and'"> 会签：需全部审批人通过；任一人退回则流程退回。</span>
+                指派与签署规则 <HintTip :content="(node.approver_type === 'role'
+                  ? `按「${roleLabels[node.approver_role] || node.approver_role}」角色匹配审批人，优先合同所属部门同角色用户。`
+                  : '取所选部门负责人；未选部门时使用合同自身所属部门的负责人。')
+                  + (node.sign_mode === 'or' ? ' 或签：任一人通过即进入下一节点。'
+                  : node.sign_mode === 'and' ? ' 会签：需全部审批人通过，任一人退回则流程退回。' : '')" />
               </div>
             </div>
           </div>

@@ -145,7 +145,7 @@ onMounted(load);
       <div class="stat-card tone-indigo">
         <div class="stat-top">
           <div><div class="stat-value">{{ rows.length }}</div><div class="stat-label">分组总数</div></div>
-          <div class="stat-icon"><el-icon><Share /></el-icon></div>
+          <div class="stat-icon"><el-icon><Collection /></el-icon></div>
         </div>
       </div>
       <div class="stat-card tone-green">
@@ -170,7 +170,7 @@ onMounted(load);
 
     <div class="panel">
       <div class="panel-head">
-        <span class="panel-title"><el-icon><Share /></el-icon>分组列表</span>
+        <span class="panel-title"><el-icon><Collection /></el-icon>分组列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个分组</span>
       </div>
       <el-table :data="rows" empty-text="暂无分组">

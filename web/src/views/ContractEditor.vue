@@ -1002,7 +1002,7 @@ onMounted(async () => {
       <div class="panel mb">
         <div class="panel-head">
           <span class="panel-title"><el-icon><Calendar /></el-icon>03 · 日期与归类</span>
-          <span class="tool-hint">开始/结束日期为选填；一次性服务合同可不填起止日期，仅填签订日期即可</span>
+          <span class="tool-hint">起止日期选填 <HintTip content="一次性服务合同可不填起止日期，仅填签订日期即可。" /></span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
@@ -1075,7 +1075,7 @@ onMounted(async () => {
               <el-icon><Link /></el-icon>
               <div class="link-note-body">
                 <div class="link-note-title">
-                  以下 {{ autoFields.length }} 个模板变量由程序自动填充，已显示当前值；可直接手动修改覆盖，修改后不再随档案自动更新（可点还原恢复）。
+                  {{ autoFields.length }} 个变量自动填充，可手动覆盖 <HintTip content="已显示当前值；手动修改后不再随档案自动更新，可点还原恢复。" />
                 </div>
                 <div v-for="group in autoGroups" :key="group.name" class="auto-group">
                   <span class="auto-group-name">{{ group.name }}</span>
@@ -1136,7 +1136,7 @@ onMounted(async () => {
               style="margin-bottom: 12px"
             />
             <div class="tool-hint" style="margin-bottom: 12px">
-              下面只列出模板特有的字段；与合同信息重复的字段已自动合并，修改上方合同信息即可同步。带 <span style="color: #dc2626">*</span> 的是模板必填项，未填不能保存；保存合同时会把正文归档为「正文草稿」，审批通过后定为一个版本。
+              模板专有字段（带 <span style="color: #dc2626">*</span> 为必填） <HintTip content="仅列出模板特有字段，与合同信息重复的已合并、改上方即可同步。必填项未填不能保存；保存时正文归档为草稿，审批通过后定为一个版本。" />
             </div>
             <el-row :gutter="16">
               <el-col
@@ -1312,7 +1312,7 @@ onMounted(async () => {
                   <el-icon><Files /></el-icon>
                   <div>
                     <div class="auto-location-value">{{ originalLocation }}</div>
-                    <div class="tool-hint">所有合同统一存放于公司合同档案目录，不按用户区分，不可手动修改；如需调整请管理员修改部署配置。</div>
+                    <div class="tool-hint">统一归档目录 <HintTip content="所有合同统一存放于公司合同档案目录，不按用户区分，不可手动修改；如需调整请管理员修改部署配置。" /></div>
                   </div>
                 </div>
               </el-form-item>

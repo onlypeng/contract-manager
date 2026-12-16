@@ -146,18 +146,6 @@ function onTabCommand(command) {
           <span class="brand-sub">CONTRACT HUB</span>
         </span>
       </div>
-      <button
-        type="button"
-        class="aside-collapse-btn"
-        :title="collapsed ? '展开导航' : '收起导航'"
-        :aria-label="collapsed ? '展开导航' : '收起导航'"
-        :aria-expanded="!collapsed"
-        @click="toggleAside"
-      >
-        <el-icon>
-          <component :is="collapsed ? 'ArrowRight' : 'ArrowLeft'" />
-        </el-icon>
-      </button>
 
       <el-menu
         :default-active="activeMenu"
@@ -182,7 +170,7 @@ function onTabCommand(command) {
         <template v-if="menus.groups || menus.group_summary">
           <el-sub-menu index="group">
             <template #title>
-              <el-icon><Share /></el-icon>
+              <el-icon><Collection /></el-icon>
               <span>分组管理</span>
             </template>
             <el-menu-item v-if="menus.groups" index="/groups">分组维护</el-menu-item>
@@ -205,9 +193,9 @@ function onTabCommand(command) {
               <el-icon><UserFilled /></el-icon>
               <span>组织管理</span>
             </template>
-            <el-menu-item v-if="menus.users" index="/admin/users">用户与角色</el-menu-item>
+            <el-menu-item v-if="menus.users" index="/admin/users">用户管理</el-menu-item>
             <el-menu-item v-if="menus.departments" index="/admin/departments">部门管理</el-menu-item>
-            <el-menu-item v-if="menus.positions" index="/admin/positions">岗位管理</el-menu-item>
+            <el-menu-item v-if="menus.positions" index="/admin/positions">职位管理</el-menu-item>
           </el-sub-menu>
         </template>
         <el-menu-item v-if="menus.flows" index="/admin/flows">
@@ -238,6 +226,16 @@ function onTabCommand(command) {
     <el-container>
       <el-header class="app-header">
         <div class="header-left">
+          <button
+            type="button"
+            class="header-aside-toggle"
+            :title="collapsed ? '展开导航' : '收起导航'"
+            :aria-label="collapsed ? '展开导航' : '收起导航'"
+            :aria-expanded="!collapsed"
+            @click="toggleAside"
+          >
+            <el-icon><component :is="collapsed ? 'Expand' : 'Fold'" /></el-icon>
+          </button>
           <div class="header-titles">
             <div class="header-title">{{ pageTitle }}</div>
             <div class="header-crumb">合同全生命周期管理</div>
@@ -263,7 +261,7 @@ function onTabCommand(command) {
             </span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item disabled>{{ user.username }} · {{ user.position_name || '未设岗位' }} · {{ user.department || '未设部门' }}</el-dropdown-item>
+                <el-dropdown-item disabled>{{ user.username }} · {{ user.position_name || '未设职位' }} · {{ user.department || '未设部门' }}</el-dropdown-item>
                 <el-dropdown-item divided @click="go('/change-password')">
                   <el-icon><Key /></el-icon> 修改密码
                 </el-dropdown-item>
@@ -319,6 +317,30 @@ function onTabCommand(command) {
 </template>
 
 <style scoped>
+.header-aside-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--app-line);
+  background: #fff;
+  color: var(--app-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.header-aside-toggle .el-icon { font-size: 16px; }
+.header-aside-toggle:hover {
+  color: var(--app-primary);
+  border-color: var(--app-primary);
+  background: #f5f5ff;
+}
+.header-aside-toggle:focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 2px;
+}
 .user-chip {
   display: inline-flex;
   align-items: center;

@@ -249,13 +249,7 @@ onMounted(load);
       </div>
     </div>
 
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      title="选项的「值」是实际存储内容（如 CNY），「显示名称」用于界面展示。停用后不再出现在下拉框中，已有数据不受影响；被数据引用的选项只能停用、不能删除。"
-      style="margin-bottom: 14px"
-    />
+    <div class="inline-note">字典选项说明 <HintTip content="选项的「值」是实际存储内容（如 CNY），「显示名称」用于界面展示。停用后不再出现在下拉框中，已有数据不受影响；被数据引用的选项只能停用、不能删除。" /></div>
 
     <div class="dict-layout">
       <!-- 左：类型列表 -->

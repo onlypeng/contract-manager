@@ -109,7 +109,7 @@ function openEdit(row) {
 
 async function save() {
   if (!form.name.trim()) {
-    ElMessage.warning("请填写岗位名称");
+    ElMessage.warning("请填写职位名称");
     return;
   }
   busy.value = true;
@@ -139,7 +139,7 @@ async function save() {
 async function toggle(row) {
   try {
     await api.post(`/positions/${row.id}/toggle`, {});
-    ElMessage.success("岗位状态已更新。");
+    ElMessage.success("职位状态已更新。");
     await load();
   } catch (error) {
     ElMessage.error(error.message);
@@ -149,8 +149,8 @@ async function toggle(row) {
 async function remove(row) {
   try {
     await ElMessageBox.confirm(
-      `删除岗位「${row.name}」？岗位上的权限规则将一并移除。`,
-      "删除岗位",
+      `删除职位「${row.name}」？职位上的权限规则将一并移除。`,
+      "删除职位",
       { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" }
     );
   } catch (error) {
@@ -172,41 +172,35 @@ onMounted(load);
   <div v-loading="loading">
     <div class="page-heading">
       <div>
-        <h1 class="page-title">岗位管理</h1>
-        <div class="page-subtitle">岗位 = 公司职能权限包 · 归属部门的岗位适用于该部门及其下级部门（留空为通用岗位）；权限链路：上级部门 → 本部门 → 岗位 → 个人特例</div>
+        <h1 class="page-title">职位管理</h1>
+        <div class="page-subtitle">职位 = 公司职能权限包 <HintTip content="归属部门的职位适用于该部门及下级部门，留空为通用职位；权限优先级：上级部门 → 本部门 → 职位 → 个人特例。" /></div>
       </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" @click="openCreate">
-          <el-icon><Plus /></el-icon>新建岗位
+          <el-icon><Plus /></el-icon>新建职位
         </el-button>
       </div>
     </div>
 
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      title="按公司职能配置岗位：合同业务权限与系统维护权限（用户/部门/岗位/流程/字典/公司/邮件/日志）均可按岗位或部门授予，系统管理不再由角色独占；预置通用岗位「系统管理员」默认绑定 admin 账号。岗位归属某部门时，适用于该部门及其下级部门；留空为通用岗位（全部部门）。岗位规则覆盖部门规则，规则支持「允许」与「禁止」。"
-      style="margin-bottom: 14px"
-    />
+    <div class="inline-note">职位配置说明 <HintTip content="按公司职能配置职位：合同业务权限与系统维护权限（用户/部门/职位/流程/字典/公司/邮件/日志）均可按职位或部门授予，系统管理不再由角色独占；预置通用职位「系统管理员」默认绑定 admin 账号。职位归属某部门时，适用于该部门及其下级部门；留空为通用职位（全部部门）。职位规则覆盖部门规则，规则支持「允许」与「禁止」。" /></div>
 
     <div class="panel">
       <div class="panel-head">
-        <span class="panel-title"><el-icon><Postcard /></el-icon>岗位列表</span>
+        <span class="panel-title"><el-icon><Postcard /></el-icon>职位列表</span>
         <div class="pos-toolbar">
           <el-select v-model="filterDepartment" size="small" style="width: 170px">
-            <el-option label="全部岗位" value="all" />
-            <el-option label="通用岗位" value="general" />
+            <el-option label="全部职位" value="all" />
+            <el-option label="通用职位" value="general" />
             <el-option v-for="d in departments" :key="d.id" :label="d.label || d.name" :value="String(d.id)" />
           </el-select>
-          <span class="tool-hint">共 {{ filteredRows.length }} / {{ rows.length }} 个岗位</span>
+          <span class="tool-hint">共 {{ filteredRows.length }} / {{ rows.length }} 个职位</span>
         </div>
       </div>
-      <el-table :data="filteredRows" empty-text="暂无岗位">
-        <el-table-column prop="name" label="岗位名称" min-width="160">
+      <el-table :data="filteredRows" empty-text="暂无职位">
+        <el-table-column prop="name" label="职位名称" min-width="160">
           <template #default="{ row }"><strong>{{ row.name }}</strong></template>
         </el-table-column>
-        <el-table-column label="岗位编码" width="130">
+        <el-table-column label="职位编码" width="130">
           <template #default="{ row }"><span class="mono">{{ row.code || "-" }}</span></template>
         </el-table-column>
         <el-table-column label="所属部门" width="170">
@@ -249,25 +243,25 @@ onMounted(load);
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建岗位' : '编辑岗位'" width="760px">
+    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建职位' : '编辑职位'" width="760px">
       <el-form label-position="top">
         <el-row :gutter="14">
           <el-col :xs="24" :sm="12">
-            <el-form-item label="岗位名称" required>
+            <el-form-item label="职位名称" required>
               <el-input v-model="form.name" placeholder="例如：合同专员" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
-            <el-form-item label="岗位编码">
+            <el-form-item label="职位编码">
               <el-input v-model="form.code" placeholder="选填，例如：CONTRACT_SPECIALIST" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
             <el-form-item label="所属部门">
-              <el-select v-model="form.department_id" clearable filterable placeholder="通用岗位（适用于所有部门）" style="width: 100%">
+              <el-select v-model="form.department_id" clearable filterable placeholder="通用职位（适用于所有部门）" style="width: 100%">
                 <el-option v-for="d in departments" :key="d.id" :label="d.label || d.name" :value="d.id" />
               </el-select>
-              <div class="tool-hint">留空为通用岗位（全部部门可选）；指定部门后，适用于该部门及其下级部门的用户</div>
+              <div class="tool-hint">部门适用范围 <HintTip content="留空为通用职位（全部部门可选）；指定部门后，适用于该部门及其下级部门的用户。" /></div>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
@@ -297,9 +291,9 @@ onMounted(load);
     </el-dialog>
 
     <el-dialog v-model="rulesOpen" :title="`权限规则明细 · ${rulesRow?.name || ''}`" width="640px">
-      <div v-if="rulesEmpty" class="empty-state">该岗位未配置特殊规则，全部继承角色与部门。</div>
+      <div v-if="rulesEmpty" class="empty-state">该职位未配置特殊规则，全部继承角色与部门。</div>
       <template v-else>
-        <el-alert type="info" :closable="false" show-icon title="「允许」授予权限，「禁止」收回权限；岗位规则优先于角色与部门规则。" style="margin-bottom: 12px" />
+        <el-alert type="info" :closable="false" show-icon title="「允许」授予权限，「禁止」收回权限；职位规则优先于角色与部门规则。" style="margin-bottom: 12px" />
         <div v-for="group in rulesGroups" :key="group.key" class="rule-group">
           <div class="rule-group-title">{{ group.label }}</div>
           <div class="rule-items">

@@ -77,41 +77,6 @@ a { color: var(--app-primary); text-decoration: none; }
   transition: width 0.2s ease;
 }
 
-/* Sidebar collapse toggle: a small round chevron anchored to the aside's
-   right edge, so it stays clickable both when the rail is collapsed (expand)
-   and when it is open — including the mobile overlay (click to close). */
-.aside-collapse-btn {
-  position: absolute;
-  top: 70px;
-  right: -13px;
-  z-index: 6;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--app-line);
-  background: #fff;
-  color: var(--app-muted);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.10);
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease,
-    transform 0.15s ease, box-shadow 0.15s ease;
-}
-.aside-collapse-btn .el-icon { font-size: 14px; }
-.aside-collapse-btn:hover {
-  color: var(--app-primary);
-  border-color: var(--app-primary);
-  background: #fff;
-  box-shadow: 0 6px 14px rgba(79, 70, 229, 0.18);
-}
-.aside-collapse-btn:active { transform: scale(0.94); }
-.aside-collapse-btn:focus-visible {
-  outline: 2px solid var(--app-primary);
-  outline-offset: 2px;
-}
-
 .brand {
   display: flex;
   align-items: center;
@@ -328,6 +293,13 @@ a { color: var(--app-primary); text-decoration: none; }
 .panel-body { padding: 18px; }
 
 .tool-hint { font-size: 11.5px; color: var(--app-muted); }
+.hint-tip-popper { max-width: 360px; line-height: 1.65; font-size: 12px; }
+.inline-note {
+  font-size: 12px;
+  color: var(--app-muted);
+  margin-bottom: 12px;
+  line-height: 1.6;
+}
 .num-strong { font-weight: 750; font-variant-numeric: tabular-nums; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 
@@ -503,12 +475,6 @@ a { color: var(--app-primary); text-decoration: none; }
     inset: 0 auto 0 0;
     width: 224px !important;
     box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.05), 0 24px 48px rgba(15, 23, 42, 0.18);
-  }
-  .app-aside.is-mobile .aside-collapse-btn {
-    top: 72px;
-    right: -15px;
-    width: 30px;
-    height: 30px;
   }
   .aside-backdrop {
     position: fixed;

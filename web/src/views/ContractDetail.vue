@@ -757,7 +757,7 @@ onMounted(load);
                     <el-descriptions-item label="银行账户" :span="isMobile ? 1 : 2">{{ counterpartyProfile.bank_account || "-" }}</el-descriptions-item>
                   </el-descriptions>
                 </div>
-                <div v-else class="tool-hint" style="margin-top: 14px">该相对方尚未建立档案，可在「相对方管理」中补充联系人、税号、银行账户等信息。</div>
+                <div v-else class="tool-hint" style="margin-top: 14px">相对方尚未建档 <HintTip content="可在「相对方管理」中补充联系人、税号、银行账户等信息。" /></div>
               </el-col>
 
               <el-col :xs="24" :lg="9">
@@ -1064,7 +1064,7 @@ onMounted(load);
           <div class="panel-head">
             <span class="panel-title">
               <el-icon><Files /></el-icon>合同正文版本
-              <span class="tool-hint">保存合同生成草稿；审批通过的版本为已定版，之后重新生成会产生新版本</span>
+              <span class="tool-hint">草稿与定版 <HintTip content="保存合同生成草稿；审批通过的版本为已定版，之后重新生成会产生新版本。" /></span>
             </span>
           </div>
           <el-table :data="bodyVersions" size="small" empty-text="还没有归档的正文版本">

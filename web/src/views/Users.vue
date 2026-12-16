@@ -69,7 +69,7 @@ function onDepartmentChange() {
   const chain = deptAncestorIds(form.department_id);
   if (selected.department_id && !chain.has(selected.department_id)) {
     form.position_id = null;
-    ElMessage.info("所选岗位不适用于当前部门，已自动清空，请重新选择岗位。");
+    ElMessage.info("所选职位不适用于当前部门，已自动清空，请重新选择职位。");
   }
 }
 
@@ -120,7 +120,7 @@ function openUserPreview(row) {
 
 function openFormPreview() {
   const dept = departments.value.find((d) => d.id === form.department_id)?.name || "未分配部门";
-  const pos = positions.value.find((p) => p.id === form.position_id)?.name || "未分配岗位";
+  const pos = positions.value.find((p) => p.id === form.position_id)?.name || "未分配职位";
   previewLabel.value = `${form.display_name || "当前编辑用户"} · ${roleLabels[form.role] || form.role} · ${dept} / ${pos}`;
   loadPreview("/admin/permissions/preview", {
     role: form.role,
@@ -261,8 +261,8 @@ onMounted(load);
   <div v-loading="loading">
     <div class="page-heading">
       <div>
-        <h1 class="page-title">用户与角色</h1>
-        <div class="page-subtitle">系统账号与组织关系维护 · 权限链路：角色默认 → 上级部门 → 本部门 → 岗位 → 个人特例（优先级依次提高），可随时预览与查看来源</div>
+        <h1 class="page-title">用户管理</h1>
+        <div class="page-subtitle">系统账号与组织关系维护 <HintTip content="权限优先级：角色默认 → 上级部门 → 本部门 → 职位 → 个人特例（依次提高），可随时预览与查看来源。" /></div>
       </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建用户</el-button>
@@ -289,7 +289,7 @@ onMounted(load);
         <el-table-column label="部门" width="120">
           <template #default="{ row }">{{ row.dept_name || row.department || "-" }}</template>
         </el-table-column>
-        <el-table-column label="岗位" width="150">
+        <el-table-column label="职位" width="150">
           <template #default="{ row }">
             <span>{{ row.position_name || "-" }}</span>
             <el-tag v-if="(row.permissions || []).length" size="small" type="warning" effect="plain" style="margin-left: 6px">
@@ -361,7 +361,7 @@ onMounted(load);
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
-            <el-form-item label="岗位">
+            <el-form-item label="职位">
               <el-select v-model="form.position_id" clearable filterable placeholder="未分配" style="width: 100%">
                 <el-option
                   v-for="p in filteredPositions"
@@ -370,7 +370,7 @@ onMounted(load);
                   :value="p.id"
                 />
               </el-select>
-              <div class="tool-hint">先选部门，显示本部门、上级部门岗位与通用岗位（岗位适用于其所属部门及下级部门）；岗位规则覆盖部门规则</div>
+              <div class="tool-hint">可选本部门 / 上级部门 / 通用职位 <HintTip content="职位适用于其所属部门及下级部门，职位规则覆盖部门规则。" /></div>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
@@ -394,7 +394,7 @@ onMounted(load);
                     <el-tag v-if="form.permissions.length" size="small" type="warning" effect="plain">
                       已配置 {{ form.permissions.length }} 条
                     </el-tag>
-                    <span v-else class="tool-hint">未配置，完全继承角色 / 部门 / 岗位</span>
+                    <span v-else class="tool-hint">未配置，完全继承角色 / 部门 / 职位</span>
                   </span>
                 </template>
                 <PermissionPicker v-model="form.permissions" />
@@ -417,7 +417,7 @@ onMounted(load);
             <div class="perm-preview-summary">
               <el-tag type="success" effect="plain">已授权 {{ previewData.effective_count }} / {{ previewData.total }}</el-tag>
               <el-tag type="info" effect="plain">未授权 {{ previewData.total - previewData.effective_count }}</el-tag>
-              <span class="tool-hint">生效链路：角色默认 → 部门（上级→本部门）→ 岗位 → 个人特例</span>
+              <span class="tool-hint">生效链路：角色默认 → 部门（上级→本部门）→ 职位 → 个人特例</span>
               <span v-if="previewData.department_path?.length" class="tool-hint">
                 部门链路：{{ previewData.department_path.join(" → ") }}
               </span>

@@ -254,30 +254,9 @@ onMounted(load);
       <div class="dialog-sub">
         {{ current?.title }} · {{ current?.node_name }}
       </div>
-      <el-alert
-        v-if="mode === 'approve'"
-        type="success"
-        :closable="false"
-        show-icon
-        title="通过后流程自动流转到下一节点；若这是最后一个节点，合同状态将更新为「已通过」，并向下方选定的收件人发送通知。"
-        style="margin-bottom: 14px"
-      />
-      <el-alert
-        v-else-if="mode === 'reject'"
-        type="error"
-        :closable="false"
-        show-icon
-        title="退回后合同回到「草稿」状态，发起人可修改后重新提交。"
-        style="margin-bottom: 14px"
-      />
-      <el-alert
-        v-else
-        type="info"
-        :closable="false"
-        show-icon
-        title="转交后当前节点由新的审批人处理。"
-        style="margin-bottom: 14px"
-      />
+      <div v-if="mode === 'approve'" class="inline-note">审批通过后的流转 <HintTip content="通过后流程自动流转到下一节点；若这是最后一个节点，合同状态将更新为「已通过」，并向下方选定的收件人发送通知。" /></div>
+      <div v-else-if="mode === 'reject'" class="inline-note">退回后回到草稿 <HintTip content="发起人可修改后重新提交。" /></div>
+      <div v-else class="inline-note">转交后由新审批人处理</div>
 
       <el-form label-position="top">
         <el-form-item :label="mode === 'reject' ? '退回原因（必填）' : '审批意见'">
@@ -347,13 +326,7 @@ onMounted(load);
     </el-dialog>
 
     <el-dialog v-model="batchOpen" title="批量通过审批" width="620px">
-      <el-alert
-        type="success"
-        :closable="false"
-        show-icon
-        title="将对你勾选的待办统一通过并写入同一审批意见；每条待办独立校验，已流转或已处理的会自动跳过。"
-        style="margin-bottom: 14px"
-      />
+      <div class="inline-note">批量通过说明 <HintTip content="将对你勾选的待办统一通过并写入同一审批意见；每条待办独立校验，已流转或已处理的会自动跳过。" /></div>
       <el-form label-position="top">
         <el-form-item label="审批意见（将应用到所有选中待办）">
           <el-input

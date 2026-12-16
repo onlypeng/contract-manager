@@ -100,13 +100,7 @@ async function submit() {
       </div>
     </div>
 
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      title="与「外部合同登记」的区别：外部登记用于对方先盖章、需我方内部审批后才生效的合同；本功能用于双方均已签署完成、仅需补录归档管理的合同。"
-      style="margin-bottom: 14px"
-    />
+    <div class="inline-note">功能区别说明 <HintTip content="与「外部合同登记」的区别：外部登记用于对方先盖章、需我方内部审批后才生效的合同；本功能用于双方均已签署完成、仅需补录归档管理的合同。" /></div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
       <div class="panel mb">

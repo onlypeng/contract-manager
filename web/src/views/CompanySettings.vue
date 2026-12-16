@@ -174,7 +174,7 @@ onMounted(load);
           </el-row>
         </el-form>
         <div class="note-box">
-          这些信息会作为<strong>固定变量</strong>参与模板填充；相对方的信息（名称、地址、开户行等）在「相对方管理」中维护，选择相对方后自动带入。
+          固定变量说明 <HintTip content="公司信息作为固定变量参与模板填充；相对方信息（名称、地址、开户行等）在「相对方管理」维护，选择相对方后自动带入。" />
         </div>
       </div>
     </div>
@@ -182,7 +182,7 @@ onMounted(load);
     <div class="panel" style="margin-top: 14px">
       <div class="panel-head">
         <span class="panel-title"><el-icon><Stamp /></el-icon>电子印章</span>
-        <span class="tool-hint">上传后，合同 PDF 预览、打印、下载和归档正文可在落款「甲方（盖章）」处自动加盖</span>
+        <span class="tool-hint">盖章件自动加盖 <HintTip content="上传后，合同 PDF 预览、打印、下载和归档正文可在落款「甲方（盖章）」处自动加盖。" /></span>
       </div>
       <div class="panel-body">
         <div class="seal-row">

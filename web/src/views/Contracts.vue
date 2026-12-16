@@ -500,13 +500,7 @@ onMounted(load);
     </el-dialog>
 
     <el-dialog v-model="importOpen" title="批量导入合同" width="680px">
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        title="上传 .xlsx / .csv，或粘贴带表头的 CSV 文本；每行独立校验，失败行不影响其他行。"
-        style="margin-bottom: 14px"
-      />
+      <div class="inline-note">批量导入说明 <HintTip content="上传 .xlsx / .csv，或粘贴带表头的 CSV 文本；每行独立校验，失败行不影响其他行。" /></div>
       <div class="import-actions">
         <el-button plain @click="downloadImportTemplate">
           <el-icon><Download /></el-icon> 下载导入模板
