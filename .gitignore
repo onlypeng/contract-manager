@@ -35,3 +35,11 @@ Thumbs.db
 # Frontend build artefacts
 web/node_modules/
 web/dist/
+
+# Test suites & local-only tooling (kept on disk, not distributed)
+/test_*.py
+/tests/
+API_SECURITY_AUDIT.md
+/backup.sh
+/restore.sh
+/seed.py
