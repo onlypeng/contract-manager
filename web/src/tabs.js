@@ -11,6 +11,41 @@ import { reactive } from "vue";
 const STORAGE_KEY = "cm_open_tabs";
 const HOME = { key: "/", path: "/", fullPath: "/", title: "工作台", pinned: true };
 
+// Only pages reachable from the sidebar navigation become tabs. Sub-pages such
+// as contract editors, contract details and flow design are opened "inside"
+// the current tab and never add one of their own.
+const NAV_PATHS = new Set([
+  "/",
+  "/contracts",
+  "/approvals",
+  "/groups",
+  "/groups/summary",
+  "/counterparties",
+  "/templates",
+  "/admin/users",
+  "/admin/departments",
+  "/admin/positions",
+  "/admin/flows",
+  "/admin/company",
+  "/admin/dictionaries",
+  "/admin/email-settings",
+  "/admin/logs",
+]);
+
+export function isNavPath(path) {
+  return NAV_PATHS.has(path);
+}
+
+/** Map a sub-page to the nav tab that owns it (used for active highlight). */
+export function tabOwnerPath(path) {
+  if (NAV_PATHS.has(path)) return path;
+  if (path.startsWith("/contracts/") || path.startsWith("/signed-contracts")) return "/contracts";
+  if (path.startsWith("/admin/flows/")) return "/admin/flows";
+  if (path.startsWith("/templates/")) return "/templates";
+  if (path.startsWith("/groups/")) return "/groups";
+  return "";
+}
+
 const state = reactive({ tabs: [{ ...HOME }] });
 let restored = false;
 
@@ -24,7 +59,13 @@ function restore() {
     const saved = JSON.parse(raw);
     if (!Array.isArray(saved)) return;
     const list = saved
-      .filter((item) => item && typeof item.key === "string" && typeof item.path === "string")
+      .filter(
+        (item) =>
+          item &&
+          typeof item.key === "string" &&
+          typeof item.path === "string" &&
+          isNavPath(item.path)
+      )
       .map((item) => ({
         key: item.key,
         path: item.path,
@@ -64,6 +105,7 @@ restore();
 /** Record the current route as an open tab (or update its stored fullPath). */
 export function openTab(route) {
   if (!route || !route.path) return;
+  if (!isNavPath(route.path)) return;
   const key = route.path;
   const title = route.meta?.title || key;
   const fullPath = route.fullPath || route.path;

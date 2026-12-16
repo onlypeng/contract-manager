@@ -6,7 +6,7 @@ import { session, unread, logout, refreshUnread } from "../api";
 import { useViewport } from "../viewport";
 import { todoBellTitle, todoPopupTitle, todoPopupMessage } from "../noticeText";
 import {
-  useTabs, openTab, closeTab, closeOtherTabs, closeAllTabs,
+  useTabs, openTab, closeTab, closeOtherTabs, closeAllTabs, tabOwnerPath,
 } from "../tabs";
 
 const route = useRoute();
@@ -140,6 +140,14 @@ onUnmounted(() => {
 watch(() => route.fullPath, () => loadUnread());
 
 // ---- Multi-instance page tabs ---------------------------------------------
+// Sub-pages (new contract, detail, edit…) keep the owning nav tab highlighted
+// instead of spawning a tab of their own.
+const activeTabKey = computed(() => {
+  const owner = tabOwnerPath(route.path);
+  if (owner && tabs.some((t) => t.key === owner)) return owner;
+  return "";
+});
+
 function syncTab() {
   if (route.path && route.path !== "/login") openTab(route);
 }
@@ -152,17 +160,18 @@ function selectTab(tab) {
 }
 
 function removeTab(tab) {
-  const wasActive = route.path === tab.key;
+  const wasActive = activeTabKey.value === tab.key;
   const next = closeTab(tab.key);
   if (wasActive && next) router.push(next.fullPath || next.path);
 }
 
-function onTabCommand(command, key = route.path) {
+function onTabCommand(command, key = activeTabKey.value || route.path) {
   if (command === "close") {
     removeTab({ key });
   } else if (command === "others") {
+    const current = activeTabKey.value;
     const kept = closeOtherTabs(key);
-    if (!tabs.value.some((t) => t.key === route.path) && kept) {
+    if (current !== key && kept) {
       router.push(kept.fullPath || kept.path);
     }
   } else if (command === "all") {
@@ -358,7 +367,7 @@ function runTabMenuCommand(command) {
             :key="tab.key"
             type="button"
             class="page-tab"
-            :class="{ 'is-active': tab.key === route.path }"
+            :class="{ 'is-active': tab.key === activeTabKey }"
             :title="tab.title"
             @click="selectTab(tab)"
             @contextmenu.stop.prevent="openTabMenu(tab, $event)"
@@ -378,7 +387,7 @@ function runTabMenuCommand(command) {
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="close" :disabled="route.path === '/'">关闭当前页签</el-dropdown-item>
+              <el-dropdown-item command="close" :disabled="activeTabKey === '/'">关闭当前页签</el-dropdown-item>
               <el-dropdown-item command="others">关闭其他页签</el-dropdown-item>
               <el-dropdown-item command="all">关闭全部页签</el-dropdown-item>
             </el-dropdown-menu>
