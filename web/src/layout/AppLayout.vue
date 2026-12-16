@@ -71,13 +71,17 @@ function hideRailTip() {
 // behind (Element Plus' built-in tooltip has a 200ms close delay).
 function onRailOver(event) {
   if (!collapsed.value) return;
-  const item = event.target.closest?.(".el-menu-item[data-rail-label]");
+  const item = event.target.closest?.("[data-rail-label]");
   if (!item) {
     hideRailTip();
     return;
   }
-  const label = item.dataset.railLabel || "";
-  if (!label || (railTip.value.visible && railTip.value.label === label)) return;
+  const label = item.dataset?.railLabel || "";
+  if (!label) {
+    hideRailTip();
+    return;
+  }
+  if (railTip.value.visible && railTip.value.label === label) return;
   const rect = item.getBoundingClientRect();
   railTip.value = {
     visible: true,
@@ -197,41 +201,85 @@ function runTabMenuCommand(command) {
 </script>
 
 <template>
-  <el-container class="app-shell">
+  <el-container class="app-shell" direction="vertical">
     <div v-if="isMobile && !collapsed" class="aside-backdrop" @click="collapsed = true" />
-    <el-aside
-      :width="collapsed ? '64px' : '224px'"
-      class="app-aside"
-      :class="{ 'is-mobile': isMobile, 'is-open': isMobile && !collapsed, 'is-collapsed': collapsed }"
-    >
-      <div
-        class="brand"
-        role="button"
-        tabindex="0"
-        :title="collapsed ? '展开导航' : '收起导航'"
-        :aria-label="collapsed ? '展开导航' : '收起导航'"
-        @click="toggleAside"
-        @keydown.enter.prevent="toggleAside"
-        @keydown.space.prevent="toggleAside"
-      >
-        <span class="brand-mark"><el-icon><DocumentChecked /></el-icon></span>
-        <span v-show="!collapsed" class="brand-text">
-          <span class="brand-title">合同管理</span>
-          <span class="brand-sub">CONTRACT HUB</span>
-        </span>
+    <el-header class="app-header">
+      <div class="header-left">
+        <div class="brand">
+          <span class="brand-mark"><el-icon><DocumentChecked /></el-icon></span>
+          <span class="brand-text">
+            <span class="brand-title">合同管理</span>
+            <span class="brand-sub">CONTRACT HUB</span>
+          </span>
+        </div>
+        <div class="header-titles">
+          <div class="header-title">{{ pageTitle }}</div>
+          <div class="header-crumb">合同全生命周期管理</div>
+        </div>
       </div>
 
-      <el-menu
-        :default-active="activeMenu"
-        :collapse="collapsed"
-        :collapse-transition="false"
-        popper-class="app-menu-popper"
-        class="app-menu"
-        router
-        @select="onMenuSelect"
+      <div class="header-right">
+        <el-button v-if="perms.can_create_contract" text @click="go('/contracts/new')">
+          <el-icon><Plus /></el-icon><span class="header-create-text">新建合同</span>
+        </el-button>
+        <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99" class="notice-bell">
+          <el-button text circle @click="go('/notifications')"
+                     :title="todoBellTitle(unreadTodos)">
+            <el-icon><Bell /></el-icon>
+          </el-button>
+        </el-badge>
+        <el-dropdown trigger="click">
+          <span class="user-chip">
+            <el-avatar :size="30" class="user-avatar">{{ initials }}</el-avatar>
+            <span class="user-name">{{ user.display_name }}</span>
+            <el-tag size="small" type="info" effect="plain" class="user-role">{{ user.role_label }}</el-tag>
+            <el-icon><ArrowDown /></el-icon>
+          </span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item disabled>{{ user.username }} · {{ user.position_name || '未设职位' }} · {{ user.department || '未设部门' }}</el-dropdown-item>
+              <el-dropdown-item divided @click="go('/change-password')">
+                <el-icon><Key /></el-icon> 修改密码
+              </el-dropdown-item>
+              <el-dropdown-item @click="handleLogout">
+                <el-icon><SwitchButton /></el-icon> 退出登录
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+    </el-header>
+
+    <el-container class="app-body">
+      <el-aside
+        :width="collapsed ? '64px' : '224px'"
+        class="app-aside"
+        :class="{ 'is-mobile': isMobile, 'is-open': isMobile && !collapsed, 'is-collapsed': collapsed }"
         @mouseover="onRailOver"
         @mouseleave="hideRailTip"
       >
+        <button
+          type="button"
+          class="aside-toggle"
+          :title="collapsed ? '展开导航' : '收起导航'"
+          :aria-label="collapsed ? '展开导航' : '收起导航'"
+          :aria-expanded="!collapsed"
+          :data-rail-label="collapsed ? '展开导航' : ''"
+          @click="toggleAside"
+        >
+          <el-icon><component :is="collapsed ? 'Expand' : 'Fold'" /></el-icon>
+          <span v-show="!collapsed" class="aside-toggle-text">收起导航</span>
+        </button>
+
+        <el-menu
+          :default-active="activeMenu"
+          :collapse="collapsed"
+          :collapse-transition="false"
+          popper-class="app-menu-popper"
+          class="app-menu"
+          router
+          @select="onMenuSelect"
+        >
         <el-menu-item v-if="menus.dashboard" index="/" data-rail-label="工作台">
           <el-icon><Grid /></el-icon>
           <template #title>工作台</template>
@@ -299,68 +347,10 @@ function runTabMenuCommand(command) {
       </el-menu>
 
       <div v-show="!collapsed" class="aside-foot">轻量合同管理系统 v2.0</div>
-    </el-aside>
+      </el-aside>
 
-    <div
-      v-if="railTip.visible"
-      class="rail-tip"
-      :style="{ top: railTip.top + 'px', left: railTip.left + 'px' }"
-      role="tooltip"
-    >{{ railTip.label }}</div>
-
-    <el-container>
-      <el-header class="app-header">
-        <div class="header-left">
-          <button
-            v-if="!collapsed"
-            type="button"
-            class="header-aside-toggle"
-            title="收起导航"
-            aria-label="收起导航"
-            :aria-expanded="true"
-            @click="toggleAside"
-          >
-            <el-icon><Fold /></el-icon>
-          </button>
-          <div class="header-titles">
-            <div class="header-title">{{ pageTitle }}</div>
-            <div class="header-crumb">合同全生命周期管理</div>
-          </div>
-        </div>
-
-        <div class="header-right">
-          <el-button v-if="perms.can_create_contract" text @click="go('/contracts/new')">
-            <el-icon><Plus /></el-icon><span class="header-create-text">新建合同</span>
-          </el-button>
-          <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99" class="notice-bell">
-            <el-button text circle @click="go('/notifications')"
-                       :title="todoBellTitle(unreadTodos)">
-              <el-icon><Bell /></el-icon>
-            </el-button>
-          </el-badge>
-          <el-dropdown trigger="click">
-            <span class="user-chip">
-              <el-avatar :size="30" class="user-avatar">{{ initials }}</el-avatar>
-              <span class="user-name">{{ user.display_name }}</span>
-              <el-tag size="small" type="info" effect="plain" class="user-role">{{ user.role_label }}</el-tag>
-              <el-icon><ArrowDown /></el-icon>
-            </span>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item disabled>{{ user.username }} · {{ user.position_name || '未设职位' }} · {{ user.department || '未设部门' }}</el-dropdown-item>
-                <el-dropdown-item divided @click="go('/change-password')">
-                  <el-icon><Key /></el-icon> 修改密码
-                </el-dropdown-item>
-                <el-dropdown-item @click="handleLogout">
-                  <el-icon><SwitchButton /></el-icon> 退出登录
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
-      </el-header>
-
-      <div class="page-tabs" role="tablist" aria-label="已打开的页面">
+      <el-container class="app-content" direction="vertical">
+        <div class="page-tabs" role="tablist" aria-label="已打开的页面">
         <div class="page-tabs-scroll">
           <button
             v-for="tab in tabs"
@@ -395,12 +385,20 @@ function runTabMenuCommand(command) {
         </el-dropdown>
       </div>
 
-      <el-main class="app-main">
-        <div class="page">
-          <router-view />
-        </div>
-      </el-main>
+        <el-main class="app-main">
+          <div class="page">
+            <router-view />
+          </div>
+        </el-main>
+      </el-container>
     </el-container>
+
+    <div
+      v-if="railTip.visible"
+      class="rail-tip"
+      :style="{ top: railTip.top + 'px', left: railTip.left + 'px' }"
+      role="tooltip"
+    >{{ railTip.label }}</div>
 
     <div
       v-if="tabMenu.visible"
@@ -423,30 +421,6 @@ function runTabMenuCommand(command) {
 </template>
 
 <style scoped>
-.header-aside-toggle {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 8px;
-  border: 1px solid var(--app-line);
-  background: #fff;
-  color: var(--app-muted);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
-}
-.header-aside-toggle .el-icon { font-size: 16px; }
-.header-aside-toggle:hover {
-  color: var(--app-primary);
-  border-color: var(--app-primary);
-  background: #f5f5ff;
-}
-.header-aside-toggle:focus-visible {
-  outline: 2px solid var(--app-primary);
-  outline-offset: 2px;
-}
 .user-chip {
   display: inline-flex;
   align-items: center;

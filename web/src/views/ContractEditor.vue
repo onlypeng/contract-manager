@@ -868,7 +868,7 @@ onMounted(async () => {
 
 <template>
   <div v-loading="loading">
-    <div class="page-heading">
+    <div v-if="isEdit || isRenew || isExternal" class="page-heading">
       <div class="page-actions">
         <el-button @click="router.back()"><el-icon><Back /></el-icon>返回</el-button>
       </div>
