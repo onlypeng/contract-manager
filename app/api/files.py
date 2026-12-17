@@ -4,7 +4,10 @@ import os
 from flask import current_app, request, send_file
 
 from ..db import get_db
-from ..files import _type_clause, save_contract_file, validate_contract_upload
+from ..files import (
+    _type_clause, attachment_limits, save_contract_file,
+    validate_contract_upload,
+)
 from ..permission_catalog import has_permission
 from ..permissions import can_manage_contract, can_view_contract
 from ..utils import log_action, now_str, safe_upload_path
@@ -85,12 +88,19 @@ def upload_file(contract_id):
         ]
         if not uploads:
             return fail("未选择文件。", 422)
-        if len(uploads) > 20:
-            return fail("一次最多上传 20 个附件，请分批上传。", 422)
+        limits = attachment_limits(db)
+        if len(uploads) > limits["max_count"]:
+            return fail(
+                f"一次最多上传 {limits['max_count']} 个附件，请分批上传"
+                "（可在数据字典「附件数量上限」中调整）。",
+                422,
+            )
         # Validate the whole batch before persisting anything so a bad file
         # never leaves a half-uploaded selection behind.
         for index, item in enumerate(uploads, start=1):
-            _ext, error = validate_contract_upload(item)
+            _ext, error = validate_contract_upload(
+                item, "attachment", db=db, limits=limits
+            )
             if error:
                 prefix = f"第 {index} 个文件（{item.filename}）：" if len(uploads) > 1 else ""
                 return fail(prefix + error, 422)

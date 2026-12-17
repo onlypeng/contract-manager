@@ -1,4 +1,5 @@
 """Contract files: upload, authenticated download, versioning and soft delete."""
+import mimetypes
 import os
 
 from flask import (
@@ -6,6 +7,7 @@ from flask import (
 )
 
 from .db import get_db
+from .dictionaries import active_dict_values, dict_default
 from .permissions import (
     can_manage_contract, can_view_contract, contract_access_required,
     current_user, login_required,
@@ -22,14 +24,102 @@ MIME_BY_EXT = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
     "png": "image/png",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "bmp": "image/bmp",
+    "doc": "application/msword",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xls": "application/vnd.ms-excel",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "ppt": "application/vnd.ms-powerpoint",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "csv": "text/csv",
+    "txt": "text/plain; charset=utf-8",
+    "zip": "application/zip",
+    "rar": "application/vnd.rar",
+    "7z": "application/x-7z-compressed",
 }
-# Minimal magic-number checks so a renamed exe cannot pass as a PDF.
+
+# Minimal magic-number checks so a renamed executable cannot masquerade as a
+# document/image/archive. Legacy text formats (txt/csv) have no signature.
+_ZIP = lambda head: head.startswith((b"PK\x03\x04", b"PK\x05\x06"))
+_OLE = lambda head: head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
 MAGIC = {
     "pdf": lambda head: head.startswith(b"%PDF"),
     "jpg": lambda head: head.startswith(b"\xff\xd8\xff"),
     "jpeg": lambda head: head.startswith(b"\xff\xd8\xff"),
     "png": lambda head: head.startswith(b"\x89PNG\r\n\x1a\n"),
+    "gif": lambda head: head.startswith((b"GIF87a", b"GIF89a")),
+    "bmp": lambda head: head.startswith(b"BM"),
+    "webp": lambda head: len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP",
+    "zip": _ZIP,
+    "docx": _ZIP,
+    "xlsx": _ZIP,
+    "pptx": _ZIP,
+    "rar": lambda head: head.startswith(b"Rar!\x1a\x07"),
+    "7z": lambda head: head.startswith(b"7z\xbc\xaf\x27\x1c"),
+    "doc": _OLE,
+    "xls": _OLE,
+    "ppt": _OLE,
 }
+
+DEFAULT_ATTACHMENT_EXTENSIONS = (
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "txt",
+    "zip", "rar", "7z", "png", "jpg", "jpeg", "gif", "webp", "bmp",
+)
+ATTACHMENT_MAX_COUNT_FALLBACK = 20
+ATTACHMENT_MAX_SIZE_MB_FALLBACK = 20
+# Non-attachment uploads (sealed scans, supplements, template bodies) keep a
+# fixed per-file cap even though Flask's body ceiling is higher for batches.
+STRICT_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+
+
+def _positive_int(raw, fallback):
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return fallback
+    return value if value > 0 else fallback
+
+
+def attachment_extensions(db):
+    """Active extensions allowed for ordinary attachments (字典 attachment_ext)."""
+    values = {
+        str(value).strip().lower().lstrip(".")
+        for value in active_dict_values(db, "attachment_ext")
+        if str(value).strip()
+    }
+    values.discard("")
+    return values or set(DEFAULT_ATTACHMENT_EXTENSIONS)
+
+
+def attachment_limits(db):
+    """Current attachment rules read from 数据字典 (with safe fallbacks)."""
+    extensions = attachment_extensions(db)
+    max_count = _positive_int(
+        dict_default(db, "attachment_max_count", ""), ATTACHMENT_MAX_COUNT_FALLBACK
+    )
+    max_size_mb = _positive_int(
+        dict_default(db, "attachment_max_size_mb", ""), ATTACHMENT_MAX_SIZE_MB_FALLBACK
+    )
+    max_count = min(max_count, 200)
+    max_size_mb = min(max_size_mb, 1024)
+    ordered = sorted(extensions)
+    return {
+        "extensions": ordered,
+        "max_count": max_count,
+        "max_size_mb": max_size_mb,
+        "max_size_bytes": max_size_mb * 1024 * 1024,
+        "accept": ",".join("." + ext for ext in ordered),
+    }
+
+
+def _stream_size(storage):
+    stream = storage.stream
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    stream.seek(0)
+    return size
 
 
 def has_current_sealed_scan(contract_id):
@@ -49,14 +139,55 @@ def _type_clause(file_type):
     return "COALESCE(file_type, '') = COALESCE(?, '')", value
 
 
-def validate_contract_upload(storage):
-    """Validate one upload (name + extension + magic bytes) -> (ext, error)."""
-    if storage is None or not storage.filename:
-        return None, "未选择文件。"
-    if not allowed_file(storage.filename):
-        return None, "文件类型不受支持，仅允许 PDF / JPG / JPEG / PNG。"
+def validate_contract_upload(storage, category="attachment", db=None, limits=None):
+    """Validate one upload -> ``(ext, error_message)``.
 
-    ext = storage.filename.rsplit(".", 1)[1].lower()
+    Ordinary attachments follow the dictionary rules (allowed extensions,
+    per-file size); sealed scans / drafts / supplements remain restricted to
+    PDF/JPG/PNG with strict magic checks and a fixed 20 MiB cap.
+    """
+    if storage is None or not (storage.filename or "").strip():
+        return None, "未选择文件。"
+    filename = storage.filename.strip()
+    if "." not in filename:
+        return None, "文件缺少扩展名，无法识别类型。"
+    ext = filename.rsplit(".", 1)[1].lower()
+
+    if category == "attachment":
+        if db is None:
+            db = get_db()
+        limits = limits or attachment_limits(db)
+        if ext not in limits["extensions"]:
+            return None, (
+                f"「{filename}」格式不受支持，允许的类型："
+                + " / ".join(limits["extensions"])
+                + "。可在数据字典「附件允许类型」中调整。"
+            )
+        size = _stream_size(storage)
+        if size <= 0:
+            return None, f"「{filename}」内容为空。"
+        if size > limits["max_size_bytes"]:
+            return None, (
+                f"「{filename}」大小 {size / 1024 / 1024:.1f}MB，超过单个附件上限 "
+                f"{limits['max_size_mb']}MB（可在数据字典「附件大小上限」调整）。"
+            )
+        checker = MAGIC.get(ext)
+        if checker:
+            head = storage.stream.read(16)
+            storage.stream.seek(0)
+            if not checker(head):
+                return None, f"「{filename}」内容与扩展名不符，请上传有效的文件。"
+        else:
+            storage.stream.seek(0)
+        return ext, None
+
+    if not allowed_file(filename):
+        return None, "文件类型不受支持，仅允许 PDF / JPG / JPEG / PNG。"
+    size = _stream_size(storage)
+    if size <= 0:
+        return None, "文件内容为空。"
+    if size > STRICT_UPLOAD_MAX_BYTES:
+        return None, "单个文件不能超过 20MB。"
     head = storage.stream.read(16)
     storage.stream.seek(0)
     if ext not in MAGIC or not MAGIC[ext](head):
@@ -73,11 +204,11 @@ def save_contract_file(contract_id, storage, category, file_type=None, remark=No
     independent attachments, so uploading a new one never hides previous
     attachments as "history".
     """
-    ext, error = validate_contract_upload(storage)
+    db = get_db()
+    ext, error = validate_contract_upload(storage, category, db=db)
     if error:
         return None, error
 
-    db = get_db()
     type_sql, type_value = _type_clause(file_type)
     if category == "attachment":
         version_no = 1
@@ -113,7 +244,9 @@ def save_contract_file(contract_id, storage, category, file_type=None, remark=No
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
         (
             contract_id, category, file_type or None, storage.filename,
-            relative_path.replace("\\", "/"), file_size, MIME_BY_EXT[ext],
+            relative_path.replace("\\", "/"), file_size,
+            MIME_BY_EXT.get(ext) or mimetypes.guess_type(storage.filename)[0]
+            or "application/octet-stream",
             file_hash, version_no, remark or None, current_user()["id"], now_str(),
         ),
     )

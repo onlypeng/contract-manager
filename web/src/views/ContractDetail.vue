@@ -22,6 +22,20 @@ const busy = ref(false);
 const uploadForm = reactive({ file_category: "attachment", file_type: "main", remark: "" });
 const uploadFiles = ref([]);
 const uploadRef = ref(null);
+const DEFAULT_ATTACHMENT_RULES = {
+  extensions: ["pdf", "jpg", "jpeg", "png"],
+  max_count: 20,
+  max_size_mb: 20,
+  max_size_bytes: 20 * 1024 * 1024,
+  accept: ".pdf,.jpg,.jpeg,.png",
+};
+const attachmentRules = computed(() => ({
+  ...DEFAULT_ATTACHMENT_RULES,
+  ...(session.meta?.attachment_rules || {}),
+}));
+const attachmentExtText = computed(() =>
+  (attachmentRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
+);
 const managerForm = reactive({ username: "" });
 const signForm = reactive({ signed_date: "", signer: "" });
 const terminateForm = reactive({ reason: "" });
@@ -552,7 +566,7 @@ function onUploadCategoryChange() {
 function onUploadExceed() {
   ElMessage.warning(
     uploadForm.file_category === "attachment"
-      ? "一次最多选择 20 个附件，请分批上传。"
+      ? `一次最多选择 ${attachmentRules.value.max_count} 个附件，请分批上传（可在数据字典调整上限）。`
       : "已盖章扫描件每次只能上传 1 个文件。"
   );
 }
@@ -565,6 +579,21 @@ async function doUpload() {
   if (uploadForm.file_category === "sealed_scan" && uploadFiles.value.length > 1) {
     ElMessage.warning("已盖章扫描件每次只能上传 1 个文件");
     return;
+  }
+  if (uploadForm.file_category === "attachment") {
+    if (uploadFiles.value.length > attachmentRules.value.max_count) {
+      ElMessage.warning(`一次最多上传 ${attachmentRules.value.max_count} 个附件`);
+      return;
+    }
+    const tooBig = uploadFiles.value.find(
+      (file) => file.size > attachmentRules.value.max_size_bytes
+    );
+    if (tooBig) {
+      ElMessage.warning(
+        `「${tooBig.name}」超过单个附件上限 ${attachmentRules.value.max_size_mb}MB（可在数据字典调整）`
+      );
+      return;
+    }
   }
   busy.value = true;
   try {
@@ -1249,8 +1278,8 @@ onMounted(load);
             ref="uploadRef"
             :auto-upload="false"
             :multiple="uploadForm.file_category === 'attachment'"
-            :limit="uploadForm.file_category === 'attachment' ? 20 : 1"
-            accept=".pdf,.jpg,.jpeg,.png"
+            :limit="uploadForm.file_category === 'attachment' ? attachmentRules.max_count : 1"
+            :accept="uploadForm.file_category === 'attachment' ? attachmentRules.accept : '.pdf,.jpg,.jpeg,.png'"
             :on-change="syncUploadFiles"
             :on-remove="syncUploadFiles"
             :on-exceed="onUploadExceed"
@@ -1258,7 +1287,7 @@ onMounted(load);
             <el-button><el-icon><FolderOpened /></el-icon>选择文件</el-button>
             <template #tip>
               <div class="tool-hint" v-if="uploadForm.file_category === 'attachment'">
-                支持 PDF / JPG / PNG，单文件 ≤ 20MB；可一次选择多个附件，每个附件独立保存，互不覆盖（最多 20 个）。
+                支持 {{ attachmentExtText }}；单文件 ≤ {{ attachmentRules.max_size_mb }}MB，一次最多 {{ attachmentRules.max_count }} 个；每个附件独立保存。可在「数据字典」调整允许类型、数量与大小上限。
               </div>
               <div class="tool-hint" v-else>
                 支持 PDF / JPG / PNG，单文件 ≤ 20MB；扫描件请逐页单选上传，同类型会保留版本历史。

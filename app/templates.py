@@ -96,6 +96,15 @@ def validate_template_file(upload, errors, required=True):
     if ext not in TEMPLATE_EXTS:
         errors.append("模板仅支持 PDF / DOC / DOCX。")
         return None
+    upload.stream.seek(0, os.SEEK_END)
+    size = upload.stream.tell()
+    upload.stream.seek(0)
+    if size <= 0:
+        errors.append("模板文件内容为空。")
+        return None
+    if size > 20 * 1024 * 1024:
+        errors.append("模板文件不能超过 20MB。")
+        return None
     head = upload.stream.read(8)
     upload.stream.seek(0)
     if not TEMPLATE_MAGIC[ext](head):

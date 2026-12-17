@@ -7,7 +7,7 @@ The app exposes two surfaces:
 """
 import os
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, current_app, jsonify, request, send_from_directory
 
 from config import Config, secret_key_is_insecure
 
@@ -70,9 +70,11 @@ def create_app(config_class=Config):
 
     @app.errorhandler(413)
     def handle_413(error):
-        if request.path.startswith("/api/"):
-            return jsonify({"error": "上传文件过大（单次上限 20MB）。"}), 413
-        return jsonify({"error": "上传文件过大（单次上限 20MB）。"}), 413
+        limit_mb = int(current_app.config.get("MAX_CONTENT_LENGTH", 0) / (1024 * 1024))
+        message = (
+            f"上传内容过大（单次请求上限 {limit_mb}MB），请减少文件数量或缩小文件后重试。"
+        )
+        return jsonify({"error": message}), 413
 
     # ---- Security headers (defence in depth) ---------------------------
     @app.after_request

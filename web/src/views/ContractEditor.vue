@@ -22,6 +22,16 @@ const meta = computed(() => session.meta || {});
 const types = computed(() => meta.value.dicts?.contract_type || []);
 const currencies = computed(() => meta.value.dicts?.currency || []);
 const tagOptions = computed(() => meta.value.tags || []);
+const attachmentRules = computed(() => ({
+  extensions: ["pdf", "jpg", "jpeg", "png"],
+  max_count: 20,
+  max_size_mb: 20,
+  accept: ".pdf,.jpg,.jpeg,.png",
+  ...(meta.value.attachment_rules || {}),
+}));
+const attachmentExtText = computed(() =>
+  (attachmentRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
+);
 const tagGroups = computed(() => {
   const map = new Map();
   for (const item of tagOptions.value) {
@@ -752,7 +762,7 @@ function onAttachmentChange(_file, fileList) {
 }
 
 function onAttachmentExceed() {
-  ElMessage.warning("其他附件最多上传 20 个文件，请分批上传。");
+  ElMessage.warning(`其他附件最多上传 ${attachmentRules.value.max_count} 个文件，请分批上传（可在数据字典调整上限）。`);
 }
 
 function onSealedChange(_file, fileList) {
@@ -1395,15 +1405,15 @@ onMounted(async () => {
                 <el-upload
                   :auto-upload="false"
                   multiple
-                  :limit="20"
-                  accept=".pdf,.jpg,.jpeg,.png"
+                  :limit="attachmentRules.max_count"
+                  :accept="attachmentRules.accept"
                   :on-change="onAttachmentChange"
                   :on-remove="onAttachmentChange"
                   :on-exceed="onAttachmentExceed"
                 >
                   <el-button><el-icon><Paperclip /></el-icon>选择附件</el-button>
                   <template #tip>
-                    <div class="tool-hint">可一次选择多个 PDF / JPG / PNG（最多 20 个），每个附件独立保存。</div>
+                    <div class="tool-hint">支持 {{ attachmentExtText }}；单文件 ≤ {{ attachmentRules.max_size_mb }}MB，最多 {{ attachmentRules.max_count }} 个；每个附件独立保存。</div>
                   </template>
                 </el-upload>
               </el-form-item>

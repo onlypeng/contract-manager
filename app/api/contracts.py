@@ -27,7 +27,9 @@ from ..table_fields import table_value_complete
 from ..template_vars import apply_system_values, contract_context
 from ..db import get_db
 from ..dictionaries import dict_default, dict_label, dict_options
-from ..files import MAGIC, has_current_sealed_scan, save_contract_file
+from ..files import (
+    MAGIC, attachment_limits, has_current_sealed_scan, save_contract_file,
+)
 from ..groups import active_group_names, group_choices
 from ..tags import tag_options
 from ..templates import read_required_fields
@@ -929,9 +931,10 @@ def create_external_contract():
         item for item in request.files.getlist("attachment")
         if item is not None and item.filename
     ]
-    if len(attachments) > 20:
-        warnings.append("其他附件最多 20 个，超出部分未保存。")
-        attachments = attachments[:20]
+    att_limits = attachment_limits(db)
+    if len(attachments) > att_limits["max_count"]:
+        warnings.append(f"其他附件最多 {att_limits['max_count']} 个，超出部分未保存。")
+        attachments = attachments[:att_limits["max_count"]]
     for attachment in attachments:
         _fid, upload_error = save_contract_file(
             contract_id, attachment, "attachment", None, None
@@ -1036,9 +1039,10 @@ def create_signed_contract():
         item for item in request.files.getlist("attachment")
         if item is not None and item.filename
     ]
-    if len(attachments) > 20:
-        warnings.append("其他附件最多 20 个，超出部分未保存。")
-        attachments = attachments[:20]
+    att_limits = attachment_limits(db)
+    if len(attachments) > att_limits["max_count"]:
+        warnings.append(f"其他附件最多 {att_limits['max_count']} 个，超出部分未保存。")
+        attachments = attachments[:att_limits["max_count"]]
     for attachment in attachments:
         _fid, upload_error = save_contract_file(
             contract_id, attachment, "attachment", None, None

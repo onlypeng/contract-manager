@@ -5,6 +5,7 @@ from ..counterparties import counterparty_choices
 from ..db import get_db
 from ..departments import department_choices
 from ..dictionaries import dict_options
+from ..files import attachment_limits
 from ..groups import group_choices
 from ..tags import tag_options
 from ..notifications import notify_count, todo_unread_count
@@ -150,6 +151,7 @@ def bootstrap():
             "gender": dict_options(db, "gender"),
         },
         "tags": tag_options(db, include_inactive=True),
+        "attachment_rules": attachment_limits(db),
         "groups": [
             {
                 "id": row["id"],

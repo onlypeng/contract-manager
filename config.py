@@ -54,9 +54,16 @@ class Config:
     )
 
     # --- uploads ---------------------------------------------------------
-    # Max upload size enforced by Flask. If you put an external reverse proxy
-    # in front of the app, set its body-size limit to the same 20 MiB value.
-    MAX_CONTENT_LENGTH = 20 * 1024 * 1024  # 20 MiB
+    # Hard body-size ceiling enforced by Flask so a batch of attachments can
+    # be submitted in one request. Per-file size / count limits for ordinary
+    # attachments are configured in 数据字典 (attachment_max_size_mb /
+    # attachment_max_count); sealed scans and templates keep their 20 MiB cap.
+    # If you put an external reverse proxy in front of the app, raise its
+    # body-size limit to at least this value.
+    MAX_CONTENT_LENGTH = (
+        int(os.environ.get("MAX_CONTENT_LENGTH_MB", "200")) * 1024 * 1024
+    )
+    # Extensions accepted for scanned/sealed contract files (strict).
     ALLOWED_EXTENSIONS = {"pdf", "jpg", "jpeg", "png"}
     ALLOWED_MIME_TYPES = {
         "application/pdf",
