@@ -46,6 +46,15 @@ docker compose -f docker-compose.prod.yml up -d
 
 `docker-compose.gotenberg.yml` 提供独立转换服务的示例；设置 `GOTENBERG_URL` 后，Word → PDF 会优先交给 Gotenberg（要求 8.32.0 以上）。
 
+**后台在线升级（无需重建镜像 / 不重复下载依赖）**
+
+镜像只承载运行环境（Python 依赖、字体、LibreOffice），应用代码存放在数据卷的版本目录中：
+
+- 生产编排 `docker-compose.prod.yml` 已启用 `APP_UPGRADE_ENABLED=1`，入口脚本首次启动会把镜像内基线代码释放到 `data/releases/`，并由内置 supervisor 通过 `/app/current` 软链接启动 gunicorn。
+- 发版时在开发机构建前端后执行 `python scripts/build_release.py`，生成 `dist/contract-manager-release-<版本>.zip`（仅含 `app/`、`web/dist/`、`wsgi.py`、`config.py` 等程序文件，约 5MB）。
+- 管理员在「系统设置 → 系统升级」上传该 zip：服务端会校验包结构/路径/语法，先备份 SQLite 数据库到 `data/upgrade/backups/`，把新版本解压到 `data/releases/`，原子切换 `current` 链接并写入重启请求；supervisor 随即平滑重启 gunicorn 加载新代码。镜像、LibreOffice、字体与 Python 依赖都无需重新下载或重建。
+- 升级历史记录在 `data/upgrade/history.json`；如需回退，可将 `data/releases/.current` 改回旧版本目录后重启容器，并用备份数据库恢复。
+
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
 
 ```bash

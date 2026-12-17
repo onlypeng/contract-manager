@@ -4,6 +4,7 @@ import re
 from flask import request
 
 from ..counterparties import counterparty_choices, counterparty_references
+from ..dictionaries import active_dict_values
 from ..db import get_db
 from ..permission_catalog import user_permission_keys
 from ..permissions import visible_contract_where
@@ -22,7 +23,7 @@ FIELDS = (
 )
 
 
-def _payload_fields(payload):
+def _payload_fields(db, payload, current_category=None):
     cleaned = {
         key: ("" if payload.get(key) is None else str(payload.get(key)).strip())
         for key in FIELDS
@@ -34,6 +35,14 @@ def _payload_fields(payload):
         errors.append("相对方名称不能超过 100 个字符。")
     if cleaned["email"] and not EMAIL_RE.match(cleaned["email"]):
         errors.append("联系邮箱格式不正确。")
+    category = cleaned["category"]
+    if category and category != (current_category or ""):
+        allowed = active_dict_values(db, "counterparty_category")
+        if category not in allowed:
+            errors.append(
+                f"相对方类别「{category}」不在启用字典中，请从下拉框选择"
+                "（可在数据字典「相对方类别」中维护）。"
+            )
     return cleaned, errors
 
 
@@ -117,7 +126,7 @@ def counterparty_detail(cp_id):
 def create_counterparty():
     db = get_db()
     payload = body()
-    values, errors = _payload_fields(payload)
+    values, errors = _payload_fields(db, payload)
     if errors:
         return fail("提交的信息有误。", 422, errors)
     if db.execute(
@@ -156,7 +165,7 @@ def update_counterparty(cp_id):
     if row is None:
         return fail("相对方不存在。", 404)
     payload = body()
-    values, errors = _payload_fields(payload)
+    values, errors = _payload_fields(db, payload, current_category=row["category"])
     if errors:
         return fail("提交的信息有误。", 422, errors)
     if db.execute(

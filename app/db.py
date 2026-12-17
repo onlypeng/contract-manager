@@ -510,6 +510,12 @@ DEFAULT_DICTIONARIES = (
         ("50", "50 MB", 0),
         ("100", "100 MB", 0),
     )),
+    ("counterparty_category", "相对方类别", "相对方管理中的类别选项（客户 / 供应商 / 合作方等）", 55, (
+        ("客户", "客户", 1),
+        ("供应商", "供应商", 0),
+        ("合作方", "合作方", 0),
+        ("个人", "个人", 0),
+    )),
 )
 
 
@@ -800,7 +806,7 @@ SYSTEM_ADMIN_POSITION_KEYS = (
     "menu_dashboard", "menu_notifications",
     "menu_users", "menu_departments", "menu_positions", "menu_flows",
     "menu_dictionaries", "menu_company", "menu_email", "menu_logs",
-    "menu_contract_tags", "tag_manage",
+    "menu_contract_tags", "tag_manage", "menu_system_upgrade", "system_upgrade",
     "user_manage", "department_manage", "position_manage", "flow_manage",
     "dict_manage", "company_manage", "email_manage", "logs_view",
 )

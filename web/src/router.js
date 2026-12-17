@@ -172,6 +172,12 @@ const routes = [
         meta: { title: "邮件设置" },
       },
       {
+        path: "admin/upgrade",
+        name: "system-upgrade",
+        component: () => import("./views/Upgrade.vue"),
+        meta: { title: "系统升级" },
+      },
+      {
         path: "change-password",
         name: "change-password",
         component: () => import("./views/ChangePassword.vue"),

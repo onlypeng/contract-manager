@@ -344,6 +344,10 @@ def _entry_references(db, entry):
         counts["user"] = db.execute(
             "SELECT COUNT(*) AS c FROM user WHERE gender = ?", (value,)
         ).fetchone()["c"]
+    elif entry["type_code"] == "counterparty_category":
+        counts["counterparty"] = db.execute(
+            "SELECT COUNT(*) AS c FROM counterparty WHERE category = ?", (value,)
+        ).fetchone()["c"]
     return counts
 
 

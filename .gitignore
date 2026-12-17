@@ -44,3 +44,6 @@ API_SECURITY_AUDIT.md
 
 # Vite transient config files
 web/vite.config.js.timestamp-*.mjs
+
+# Release packages built by scripts/build_release.py
+/dist/

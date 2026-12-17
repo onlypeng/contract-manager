@@ -51,6 +51,7 @@ PERMISSION_GROUPS = [
             {"key": "menu_company", "label": "公司信息"},
             {"key": "menu_email", "label": "邮件设置"},
             {"key": "menu_logs", "label": "操作日志"},
+            {"key": "menu_system_upgrade", "label": "系统升级"},
         ],
     },
     {
@@ -93,6 +94,7 @@ PERMISSION_GROUPS = [
             {"key": "company_manage", "label": "公司信息维护"},
             {"key": "email_manage", "label": "邮件设置维护"},
             {"key": "logs_view", "label": "操作日志查看"},
+            {"key": "system_upgrade", "label": "执行系统升级"},
         ],
     },
 ]

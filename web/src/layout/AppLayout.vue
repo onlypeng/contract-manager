@@ -53,7 +53,7 @@ const orgMenuVisible = computed(() =>
   ["users", "departments", "positions"].some((key) => menus.value[key])
 );
 const settingsMenuVisible = computed(() =>
-  ["dictionaries", "email", "logs"].some((key) => menus.value[key])
+  ["dictionaries", "email", "logs", "system_upgrade"].some((key) => menus.value[key])
 );
 
 const activeMenu = computed(() => {
@@ -65,6 +65,7 @@ const activeMenu = computed(() => {
 });
 
 const pageTitle = computed(() => route.meta.title || "工作台");
+const appVersion = computed(() => session.meta?.version || "2.0");
 
 const initials = computed(() => (user.value.display_name || "?").slice(0, 1));
 
@@ -367,13 +368,14 @@ function runTabMenuCommand(command) {
               <span class="menu-label">系统设置</span>
             </template>
             <el-menu-item v-if="menus.dictionaries" index="/admin/dictionaries">数据字典</el-menu-item>
+            <el-menu-item v-if="menus.system_upgrade" index="/admin/upgrade">系统升级</el-menu-item>
             <el-menu-item v-if="menus.email" index="/admin/email-settings">邮件设置</el-menu-item>
             <el-menu-item v-if="menus.logs" index="/admin/logs">操作日志</el-menu-item>
           </el-sub-menu>
         </template>
       </el-menu>
 
-      <div v-show="!collapsed" class="aside-foot">轻量合同管理系统 v2.0</div>
+      <div v-show="!collapsed" class="aside-foot">轻量合同管理系统 v{{ appVersion }}</div>
       </el-aside>
 
       <el-container class="app-content" direction="vertical">

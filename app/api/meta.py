@@ -8,6 +8,7 @@ from ..dictionaries import dict_options
 from ..files import attachment_limits
 from ..groups import group_choices
 from ..tags import tag_options
+from ..version import APP_VERSION
 from ..notifications import notify_count, todo_unread_count
 from ..permission_catalog import PERMISSION_GROUPS, user_permission_keys
 from ._helpers import api_bp, api_login_required, ok, resolve_user
@@ -119,6 +120,7 @@ def bootstrap():
         ]
 
     return ok({
+        "version": APP_VERSION,
         "user": {
             "id": user["id"],
             "username": user["username"],
@@ -149,6 +151,9 @@ def bootstrap():
             "contract_type": dict_options(db, "contract_type", include_inactive=True),
             "currency": dict_options(db, "currency", include_inactive=True),
             "gender": dict_options(db, "gender"),
+            "counterparty_category": dict_options(
+                db, "counterparty_category", include_inactive=True
+            ),
         },
         "tags": tag_options(db, include_inactive=True),
         "attachment_rules": attachment_limits(db),
@@ -212,6 +217,7 @@ def bootstrap():
                 "email": can("menu_email"),
                 "logs": can("menu_logs"),
                 "contract_tags": can("menu_contract_tags"),
+                "system_upgrade": can("menu_system_upgrade"),
             },
             "can_manage_groups": can("group_manage"),
             "can_manage_tags": can("tag_manage"),
@@ -241,5 +247,6 @@ def bootstrap():
             "can_manage_positions": can("position_manage"),
             "can_manage_email": can("email_manage"),
             "can_view_logs": can("logs_view"),
+            "can_manage_upgrade": can("system_upgrade"),
         },
     })

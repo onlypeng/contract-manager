@@ -31,6 +31,7 @@ const NAV_PATHS = new Set([
   "/admin/dictionaries",
   "/admin/email-settings",
   "/admin/logs",
+  "/admin/upgrade",
 ]);
 
 export function isNavPath(path) {

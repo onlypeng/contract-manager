@@ -45,15 +45,29 @@ RUN set -eux; \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --no-compile -r requirements.txt
 
-COPY . .
-# The SPA bundle is produced in stage 1; Flask serves it from web/dist.
-COPY --from=web-build /web/dist ./web/dist
-RUN rm -rf /app/web/src /app/.github /app/tests /app/README.md \
-      /app/docker-compose*.yml /app/Dockerfile /app/.dockerignore \
-    && mkdir -p /app/data /app/uploads
+# ---- runtime baseline code (used only to bootstrap an empty code volume) ---
+# Application code is NOT baked into the active path: it lives in versioned
+# release folders under /app/data/releases (persistent volume), so upgrades
+# can be applied from the admin UI ("系统升级") without rebuilding this image
+# or re-downloading Python deps / LibreOffice / fonts.
+COPY app ./baseline/app
+COPY config.py wsgi.py VERSION approval_chains.json requirements.txt ./baseline/
+COPY --from=web-build /web/dist ./baseline/web/dist
+COPY deploy ./deploy
+RUN rm -rf /app/baseline/app/__pycache__ \
+    && mkdir -p /app/data /app/uploads \
+    && chmod +x /app/deploy/docker-entrypoint.sh
+
+ENV APP_BASELINE=/app/baseline \
+    APP_RELEASES_DIR=/app/data/releases \
+    APP_CURRENT_LINK=/app/current \
+    UPGRADE_RESTART_FILE=/app/data/upgrade/restart.request \
+    APP_UPGRADE_ENABLED=1
 
 EXPOSE 8000
 
+# Entrypoint bootstraps the code volume on first run and runs a small
+# supervisor that restarts gunicorn on the active release after upgrades.
 # SQLite + WAL: one worker is the safe default. Set SCHEDULER_ENABLED=0 on
 # any additional workers so the daily reminder scan runs only once.
-CMD ["gunicorn", "-w", "1", "-b", "0.0.0.0:8000", "--timeout", "120", "wsgi:app"]
+ENTRYPOINT ["/app/deploy/docker-entrypoint.sh"]

@@ -32,6 +32,10 @@ services:
       # Single gunicorn worker is the safe default for SQLite + WAL.
       # Keep scheduler enabled on this one and only this container.
       SCHEDULER_ENABLED: "1"
+      # In-app upgrades: upload a release zip on 系统升级 without rebuilding
+      # the image. Code lives in ./data/releases; the container supervisor
+      # restarts gunicorn on the new release automatically.
+      APP_UPGRADE_ENABLED: "1"
       # auto: LibreOffice (bundled in the image) prints Word bodies to PDF.
       PDF_CONVERTER: ${PDF_CONVERTER:-auto}
       DAILY_SCAN_HOUR: "9"

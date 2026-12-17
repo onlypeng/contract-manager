@@ -25,6 +25,15 @@ const deleting = ref(null);
 const migrateTo = ref("");
 
 const canManage = computed(() => session.meta?.permissions?.can_manage_counterparties);
+const categoryOptions = computed(() => {
+  const list = session.meta?.dicts?.counterparty_category || [];
+  const active = list.filter((item) => item.is_active !== false && item.is_active !== 0);
+  const current = form.category;
+  if (current && !active.some((item) => item.value === current)) {
+    return [{ value: current, label: `${current}（历史值）`, is_active: 0 }, ...active];
+  }
+  return active;
+});
 const otherOptions = computed(() => rows.value.filter((r) => r.id !== deleting.value?.id));
 
 async function load() {
@@ -228,8 +237,14 @@ onMounted(load);
           </el-col>
           <el-col :xs="24" :sm="12">
             <el-form-item label="类别">
-              <el-select v-model="form.category" clearable filterable allow-create placeholder="客户 / 供应商 / 合作方" style="width: 100%">
-                <el-option v-for="c in ['客户', '供应商', '合作方', '个人']" :key="c" :label="c" :value="c" />
+              <el-select v-model="form.category" clearable filterable placeholder="客户 / 供应商 / 合作方" style="width: 100%">
+                <el-option
+                  v-for="item in categoryOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                  :disabled="item.is_active === 0 || item.is_active === false"
+                />
               </el-select>
             </el-form-item>
           </el-col>

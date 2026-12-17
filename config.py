@@ -111,3 +111,18 @@ class Config:
     SMTP_FROM = os.environ.get("SMTP_FROM", "contracts@example.com")
     # Comma-separated addresses that receive the daily reminder digest.
     REMINDER_RECIPIENTS = os.environ.get("REMINDER_RECIPIENTS", "")
+
+    # --- in-app upgrades --------------------------------------------------
+    # The Docker image only carries the runtime (Python deps + LibreOffice).
+    # Application code lives in versioned release folders under a persistent
+    # volume; admins upload a release zip in the UI and the supervisor process
+    # restarts gunicorn on the new release — no image rebuild / re-download.
+    APP_UPGRADE_ENABLED = os.environ.get("APP_UPGRADE_ENABLED", "0") == "1"
+    APP_RELEASES_DIR = os.environ.get("APP_RELEASES_DIR", "")
+    APP_CURRENT_LINK = os.environ.get("APP_CURRENT_LINK", "")
+    UPGRADE_RESTART_FILE = os.environ.get("UPGRADE_RESTART_FILE", "")
+    UPGRADE_PACKAGE_MAX_BYTES = (
+        int(os.environ.get("UPGRADE_PACKAGE_MAX_MB", "80")) * 1024 * 1024
+    )
+    UPGRADE_MAX_UNCOMPRESSED_BYTES = 400 * 1024 * 1024
+    UPGRADE_MAX_FILES = 4000
