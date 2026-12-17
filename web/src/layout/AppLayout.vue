@@ -15,6 +15,31 @@ const { isMobile } = useViewport();
 const { tabs } = useTabs();
 // Phones start with the icon-only rail so the content keeps enough width.
 const collapsed = ref(isMobile.value);
+// The menu switches to icon mode slightly after the rail width animation:
+// keeping the expanded menu while collapsing lets labels clip smoothly and
+// keeps icon positions identical, so nothing jumps mid-transition.
+const menuCollapsed = ref(isMobile.value);
+const ASIDE_ANIM_MS = 240;
+let collapseTimer = null;
+
+function applyCollapsed(value, immediate = false) {
+  if (collapseTimer) window.clearTimeout(collapseTimer);
+  collapseTimer = null;
+  if (value) {
+    collapsed.value = true;
+    if (immediate) {
+      menuCollapsed.value = true;
+    } else {
+      collapseTimer = window.setTimeout(() => {
+        menuCollapsed.value = true;
+        collapseTimer = null;
+      }, ASIDE_ANIM_MS);
+    }
+  } else {
+    menuCollapsed.value = false;
+    collapsed.value = false;
+  }
+}
 const unreadCount = computed(() => unread.count);
 const unreadTodos = computed(() => unread.todos);
 let unreadTimer = null;
@@ -93,18 +118,18 @@ function onRailOver(event) {
 
 function toggleAside() {
   hideRailTip();
-  collapsed.value = !collapsed.value;
+  applyCollapsed(!collapsed.value);
 }
 
 // On phones the expanded rail is an overlay, so close it once a route is picked.
 function onMenuSelect() {
   hideRailTip();
-  if (isMobile.value) collapsed.value = true;
+  if (isMobile.value) applyCollapsed(true);
 }
 
 watch(isMobile, (mobile) => {
   hideRailTip();
-  collapsed.value = mobile;
+  applyCollapsed(mobile, true);
 });
 watch(collapsed, hideRailTip);
 watch(() => route.fullPath, hideRailTip);
@@ -138,6 +163,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   if (unreadTimer) window.clearInterval(unreadTimer);
+  if (collapseTimer) window.clearTimeout(collapseTimer);
   document.removeEventListener("click", closeTabMenu);
   document.removeEventListener("contextmenu", closeTabMenu);
 });
@@ -202,7 +228,7 @@ function runTabMenuCommand(command) {
 
 <template>
   <el-container class="app-shell" direction="vertical">
-    <div v-if="isMobile && !collapsed" class="aside-backdrop" @click="collapsed = true" />
+    <div v-if="isMobile && !collapsed" class="aside-backdrop" @click="applyCollapsed(true)" />
     <el-header class="app-header">
       <div class="header-left">
         <div class="brand">
@@ -267,13 +293,13 @@ function runTabMenuCommand(command) {
           :data-rail-label="collapsed ? '展开导航' : ''"
           @click="toggleAside"
         >
-          <el-icon><component :is="collapsed ? 'Expand' : 'Fold'" /></el-icon>
-          <span v-show="!collapsed" class="aside-toggle-text">收起导航</span>
+          <el-icon><component :is="collapsed ? 'DArrowRight' : 'DArrowLeft'" /></el-icon>
+          <span class="aside-toggle-text">收起导航</span>
         </button>
 
         <el-menu
           :default-active="activeMenu"
-          :collapse="collapsed"
+          :collapse="menuCollapsed"
           :collapse-transition="false"
           popper-class="app-menu-popper"
           class="app-menu"

@@ -73,12 +73,12 @@ a { color: var(--app-primary); text-decoration: none; }
   align-self: flex-start;
   flex-shrink: 0;
   height: calc(100vh - var(--header-h));
-  overflow: visible;
+  overflow: hidden;
   background: #fff;
   border-right: 1px solid var(--app-line);
   display: flex;
   flex-direction: column;
-  transition: width 0.2s ease;
+  transition: width 0.24s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .brand {
@@ -121,7 +121,7 @@ a { color: var(--app-primary); text-decoration: none; }
 .aside-toggle {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 0;
   width: calc(100% - 16px);
   height: 42px;
   margin: 10px 8px 2px;
@@ -135,16 +135,34 @@ a { color: var(--app-primary); text-decoration: none; }
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, margin 0.24s cubic-bezier(0.4, 0, 0.2, 1);
 }
-.aside-toggle .el-icon { font-size: 17px; flex: none; }
+.aside-toggle .el-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+.aside-toggle-text {
+  margin-left: 5px;
+  max-width: 110px;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 1;
+  transition: max-width 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    margin-left 0.24s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.16s ease;
+}
+.app-aside.is-collapsed .aside-toggle-text {
+  max-width: 0;
+  margin-left: 0;
+  opacity: 0;
+}
 .aside-toggle:hover { background: #f6f8fc; color: var(--app-ink); }
 .aside-toggle:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
-.app-aside.is-collapsed .aside-toggle {
-  justify-content: center;
-  padding: 0;
-  margin: 10px 8px 6px;
-}
+.app-aside.is-collapsed .aside-toggle { margin-bottom: 6px; }
 .app-aside.is-collapsed .aside-toggle:hover {
   background: var(--app-primary-soft);
   color: var(--app-primary);
@@ -160,6 +178,14 @@ a { color: var(--app-primary); text-decoration: none; }
   margin-bottom: 2px;
   font-weight: 600;
   font-size: 13.5px;
+}
+/* Root entries share the same 12px left inset as the collapse toggle so all
+   icons line up vertically; the icon box itself stays fixed at x=20 in both
+   the expanded and collapsed rail, which keeps the transition jump-free. */
+.app-menu > .el-menu-item,
+.app-menu > .el-sub-menu > .el-sub-menu__title {
+  padding-left: 12px !important;
+  padding-right: 12px !important;
 }
 .app-menu .el-menu-item.is-active {
   background: var(--app-primary-soft);
