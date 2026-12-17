@@ -27,6 +27,12 @@ APPROVER_TYPE_LABELS = {
 }
 
 
+@api_bp.get("/meta/version")
+def app_version():
+    """Public version probe (used by the login page and health checks)."""
+    return ok({"name": "contract-manager", "version": APP_VERSION})
+
+
 @api_bp.get("/meta/bootstrap")
 @api_login_required
 def bootstrap():

@@ -15,6 +15,10 @@ RUN npm run build
 FROM python:3.12-slim-bookworm AS runtime
 
 ARG INSTALL_LIBREOFFICE=1
+ARG APP_VERSION=0.0.0
+LABEL org.opencontainers.image.title="contract-manager" \
+      org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.source="https://github.com/onlypeng/contract-manager"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

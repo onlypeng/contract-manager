@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { login } from "../api";
@@ -10,6 +10,19 @@ const formRef = ref();
 const loading = ref(false);
 
 const form = reactive({ username: "", password: "" });
+const version = ref("");
+
+onMounted(async () => {
+  try {
+    const response = await fetch("/api/meta/version");
+    if (response.ok) {
+      const payload = await response.json();
+      version.value = payload?.data?.version || "";
+    }
+  } catch (error) {
+    // Version is informational only.
+  }
+});
 
 const rules = {
   username: [{ required: true, message: "请输入用户名", trigger: "blur" }],
@@ -51,7 +64,7 @@ async function submit() {
             <li><el-icon><CircleCheck /></el-icon>数据权限细分到部门、发起人与授权管理人</li>
           </ul>
         </div>
-        <div class="hero-foot">CONTRACT HUB · 轻量合同管理系统</div>
+        <div class="hero-foot">CONTRACT HUB · 轻量合同管理系统<span v-if="version"> v{{ version }}</span></div>
       </aside>
 
       <section class="login-panel">
@@ -82,7 +95,7 @@ async function submit() {
           </el-button>
         </el-form>
 
-        <div class="panel-foot">忘记密码请联系系统管理员重置</div>
+        <div class="panel-foot">忘记密码请联系系统管理员重置<span v-if="version"> · v{{ version }}</span></div>
       </section>
     </div>
   </div>
