@@ -7,6 +7,7 @@ or writes ``UPGRADE_RESTART_FILE``, the gunicorn worker is stopped gracefully
 and started again on the new release — Python dependencies, fonts and
 LibreOffice stay in the image and are never re-downloaded.
 """
+import json
 import os
 import signal
 import subprocess
@@ -51,6 +52,18 @@ def _target():
         return ""
 
 
+def _restart_ready():
+    """HTTP upgrades mark the request ready after the response is flushed."""
+    try:
+        with open(RESTART_FILE, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if isinstance(payload, dict):
+            return bool(payload.get("ready", True))
+    except (OSError, ValueError):
+        pass
+    return True  # legacy restart files are actionable immediately
+
+
 def _start():
     env = os.environ.copy()
     env["PYTHONPATH"] = CURRENT_LINK + os.pathsep + env.get("PYTHONPATH", "")
@@ -91,9 +104,9 @@ def main():
             continue
         target = _target()
         restart_mtime = _mtime(RESTART_FILE)
-        if target != last_target or restart_mtime > last_restart:
+        if (target != last_target or restart_mtime > last_restart) and _restart_ready():
             log(f"upgrade detected ({last_target} -> {target}); restarting")
-            # Give the upgrade HTTP response a moment to flush to the client.
+            # Small grace period for the WSGI server to finish the response.
             time.sleep(1.2)
             _stop(_child)
             if not _running:

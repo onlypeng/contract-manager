@@ -55,7 +55,7 @@ docker compose -f docker-compose.prod.yml up -d
 - 管理员在「系统设置 → 系统升级」上传该 zip：服务端会校验包结构/路径/语法，先备份 SQLite 数据库到 `data/upgrade/backups/`，把新版本解压到 `data/releases/`，原子切换 `current` 链接并写入重启请求；supervisor 随即平滑重启 gunicorn 加载新代码。镜像、LibreOffice、字体与 Python 依赖都无需重新下载或重建。
 - 升级历史记录在 `data/upgrade/history.json`；如需回退，可将 `data/releases/.current` 改回旧版本目录后重启容器，并用备份数据库恢复。
 - **数据库同步迁移**：升级时先对数据库副本用新版本代码做迁移预检；通过后备份数据库、在切换版本时对正式库执行新版本的 `init_db` 迁移（表结构、字典/标签数据迁移等全部幂等执行）；若正式迁移失败会回滚软链接并恢复数据库备份。升级记录会标注「数据库：已迁移」。
-- **自动检测与一键自动升级**：升级页打开时自动检测最新版本（也可点「检查更新」）。在 `.env` 配置更新源后可「自动下载并升级」：服务端读取发布源（默认 GitHub Releases API）→ 下载 `contract-manager-release-<版本>.zip` → 校验发布附件 `.sha256` → 备份数据库 → 预检并执行数据库迁移 → 切换版本 → 重启。私有仓库需在 `.env` 设置只读的 `UPDATE_GITHUB_TOKEN`（contents: read）；也可用 `UPDATE_FEED_URL` 指向自定义清单 `{version, download_url, sha256, notes}`。设置 `UPDATE_AUTO_UPGRADE=1`（配合 `UPDATE_AUTO_CHECK_INTERVAL_MIN`，默认 60 分钟）后后台调度器会定时自动检测并安装新版本。
+- **自动检测与一键自动升级**：升级页打开时自动检测最新版本（也可点「检查更新」）。在 `.env` 配置更新源后可「自动下载并升级」：服务端读取发布源（默认 GitHub Releases API）→ 下载 `contract-manager-release-<版本>.zip` → 校验发布附件 `.sha256` → 备份数据库 → 预检并执行数据库迁移 → 切换版本 → 重启。私有仓库需在 `.env` 设置只读的 `UPDATE_GITHUB_TOKEN`（contents: read）；也可用 `UPDATE_FEED_URL` 指向自定义清单 `{version, download_url, sha256, notes}`。设置 `UPDATE_AUTO_UPGRADE=1`（配合 `UPDATE_AUTO_CHECK_INTERVAL_MIN`，默认 60 分钟）后后台调度器会定时自动检测并安装新版本。页面触发的升级会把重启请求标记为「待执行」，等成功响应发送完毕后再通知 supervisor 重启，避免升级已经成功但浏览器因连接中断显示失败；若仍遇到中断，前端会自动核实新版本并给出正确结果。
 
 **数据字典 · 系统配置**
 
@@ -74,9 +74,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.5.4`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.5.4`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.5.4 && git push origin v2.5.4`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.5.4`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.5.4` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.5.5`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.5.5`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.5.5 && git push origin v2.5.5`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.5.5`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.5.5` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -131,6 +131,8 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 | 系统设置 | `/admin/*` | 数据字典、邮件设置、操作日志 |
 
 合同详情内还包含收付款计划、补充协议、正文版本历史（独立「正文版本」页签，可查看/下载每个草稿，审批通过的版本标记为「已定版」）、附件与盖章件管理。
+
+「分组与标签」中，标签管理的分组下拉直接读取分组主数据（新建分组后立即可见，不要求该分组下已有标签）；合同编辑/外部登记/已签录入中选择分组后，合同标签只显示该分组的标签与未分组通用标签，切换分组会自动移除不属于新分组的已选标签。
 
 ### 2.1 角色、部门、岗位与精细权限
 

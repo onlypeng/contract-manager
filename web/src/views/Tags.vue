@@ -43,9 +43,11 @@ async function load() {
     const response = await api.get("/tags");
     rows.value = response.data.items;
     totalLinks.value = response.data.total_links || 0;
-    groupNames.value = (response.data.groups || [])
-      .map((group) => group.name)
-      .filter(Boolean);
+    // Use the group master list, not only groups that already have tags —
+    // otherwise a newly created group stays invisible until a tag uses it.
+    const fromMaster = (session.meta?.groups || []).map((group) => group.name);
+    const fromTags = (response.data.groups || []).map((group) => group.name);
+    groupNames.value = [...new Set([...fromMaster, ...fromTags].filter(Boolean))];
   } catch (error) {
     ElMessage.error(error.message);
   } finally {

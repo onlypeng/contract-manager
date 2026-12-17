@@ -60,7 +60,13 @@ async function autoUpgrade() {
     checkResult.value = null;
     await waitForRestart(deployed);
   } catch (error) {
-    ElMessage.error(error.errors?.join("；") || error.message);
+    // A successful deployment can still break the request if the worker is
+    // replaced while the response is in flight. Verify the running version
+    // before reporting failure.
+    const confirmed = await waitForRestart(target, { silent: true });
+    if (!confirmed) {
+      ElMessage.error(error.errors?.join("；") || error.message);
+    }
   } finally {
     autoBusy.value = false;
   }
@@ -121,30 +127,34 @@ async function startUpgrade() {
     const target = response.data?.version || "";
     clearSelection();
     force.value = false;
-    waitForRestart(target);
+    await waitForRestart(target);
   } catch (error) {
-    ElMessage.error(error.errors?.join("；") || error.message);
+    const confirmed = target ? await waitForRestart(target, { silent: true }) : false;
+    if (!confirmed) ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
     uploading.value = false;
   }
 }
 
-async function waitForRestart(targetVersion) {
+async function waitForRestart(targetVersion, options = {}) {
   for (let i = 0; i < 30; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
     try {
       const response = await api.get("/system/upgrade");
       status.value = response.data;
       if (targetVersion && response.data.version === targetVersion) {
-        ElMessage.success(`新版本 ${targetVersion} 已生效，页面即将刷新`);
-        setTimeout(() => window.location.reload(), 800);
-        return;
+        if (!options.silent) {
+          ElMessage.success(`新版本 ${targetVersion} 已生效，页面即将刷新`);
+          setTimeout(() => window.location.reload(), 800);
+        }
+        return true;
       }
     } catch (error) {
       // Service is mid-restart; keep polling.
     }
   }
-  ElMessage.warning("服务正在重启，请稍后手动刷新页面。");
+  if (!options.silent) ElMessage.warning("服务正在重启，请稍后手动刷新页面。");
+  return false;
 }
 
 onMounted(async () => {

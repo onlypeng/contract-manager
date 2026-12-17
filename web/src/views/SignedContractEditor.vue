@@ -1,8 +1,9 @@
 <script setup>
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
+import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 
 const router = useRouter();
 const formRef = ref();
@@ -30,17 +31,8 @@ const sealedRules = computed(() => ({
 const sealedExtText = computed(() =>
   (sealedRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
 );
-const tagGroups = computed(() => {
-  const map = new Map();
-  for (const item of tagOptions.value) {
-    const name = item.group || "";
-    if (!map.has(name)) map.set(name, []);
-    map.get(name).push(item);
-  }
-  return [...map.entries()]
-    .sort((a, b) => (a[0] === "" ? 1 : 0) - (b[0] === "" ? 1 : 0) || a[0].localeCompare(b[0], "zh"))
-    .map(([name, tags]) => ({ name, tags }));
-});
+// Tags follow the selected contract group; ungrouped tags remain universal.
+const tagGroups = computed(() => tagGroupOptions(tagOptions.value, form.group_name));
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
 const departments = computed(() => meta.value.departments || []);
@@ -59,6 +51,10 @@ const form = reactive({
   signer: "",
   remark: "",
   tags: [],
+});
+
+watch(() => form.group_name, (next) => {
+  form.tags = pruneTagsForGroup(form.tags, tagOptions.value, next);
 });
 
 const scanFiles = ref([]);
@@ -246,7 +242,7 @@ async function submit() {
               <el-form-item>
                 <template #label>
                   合同标签
-                  <HintTip content="给合同打标签（可多选），例如固废种类 SCR催化剂、废机油、废弃机油包装物，也可用于业务分类等；标签在数据字典「合同标签」中维护。" />
+                  <HintTip content="给合同打标签（可多选），选择分组后只显示该分组的标签（未分组标签仍可选）；标签在「分组与标签 → 标签管理」中维护。" />
                 </template>
                 <el-select
                   v-model="form.tags"

@@ -88,6 +88,21 @@ def test_custom_manifest_feed_supported(monkeypatch):
     assert latest["sha256"] == DIGEST
 
 
+def test_mark_restart_ready_is_idempotent(tmp_path):
+    app = _app()
+    restart = tmp_path / "restart.request"
+    restart.write_text(
+        json.dumps({"version": "2.5.4", "ready": False}), encoding="utf-8"
+    )
+    app.config["UPGRADE_RESTART_FILE"] = str(restart)
+    with app.app_context():
+        upgrader.mark_restart_ready()
+        upgrader.mark_restart_ready()
+    payload = json.loads(restart.read_text(encoding="utf-8"))
+    assert payload["ready"] is True
+    assert payload["version"] == "2.5.4"
+
+
 def test_download_package_records_actual_sha256(tmp_path, monkeypatch):
     body = b"PK\x03\x04fake-zip-bytes"
     expected = hashlib.sha256(body).hexdigest()

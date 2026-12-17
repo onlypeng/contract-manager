@@ -98,6 +98,32 @@ def _active_release_dir(releases, link):
     return ""
 
 
+def mark_restart_ready():
+    """Allow the supervisor to restart after the HTTP response was flushed.
+
+    HTTP-triggered upgrades defer the restart with ``ready: false`` so the
+    worker is not killed while it is still sending the success response.
+    """
+    _cfg, _releases, _link, restart, _state = _paths()
+    if not restart or not os.path.isfile(restart):
+        return
+    try:
+        with open(restart, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict) or payload.get("ready") is True:
+            return
+        payload["ready"] = True
+        payload["ready_at"] = now_str()
+        tmp = f"{restart}.tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+        os.replace(tmp, restart)
+    except (OSError, ValueError):
+        # Best effort: legacy supervisors treat a file without "ready" as
+        # immediately actionable, so a failed rewrite still restarts.
+        pass
+
+
 def history_path(state_dir):
     return os.path.join(state_dir, "history.json") if state_dir else ""
 
@@ -370,7 +396,8 @@ def _restore_current(releases, link, release_name):
 
 
 def _apply_package_file(path, force=False, username="", expected_version=None,
-                        source="upload", source_url="", sha256=""):
+                        source="upload", source_url="", sha256="",
+                        defer_restart=False):
     cfg, releases, link, restart, state_dir = _paths()
     max_files = int(cfg.get("UPGRADE_MAX_FILES", 4000))
     max_uncompressed = int(cfg.get("UPGRADE_MAX_UNCOMPRESSED_BYTES", 400 * 1024 * 1024))
@@ -443,6 +470,8 @@ def _apply_package_file(path, force=False, username="", expected_version=None,
             "release": release_name,
             "requested_at": now_str(),
             "by": username,
+            # HTTP upgrades flip this to true only after the response closes.
+            "ready": not defer_restart,
         }
         tmp_restart = restart + ".tmp"
         with open(tmp_restart, "w", encoding="utf-8") as handle:
@@ -495,7 +524,8 @@ def _apply_package_file(path, force=False, username="", expected_version=None,
         raise UpgradeError(f"升级失败：{exc}", 500)
 
 
-def apply_release_zip(file_storage, force=False, username="", source="upload"):
+def apply_release_zip(file_storage, force=False, username="", source="upload",
+                      defer_restart=False):
     """Validate an uploaded release zip, deploy it and request a restart."""
     if not upgrade_enabled():
         raise UpgradeError(
@@ -531,7 +561,8 @@ def apply_release_zip(file_storage, force=False, username="", source="upload"):
         if size == 0:
             raise UpgradeError("升级包为空。", 422)
         return _apply_package_file(
-            upload_path, force=force, username=username, source=source
+            upload_path, force=force, username=username, source=source,
+            defer_restart=defer_restart,
         )
     finally:
         try:
@@ -734,7 +765,7 @@ def _download_package(url, dest_path, token="", timeout=60, max_bytes=80 * 1024 
     return total, digest.hexdigest()
 
 
-def apply_latest_release(username="", force=False):
+def apply_latest_release(username="", force=False, defer_restart=False):
     """Check feed → download zip → verify SHA-256 → deploy + migrate + restart."""
     if not upgrade_enabled():
         raise UpgradeError(
@@ -762,8 +793,11 @@ def apply_latest_release(username="", force=False):
             download_path, force=force, username=username,
             expected_version=latest["version"], source="auto",
             source_url=latest["download_url"], sha256=sha256,
+            defer_restart=defer_restart,
         )
         result["downloaded_bytes"] = total
+        if not defer_restart:
+            mark_restart_ready()
         return result
     finally:
         try:
