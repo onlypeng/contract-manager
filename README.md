@@ -66,7 +66,7 @@ docker compose -f docker-compose.prod.yml up -d
 
 合同纸质原件的「存放位置」现在全公司统一（`CONTRACT_ARCHIVE_LOCATION`，默认「合同档案（纸质原件）」），不再按创建人的个人默认位置或「部门 / 姓名」生成；用户管理中已移除个人默认存放位置设置，历史合同记录在启动迁移时会统一改写为该目录。
 
-邮件/SMTP 与本公司信息均从后台页面写入数据库，不依赖环境变量；`.env.example` 中的 SMTP 变量仅作为从未保存过设置时的兜底默认值。启用邮件提醒：在「系统设置 → 邮件设置」勾选启用、填好 SMTP 主机/端口/账号与收件人并保存；每日扫描（默认 9:00，服务启动时也会扫一次）会把当天新生成的到期/待盖章提醒汇总成一封邮件发出，发送成功后提醒标记为已发送，不会重复投递。465 端口走隐式 SSL，其他端口可按需开启 STARTTLS。可用 `python test_email_reminder.py` 做端到端自测（内置本地 SMTP 捕获服务，无需外部邮箱）。
+邮件/SMTP 与本公司信息均从后台页面写入数据库，不依赖环境变量；`.env.example` 中的 SMTP 变量仅作为从未保存过设置时的兜底默认值。启用邮件提醒：在「系统设置 → 邮件设置」勾选启用、填好 SMTP 主机/端口/账号与收件人并保存；每日扫描（默认 9:00，服务启动时也会扫一次）会把当天新生成的到期/待盖章提醒汇总成一封邮件发出，发送成功后提醒标记为已发送，不会重复投递。465 端口走隐式 SSL，其他端口可按需开启 STARTTLS。可用 `python tests/e2e/test_email_reminder.py` 做端到端自测（内置本地 SMTP 捕获服务，无需外部邮箱）。
 
 ---
 
@@ -153,10 +153,11 @@ web/dist/            构建产物，Flask 直接托管
 data/                SQLite 数据库（持久化卷）
 uploads/             模板、正文 PDF、附件、电子章（持久化卷）
 tests/               pytest 单元测试（纯函数：工具、检索、流程规则、模板变量、配置安全）
-test_e2e_*.py        端到端测试（冒烟/审批/安全/流程规则/批量操作），隔离临时库
-test_e2e_authz_regression.py  越权回归测试（覆盖 API_SECURITY_AUDIT.md 全部 H/M/L 项）
-test_e2e_prelaunch_fixes.py   上线前全检修复回归（组转交/职责分离/公司信息最小化/CSP 等）
-test_email_reminder.py / test_backup_restore.py   邮件与备份恢复演练
+tests/e2e/           独立端到端测试与演练脚本（隔离临时库，不触碰 data/app.db）
+tests/e2e/test_e2e_*.py  端到端测试（冒烟/审批/安全/流程规则/批量操作/外部/已签/续期/标签等）
+tests/e2e/test_e2e_authz_regression.py  越权回归测试（覆盖 API_SECURITY_AUDIT.md 全部 H/M/L 项）
+tests/e2e/test_e2e_prelaunch_fixes.py   上线前全检修复回归（组转交/职责分离/公司信息最小化/CSP 等）
+tests/e2e/test_email_reminder.py / tests/e2e/test_backup_restore.py   邮件与备份恢复演练
 backup.sh / restore.sh   在线备份与校验恢复脚本
 ```
 
@@ -326,30 +327,31 @@ grep -R "@api_bp\." app/api/*.py
 
 ```bash
 # 全流程冒烟（隔离临时库，不碰 data/app.db）
-python test_e2e_smoke.py
+python tests/e2e/test_e2e_smoke.py
 
 # 审批链路 / 安全令牌 / 审批流规则 / 批量操作 / 外部合同审批 / 已签合同录入 / 合同续期 / 精细权限
-python test_e2e_approval.py
-python test_e2e_security.py
-python test_e2e_flow_rules.py
-python test_e2e_batch.py
-python test_e2e_external.py
-python test_e2e_signed.py
-python test_e2e_renewal.py
-python test_e2e_permissions.py
-python test_e2e_permission_org.py
-python test_e2e_system_position.py
-python test_e2e_org_hierarchy.py
-python test_e2e_template_preview.py
-python test_e2e_archive_location.py
+python tests/e2e/test_e2e_approval.py
+python tests/e2e/test_e2e_security.py
+python tests/e2e/test_e2e_flow_rules.py
+python tests/e2e/test_e2e_batch.py
+python tests/e2e/test_e2e_external.py
+python tests/e2e/test_e2e_signed.py
+python tests/e2e/test_e2e_renewal.py
+python tests/e2e/test_e2e_permissions.py
+python tests/e2e/test_e2e_permission_org.py
+python tests/e2e/test_e2e_system_position.py
+python tests/e2e/test_e2e_org_hierarchy.py
+python tests/e2e/test_e2e_template_preview.py
+python tests/e2e/test_e2e_archive_location.py
+python tests/e2e/test_e2e_tags.py
 
 # 安全越权回归 / 上线前全检修复回归
-python test_e2e_authz_regression.py
-python test_e2e_prelaunch_fixes.py
+python tests/e2e/test_e2e_authz_regression.py
+python tests/e2e/test_e2e_prelaunch_fixes.py
 
 # 邮件提醒与备份恢复演练
-python test_email_reminder.py
-python test_backup_restore.py
+python tests/e2e/test_email_reminder.py
+python tests/e2e/test_backup_restore.py
 
 # 单元测试（pytest，含覆盖率）
 python -m pytest tests/ -q --cov=app --cov-report=term
@@ -358,7 +360,7 @@ python -m pytest tests/ -q --cov=app --cov-report=term
 cd web && npm run build
 ```
 
-当前基线：18 个端到端套件共 **664 项**检查全绿，pytest 单元测试 **28 项**通过。
+当前基线：19 个端到端套件共 **693 项**检查全绿，pytest 单元测试 **28 项**通过。
 `.github/workflows/tests.yml` 在 push / PR 时自动运行单元测试、全部 E2E 套件与前端构建。
 
 备份与恢复：
@@ -371,7 +373,7 @@ cd web && npm run build
 `restore.sh` 在覆盖前会先校验 SQLite 完整性，并默认拒绝覆盖已有数据库（需 `FORCE=1`），
 覆盖时会自动把旧库留为 `data/app.pre-restore.db`。如需一并恢复附件，加 `RESTORE_UPLOADS=1`；
 恢复到异地目录用 `TARGET_DIR=/path/to/cm`。上线前请执行一次
-`python test_backup_restore.py` 演练，确认备份可回滚。
+`python tests/e2e/test_backup_restore.py` 演练，确认备份可回滚。
 
 排查建议：
 

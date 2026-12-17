@@ -36,9 +36,7 @@ Thumbs.db
 web/node_modules/
 web/dist/
 
-# Test suites & local-only tooling (kept on disk, not distributed)
-/test_*.py
-/tests/
+# Local-only tooling / notes (tests are tracked under tests/)
 API_SECURITY_AUDIT.md
 /backup.sh
 /restore.sh
