@@ -506,12 +506,11 @@ DEFAULT_DICTIONARIES = (
         ("合作方", "合作方", 0),
         ("个人", "个人", 0),
     )),
-    ("sealed_scan_type", "合同文件上传类型", "上传已盖章合同时可选择的文件类型（值为存储标识，可增删/停用/启用）", 58, (
-        ("main", "主合同", 1),
-        ("page2", "第 2 页", 0),
-        ("page3", "第 3 页", 0),
-        ("page4", "第 4 页", 0),
-        ("page5", "第 5 页", 0),
+    ("sealed_scan_ext", "合同文件上传类型", "上传已盖章合同文件（选择扫描件或照片）允许的文件格式扩展名，启用/停用控制是否允许", 58, (
+        ("pdf", "PDF 文档", 1),
+        ("jpg", "JPG 图片", 0),
+        ("jpeg", "JPEG 图片", 0),
+        ("png", "PNG 图片", 0),
     )),
 )
 
@@ -641,6 +640,10 @@ def _migrate_system_config(conn, now):
     for code in legacy:
         conn.execute("DELETE FROM dict_entry WHERE type_code = ?", (code,))
         conn.execute("DELETE FROM dict_type WHERE code = ?", (code,))
+    # The brief page-subtype dictionary was replaced by the upload-format
+    # dictionary (sealed_scan_ext); remove any leftover rows.
+    conn.execute("DELETE FROM dict_entry WHERE type_code = 'sealed_scan_type'")
+    conn.execute("DELETE FROM dict_type WHERE code = 'sealed_scan_type'")
 
 
 def _seed_dictionaries(conn, now):

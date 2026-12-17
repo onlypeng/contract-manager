@@ -5,7 +5,7 @@ from ..counterparties import counterparty_choices
 from ..db import get_db
 from ..departments import department_choices
 from ..dictionaries import dict_options
-from ..files import attachment_limits
+from ..files import attachment_limits, sealed_scan_limits
 from ..groups import group_choices
 from ..tags import tag_options
 from ..version import APP_VERSION
@@ -160,12 +160,13 @@ def bootstrap():
             "counterparty_category": dict_options(
                 db, "counterparty_category", include_inactive=True
             ),
-            "sealed_scan_type": dict_options(
-                db, "sealed_scan_type", include_inactive=True
+            "sealed_scan_ext": dict_options(
+                db, "sealed_scan_ext", include_inactive=True
             ),
         },
         "tags": tag_options(db, include_inactive=True),
         "attachment_rules": attachment_limits(db),
+        "sealed_scan_rules": sealed_scan_limits(db),
         "groups": [
             {
                 "id": row["id"],

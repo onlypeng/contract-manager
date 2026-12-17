@@ -29,6 +29,7 @@ from ..db import get_db
 from ..dictionaries import dict_default, dict_label, dict_options
 from ..files import (
     MAGIC, attachment_limits, has_current_sealed_scan, save_contract_file,
+    sealed_scan_extensions,
 )
 from ..groups import active_group_names, group_choices
 from ..system_config import contract_count_limit_error
@@ -830,26 +831,32 @@ def update_contract(contract_id):
     return ok({"id": contract_id, "body_file_id": body_file_id}, message="合同已更新。")
 
 
-def _validate_sealed_uploads(files, label):
+def _validate_sealed_uploads(db, files, label):
     """Validate uploaded scan files (extension + magic number) for any endpoint.
 
-    ``label`` is the human name used in the missing-file message so external
-    registration and signed-contract entry can keep their own wording.
+    Allowed formats come from 数据字典「合同文件上传类型」(sealed_scan_ext).
     """
     errors = []
+    allowed_exts = sealed_scan_extensions(db)
+    allowed_text = " / ".join(sorted(ext.upper() for ext in allowed_exts))
     if not files:
-        errors.append(f"请上传{label}（PDF / JPG / PNG）。")
+        errors.append(f"请上传{label}（{allowed_text}）。")
     if len(files) > 9:
         errors.append("盖章件最多上传 9 个文件，请合并或分批上传。")
     for item in files:
-        if not allowed_file(item.filename):
-            errors.append(f"「{item.filename}」格式不受支持，仅允许 PDF / JPG / JPEG / PNG。")
+        filename = item.filename or ""
+        ext = filename.rsplit(".", 1)[1].lower() if "." in filename else ""
+        if ext not in allowed_exts:
+            errors.append(
+                f"「{filename}」格式不受支持，盖章合同文件仅允许 {allowed_text}"
+                "（可在数据字典「合同文件上传类型」中调整）。"
+            )
             continue
-        ext = item.filename.rsplit(".", 1)[1].lower()
         head = item.stream.read(16)
         item.stream.seek(0)
-        if not MAGIC[ext](head):
-            errors.append(f"「{item.filename}」内容与扩展名不符，请上传有效的图片或 PDF 文件。")
+        checker = MAGIC.get(ext)
+        if checker and not checker(head):
+            errors.append(f"「{filename}」内容与扩展名不符，请上传有效的文件。")
     return errors
 
 
@@ -903,7 +910,7 @@ def create_external_contract():
         if item is not None and item.filename
     ]
     errors.extend(_validate_sealed_uploads(
-        sealed_files, "对方盖章的合同扫描件或照片"
+        db, sealed_files, "对方盖章的合同扫描件或照片"
     ))
     quota_error = contract_count_limit_error(db)
     if quota_error:
@@ -1015,7 +1022,7 @@ def create_signed_contract():
         if item is not None and item.filename
     ]
     errors.extend(_validate_sealed_uploads(
-        sealed_files, "已签署的合同扫描件或照片（双方签字盖章）"
+        db, sealed_files, "已签署的合同扫描件或照片（双方签字盖章）"
     ))
     quota_error = contract_count_limit_error(db)
     if quota_error:

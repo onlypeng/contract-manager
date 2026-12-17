@@ -4,7 +4,6 @@ import os
 from flask import current_app, request, send_file
 
 from ..db import get_db
-from ..dictionaries import active_dict_values, dict_default
 from ..files import (
     _type_clause, attachment_limits, contract_file_limits, save_contract_file,
     storage_size, validate_contract_upload,
@@ -73,19 +72,11 @@ def upload_file(contract_id):
         return fail("不支持的文件类别，仅可上传附件或盖章扫描件。", 422)
     file_type = (request.form.get("file_type") or "").strip() or None
     if category == "sealed_scan":
-        allowed_types = active_dict_values(db, "sealed_scan_type")
-        if not allowed_types:
-            return fail(
-                "数据字典「合同文件上传类型」未配置启用的类型，请先在数据字典中维护。",
-                422,
-            )
+        import re as _re
         if not file_type:
-            file_type = dict_default(db, "sealed_scan_type", "main")
-        if file_type not in allowed_types:
-            return fail(
-                "盖章合同文件类型无效，请从数据字典「合同文件上传类型」中选择启用的类型。",
-                422,
-            )
+            file_type = "main"
+        if not _re.match(r"^(main|page[1-9]\d*)$", file_type):
+            return fail("盖章扫描件页码类型无效。", 422)
     else:
         file_type = None
     remark = (request.form.get("remark") or "").strip() or None

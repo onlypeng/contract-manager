@@ -22,6 +22,14 @@ const attachmentRules = computed(() => ({
 const attachmentExtText = computed(() =>
   (attachmentRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
 );
+const sealedRules = computed(() => ({
+  extensions: ["pdf", "jpg", "jpeg", "png"],
+  accept: ".pdf,.jpg,.jpeg,.png",
+  ...(meta.value.sealed_scan_rules || {}),
+}));
+const sealedExtText = computed(() =>
+  (sealedRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
+);
 const tagGroups = computed(() => {
   const map = new Map();
   for (const item of tagOptions.value) {
@@ -284,7 +292,7 @@ async function submit() {
                   :auto-upload="false"
                   multiple
                   :limit="9"
-                  accept=".pdf,.jpg,.jpeg,.png"
+                  :accept="sealedRules.accept"
                   :on-change="onScanChange"
                   :on-remove="onScanRemove"
                   :on-exceed="onScanExceed"
@@ -292,7 +300,7 @@ async function submit() {
                   <el-button><el-icon><Upload /></el-icon>选择扫描件或照片</el-button>
                   <template #tip>
                     <div class="tool-hint">
-                      支持 PDF / JPG / PNG，可一次选择多张（最多 9 个）；第 1 个为主合同，其余按顺序记为「第 N 页」。
+                      支持 {{ sealedExtText }}，可一次选择多张（最多 9 个）；第 1 个为主合同，其余按顺序记为「第 N 页」。格式可在数据字典「合同文件上传类型」调整。
                     </div>
                   </template>
                 </el-upload>

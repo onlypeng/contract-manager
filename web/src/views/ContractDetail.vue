@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, openBlob, session } from "../api";
@@ -99,41 +99,17 @@ const statusTag = {
 
 const categoryLabel = { draft: "正文草稿", attachment: "普通附件", sealed_scan: "已盖章扫描件" };
 
-const sealedTypeList = computed(() => session.meta?.dicts?.sealed_scan_type || []);
-const sealedTypeMap = computed(() =>
-  Object.fromEntries(sealedTypeList.value.map((item) => [item.value, item.label]))
-);
-const sealedTypeOptions = computed(() => {
-  const active = sealedTypeList.value
-    .filter((item) => item.is_active !== false && item.is_active !== 0)
-    .map((item) => ({ value: item.value, label: item.label }));
-  if (active.length) return active;
-  return [
-    { value: "main", label: "主合同" },
-    { value: "page2", label: "第 2 页" },
-    { value: "page3", label: "第 3 页" },
-    { value: "page4", label: "第 4 页" },
-    { value: "page5", label: "第 5 页" },
-  ];
-});
-
-watch(
-  [() => uploadForm.file_category, sealedTypeOptions],
-  ([category, options]) => {
-    if (
-      category === "sealed_scan" &&
-      options.length &&
-      !options.some((item) => item.value === uploadForm.file_type)
-    ) {
-      uploadForm.file_type = options[0].value;
-    }
-  },
-  { immediate: true }
+const sealedRules = computed(() => ({
+  extensions: ["pdf", "jpg", "jpeg", "png"],
+  accept: ".pdf,.jpg,.jpeg,.png",
+  ...(session.meta?.sealed_scan_rules || {}),
+}));
+const sealedExtText = computed(() =>
+  (sealedRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
 );
 
 function fileTypeLabel(type) {
   if (!type) return "-";
-  if (sealedTypeMap.value[type]) return sealedTypeMap.value[type];
   if (type === "main") return "主合同";
   if (type === "annex") return "盖章页";
   if (type === "supplement") return "补充协议";
@@ -1294,18 +1270,15 @@ onMounted(load);
             </el-form-item>
           </el-col>
           <el-col v-if="uploadForm.file_category === 'sealed_scan'" :xs="24" :sm="12">
-            <el-form-item label="盖章合同文件类型">
+            <el-form-item label="盖章件子类型">
               <el-select v-model="uploadForm.file_type">
-                <el-option
-                  v-for="item in sealedTypeOptions"
-                  :key="item.value"
-                  :label="item.label"
-                  :value="item.value"
-                />
+                <el-option label="主合同（main）" value="main" />
+                <el-option label="第 2 页" value="page2" />
+                <el-option label="第 3 页" value="page3" />
+                <el-option label="第 4 页" value="page4" />
+                <el-option label="第 5 页" value="page5" />
               </el-select>
-              <div class="tool-hint">
-                多页扫描件请逐页上传并选择对应类型；类型可在数据字典「合同文件上传类型」中维护。
-              </div>
+              <div class="tool-hint">多页扫描件请逐页上传，分别选择对应页码。</div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -1315,7 +1288,7 @@ onMounted(load);
             :auto-upload="false"
             :multiple="uploadForm.file_category === 'attachment'"
             :limit="uploadForm.file_category === 'attachment' ? attachmentRules.max_count : 1"
-            :accept="uploadForm.file_category === 'attachment' ? attachmentRules.accept : '.pdf,.jpg,.jpeg,.png'"
+            :accept="uploadForm.file_category === 'attachment' ? attachmentRules.accept : sealedRules.accept"
             :on-change="syncUploadFiles"
             :on-remove="syncUploadFiles"
             :on-exceed="onUploadExceed"
@@ -1326,7 +1299,7 @@ onMounted(load);
                 支持 {{ attachmentExtText }}；单文件 ≤ {{ attachmentRules.max_size_mb }}MB，一次最多 {{ attachmentRules.max_count }} 个；每个附件独立保存。可在「数据字典」调整允许类型、数量与大小上限。
               </div>
               <div class="tool-hint" v-else>
-                支持 PDF / JPG / PNG，单文件 ≤ 20MB；扫描件请逐页单选上传，同类型会保留版本历史。
+                支持 {{ sealedExtText }}，单文件 ≤ 20MB；扫描件请逐页单选上传，同类型会保留版本历史。格式可在数据字典「合同文件上传类型」调整。
               </div>
             </template>
           </el-upload>

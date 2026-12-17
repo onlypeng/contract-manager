@@ -7,7 +7,7 @@ from flask import (
 )
 
 from .db import get_db
-from .dictionaries import active_dict_values, dict_default
+from .dictionaries import active_dict_values, dict_default, dict_options
 from .system_config import get_int_config
 from .permissions import (
     can_manage_contract, can_view_contract, contract_access_required,
@@ -110,6 +110,29 @@ def attachment_limits(db):
     }
 
 
+DEFAULT_SEALED_EXTENSIONS = ("pdf", "jpg", "jpeg", "png")
+
+
+def sealed_scan_limits(db):
+    """Allowed upload formats for stamped/sealed contract files (字典)."""
+    rows = dict_options(db, "sealed_scan_ext")
+    extensions = [
+        str(row["value"]).strip().lower().lstrip(".")
+        for row in rows
+        if str(row.get("value") or "").strip()
+    ]
+    if not extensions:
+        extensions = list(DEFAULT_SEALED_EXTENSIONS)
+    return {
+        "extensions": extensions,
+        "accept": ",".join("." + ext for ext in extensions),
+    }
+
+
+def sealed_scan_extensions(db):
+    return set(sealed_scan_limits(db)["extensions"])
+
+
 def contract_file_limits(db):
     """Per-contract total file size cap (0 = unlimited)."""
     max_size_mb = get_int_config(db, "contract_max_size_mb", minimum=0, maximum=10240)
@@ -180,6 +203,31 @@ def validate_contract_upload(storage, category="attachment", db=None, limits=Non
                 f"「{filename}」大小 {size / 1024 / 1024:.1f}MB，超过单个附件上限 "
                 f"{limits['max_size_mb']}MB（可在数据字典「系统配置」中调整附件大小上限）。"
             )
+        checker = MAGIC.get(ext)
+        if checker:
+            head = storage.stream.read(16)
+            storage.stream.seek(0)
+            if not checker(head):
+                return None, f"「{filename}」内容与扩展名不符，请上传有效的文件。"
+        else:
+            storage.stream.seek(0)
+        return ext, None
+
+    if category == "sealed_scan":
+        if db is None:
+            db = get_db()
+        extensions = sealed_scan_extensions(db)
+        if ext not in extensions:
+            return None, (
+                f"「{filename}」格式不受支持，盖章合同文件允许的格式："
+                + " / ".join(sorted(ext.upper() for ext in extensions))
+                + "。可在数据字典「合同文件上传类型」中调整。"
+            )
+        size = _stream_size(storage)
+        if size <= 0:
+            return None, "文件内容为空。"
+        if size > STRICT_UPLOAD_MAX_BYTES:
+            return None, "单个文件不能超过 20MB。"
         checker = MAGIC.get(ext)
         if checker:
             head = storage.stream.read(16)
@@ -318,14 +366,11 @@ def upload_file(contract_id):
         return redirect(url_for("contracts.detail", contract_id=contract_id))
     file_type = request.form.get("file_type", "").strip() or None
     if category == "sealed_scan":
-        allowed_types = active_dict_values(db, "sealed_scan_type")
-        if not allowed_types:
-            flash("数据字典「合同文件上传类型」未配置启用的类型，请先维护。", "danger")
-            return redirect(url_for("contracts.detail", contract_id=contract_id))
+        import re as _re
         if not file_type:
-            file_type = dict_default(db, "sealed_scan_type", "main")
-        if file_type not in allowed_types:
-            flash("盖章合同文件类型无效，请从数据字典「合同文件上传类型」中选择。", "danger")
+            file_type = "main"
+        if not _re.match(r"^(main|page[1-9]\d*)$", file_type):
+            flash("盖章扫描件页码类型无效。", "danger")
             return redirect(url_for("contracts.detail", contract_id=contract_id))
     else:
         file_type = None
