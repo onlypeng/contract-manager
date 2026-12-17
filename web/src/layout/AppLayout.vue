@@ -19,7 +19,7 @@ const collapsed = ref(isMobile.value);
 // keeping the expanded menu while collapsing lets labels clip smoothly and
 // keeps icon positions identical, so nothing jumps mid-transition.
 const menuCollapsed = ref(isMobile.value);
-const ASIDE_ANIM_MS = 240;
+const ASIDE_ANIM_MS = 260;
 let collapseTimer = null;
 
 function applyCollapsed(value, immediate = false) {
@@ -308,22 +308,22 @@ function runTabMenuCommand(command) {
         >
         <el-menu-item v-if="menus.dashboard" index="/" data-rail-label="工作台">
           <el-icon><Grid /></el-icon>
-          <template #title>工作台</template>
+          <template #title><span class="menu-label">工作台</span></template>
         </el-menu-item>
         <el-menu-item v-if="menus.contracts" index="/contracts" data-rail-label="合同台账">
           <el-icon><FolderOpened /></el-icon>
-          <template #title>合同台账</template>
+          <template #title><span class="menu-label">合同台账</span></template>
         </el-menu-item>
         <el-menu-item v-if="menus.approvals" index="/approvals" data-rail-label="待办审批">
           <el-icon><Tickets /></el-icon>
-          <template #title>待办审批</template>
+          <template #title><span class="menu-label">待办审批</span></template>
         </el-menu-item>
 
         <template v-if="menus.groups || menus.group_summary">
           <el-sub-menu index="group">
             <template #title>
               <el-icon><Collection /></el-icon>
-              <span>分组管理</span>
+              <span class="menu-label">分组管理</span>
             </template>
             <el-menu-item v-if="menus.groups" index="/groups">分组维护</el-menu-item>
             <el-menu-item v-if="menus.group_summary" index="/groups/summary">分组汇总</el-menu-item>
@@ -331,19 +331,19 @@ function runTabMenuCommand(command) {
         </template>
         <el-menu-item v-if="menus.counterparties" index="/counterparties" data-rail-label="相对方管理">
           <el-icon><OfficeBuilding /></el-icon>
-          <template #title>相对方管理</template>
+          <template #title><span class="menu-label">相对方管理</span></template>
         </el-menu-item>
 
         <el-menu-item v-if="menus.templates" index="/templates" data-rail-label="模板管理">
           <el-icon><Files /></el-icon>
-          <template #title>模板管理</template>
+          <template #title><span class="menu-label">模板管理</span></template>
         </el-menu-item>
 
         <template v-if="orgMenuVisible">
           <el-sub-menu index="org">
             <template #title>
               <el-icon><UserFilled /></el-icon>
-              <span>组织管理</span>
+              <span class="menu-label">组织管理</span>
             </template>
             <el-menu-item v-if="menus.users" index="/admin/users">用户管理</el-menu-item>
             <el-menu-item v-if="menus.departments" index="/admin/departments">部门管理</el-menu-item>
@@ -352,18 +352,18 @@ function runTabMenuCommand(command) {
         </template>
         <el-menu-item v-if="menus.flows" index="/admin/flows" data-rail-label="审批流程">
           <el-icon><Connection /></el-icon>
-          <template #title>审批流程</template>
+          <template #title><span class="menu-label">审批流程</span></template>
         </el-menu-item>
         <el-menu-item v-if="menus.company" index="/admin/company" data-rail-label="公司信息">
           <el-icon><Postcard /></el-icon>
-          <template #title>公司信息</template>
+          <template #title><span class="menu-label">公司信息</span></template>
         </el-menu-item>
 
         <template v-if="settingsMenuVisible">
           <el-sub-menu index="settings">
             <template #title>
               <el-icon><Setting /></el-icon>
-              <span>系统设置</span>
+              <span class="menu-label">系统设置</span>
             </template>
             <el-menu-item v-if="menus.dictionaries" index="/admin/dictionaries">数据字典</el-menu-item>
             <el-menu-item v-if="menus.email" index="/admin/email-settings">邮件设置</el-menu-item>

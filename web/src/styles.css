@@ -160,6 +160,21 @@ a { color: var(--app-primary); text-decoration: none; }
   margin-left: 0;
   opacity: 0;
 }
+/* Navigation labels fade out as the rail narrows so no clipped text lingers
+   when the menu switches to icon-only mode after the width animation. */
+.app-menu .menu-label,
+.app-menu > .el-sub-menu > .el-sub-menu__title > .el-sub-menu__icon-arrow,
+.app-menu .el-menu--inline {
+  transition: opacity 0.14s ease;
+}
+.app-menu > .el-sub-menu > .el-sub-menu__title > .el-sub-menu__icon-arrow {
+  transition: opacity 0.14s ease, transform 0.2s ease;
+}
+.app-aside.is-collapsed .app-menu:not(.el-menu--collapse) .menu-label,
+.app-aside.is-collapsed .app-menu:not(.el-menu--collapse) .el-sub-menu__icon-arrow,
+.app-aside.is-collapsed .app-menu:not(.el-menu--collapse) .el-menu--inline {
+  opacity: 0;
+}
 .aside-toggle:hover { background: #f6f8fc; color: var(--app-ink); }
 .aside-toggle:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
 .app-aside.is-collapsed .aside-toggle { margin-bottom: 6px; }
