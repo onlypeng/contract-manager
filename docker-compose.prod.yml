@@ -1,6 +1,6 @@
 # Production deployment — pulls the pre-built image from GitHub Container Registry.
 # The GHCR package is public (the source repository stays private), so no login
-# is required to pull. If your host still gets 401, set it public once at:
+# is required to pull. If your host gets 401, set it public once at:
 #   https://github.com/users/onlypeng/packages/container/contract-manager/settings
 #
 # Setup:
@@ -8,55 +8,25 @@
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
 #
-# Both SECRET_KEY and ADMIN_PASSWORD are REQUIRED and fail fast when empty —
-# no default admin password is allowed in production. Only the `admin` account
-# is auto-created on first start. Other demo accounts are not created — add
-# them with `python seed.py` inside the container if needed.
-#
-# The app listens directly on port 8000 — no reverse proxy included.
+# Runtime defaults (DB path, uploads, timezone, scheduler, in-app upgrade) are
+# baked into the image; only the required secrets and PRODUCTION flag live here.
+# Optional tunables (IMAGE_TAG, SEED_AUTO, PDF_CONVERTER, DAILY_SCAN_HOUR, ...)
+# can be added under `environment:` on demand.
 # Data lives in ./data and ./uploads and survives container recreation.
 
 services:
   app:
     image: ghcr.io/onlypeng/contract-manager:${IMAGE_TAG:-latest}
     container_name: contract-manager
+    environment:
+      PRODUCTION: "1"
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
-    environment:
-      # Required — fail fast if SECRET_KEY is missing/weak in .env
-      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
-      PRODUCTION: "1"
-      DATABASE_PATH: /app/data/app.db
-      UPLOAD_FOLDER: /app/uploads
-      # Single gunicorn worker is the safe default for SQLite + WAL.
-      # Keep scheduler enabled on this one and only this container.
-      SCHEDULER_ENABLED: "1"
-      # In-app upgrades: upload a release zip on 系统升级 without rebuilding
-      # the image. Code lives in ./data/releases; the container supervisor
-      # restarts gunicorn on the new release automatically.
-      APP_UPGRADE_ENABLED: "1"
-      # auto: LibreOffice (bundled in the image) prints Word bodies to PDF.
-      PDF_CONVERTER: ${PDF_CONVERTER:-auto}
-      DAILY_SCAN_HOUR: "9"
-      DAILY_SCAN_MINUTE: "0"
-      TZ: Asia/Shanghai
-      # First-run account: ONLY `admin` is auto-created. A strong password is
-      # REQUIRED (no default Admin@123 in production) — fail fast when empty.
-      # Other demo accounts (legal/zhangsan/finance/viewer) are never created
-      # automatically — run `python seed.py` in the container to add them.
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}
-      SEED_AUTO: ${SEED_AUTO:-1}
-      # E-mail / SMTP settings are configured in the admin UI and stored in
-      # the database — no environment variables needed.
     ports:
       - "8000:8000"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/login', timeout=3)"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
     restart: unless-stopped
     logging:
       driver: json-file

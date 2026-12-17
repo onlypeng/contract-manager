@@ -66,9 +66,15 @@ ENV APP_BASELINE=/app/baseline \
     APP_RELEASES_DIR=/app/data/releases \
     APP_CURRENT_LINK=/app/current \
     UPGRADE_RESTART_FILE=/app/data/upgrade/restart.request \
-    APP_UPGRADE_ENABLED=1
+    APP_UPGRADE_ENABLED=1 \
+    DATABASE_PATH=/app/data/app.db \
+    UPLOAD_FOLDER=/app/uploads \
+    SCHEDULER_ENABLED=1
 
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=20s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/login', timeout=3)" || exit 1
 
 # Entrypoint bootstraps the code volume on first run and runs a small
 # supervisor that restarts gunicorn on the active release after upgrades.
