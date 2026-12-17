@@ -1,7 +1,7 @@
 """Workbench aggregates for the home screen."""
 from datetime import date, timedelta
 
-from ..contracts import STATUS_LABELS, contract_waste_map
+from ..contracts import STATUS_LABELS, contract_tag_map
 from ..db import get_db
 from ..permissions import visible_contract_where
 from ._helpers import api_bp, api_login_required, as_list, ok, resolve_user
@@ -35,30 +35,30 @@ def dashboard():
         scope_params + [today.isoformat(), soon.isoformat()],
     ).fetchall()
 
-    waste_map = contract_waste_map(db, [row["id"] for row in due_soon])
+    tag_map = contract_tag_map(db, [row["id"] for row in due_soon])
     due_items = []
     for row in due_soon:
         item = dict(row)
-        entries = waste_map.get(row["id"], [])
-        item["waste_types"] = [entry["value"] for entry in entries]
-        item["waste_labels"] = [entry["label"] for entry in entries]
+        entries = tag_map.get(row["id"], [])
+        item["tags"] = [entry["value"] for entry in entries]
+        item["tag_labels"] = [entry["label"] for entry in entries]
         due_items.append(item)
 
-    waste_expiring = [
+    tag_expiring = [
         dict(row) for row in db.execute(
-            f"""SELECT cw.waste_type AS value,
-                      COALESCE(e.label, cw.waste_type) AS label,
+            f"""SELECT ct.tag AS value,
+                      COALESCE(e.label, ct.tag) AS label,
                       COUNT(DISTINCT c.id) AS count,
                       MIN(c.end_date) AS nearest_end_date
                  FROM contract c
-                 JOIN contract_waste cw ON cw.contract_id = c.id
+                 JOIN contract_tag ct ON ct.contract_id = c.id
                  LEFT JOIN dict_entry e
-                   ON e.type_code = 'waste_type' AND e.value = cw.waste_type
+                   ON e.type_code = 'contract_tag' AND e.value = ct.tag
                 WHERE ({scope_sql})
                   AND c.end_date IS NOT NULL
                   AND c.end_date >= ? AND c.end_date <= ?
                   AND c.status NOT IN ('archived', 'terminated')
-                GROUP BY cw.waste_type
+                GROUP BY ct.tag
                 ORDER BY nearest_end_date ASC""",
             scope_params + [today.isoformat(), soon.isoformat()],
         ).fetchall()
@@ -98,7 +98,7 @@ def dashboard():
         "counts": counts,
         "total": sum(counts.values()),
         "due_soon": due_items,
-        "waste_expiring": waste_expiring,
+        "tag_expiring": tag_expiring,
         "todos": as_list(my_todos),
         "pending_sealed": as_list(pending_sealed),
         "today": today.isoformat(),

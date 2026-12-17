@@ -11,7 +11,7 @@ const saving = ref(false);
 const meta = computed(() => session.meta || {});
 const types = computed(() => (meta.value.dicts?.contract_type || []).filter((t) => t.is_active !== false));
 const currencies = computed(() => meta.value.dicts?.currency || []);
-const wasteOptions = computed(() => meta.value.dicts?.waste_type || []);
+const tagOptions = computed(() => meta.value.dicts?.contract_tag || []);
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
 const departments = computed(() => meta.value.departments || []);
@@ -29,7 +29,7 @@ const form = reactive({
   group_name: "",
   signer: "",
   remark: "",
-  waste_types: [],
+  tags: [],
 });
 
 const scanFiles = ref([]);
@@ -212,11 +212,11 @@ async function submit() {
             <el-col :span="24">
               <el-form-item>
                 <template #label>
-                  涉及固废种类
-                  <HintTip content="服务合同等涉及固废/危废处置时可多选标注，例如 SCR催化剂、废机油、废弃机油包装物。" />
+                  合同标签
+                  <HintTip content="给合同打标签（可多选），例如固废种类 SCR催化剂、废机油、废弃机油包装物，也可用于业务分类等；标签在数据字典「合同标签」中维护。" />
                 </template>
                 <el-select
-                  v-model="form.waste_types"
+                  v-model="form.tags"
                   multiple
                   collapse-tags
                   collapse-tags-tooltip
@@ -224,7 +224,7 @@ async function submit() {
                   placeholder="可多选，如 SCR催化剂、废机油"
                   style="width: 100%"
                 >
-                  <el-option v-for="w in wasteOptions" :key="w.value" :label="w.label" :value="w.value" />
+                  <el-option v-for="w in tagOptions" :key="w.value" :label="w.label" :value="w.value" />
                 </el-select>
               </el-form-item>
               <el-form-item label="备注">

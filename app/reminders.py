@@ -203,8 +203,8 @@ def maybe_send_email(app):
     if not pending:
         return
 
-    from .contracts import contract_waste_map
-    waste_map = contract_waste_map(db, [row["contract_id"] for row in pending])
+    from .contracts import contract_tag_map
+    tag_map = contract_tag_map(db, [row["contract_id"] for row in pending])
 
     labels = {
         "due_30": "30 天后到期",
@@ -214,14 +214,14 @@ def maybe_send_email(app):
     }
     lines = []
     for row in pending:
-        waste_labels = [
-            entry["label"] for entry in waste_map.get(row["contract_id"], [])
+        tag_labels = [
+            entry["label"] for entry in tag_map.get(row["contract_id"], [])
         ]
-        waste_text = f"  固废：{'、'.join(waste_labels)}" if waste_labels else ""
+        tag_text = f"  标签：{'、'.join(tag_labels)}" if tag_labels else ""
         lines.append(
             f"{row['contract_no']}  {row['title']}  "
             f"[{labels.get(row['reminder_type'], row['reminder_type'])}]  "
-            f"{row['remind_at']}{waste_text}"
+            f"{row['remind_at']}{tag_text}"
         )
     ok, _ = send_email(
         app,

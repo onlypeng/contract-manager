@@ -59,10 +59,10 @@ def _check_group(name, allowed, errors):
         errors.append(f"分组「{name}」不在有效分组中，请从下拉框选择或在分组管理中创建。")
 
 
-WASTE_DICT_TYPE = "waste_type"
+CONTRACT_TAG_DICT_TYPE = "contract_tag"
 
 
-def _split_waste_values(raw):
+def _split_tag_values(raw):
     """Normalise JSON arrays / form lists / comma-or-顿号 separated strings."""
     if raw is None:
         return []
@@ -86,22 +86,22 @@ def _split_waste_values(raw):
     return values
 
 
-def normalize_waste_types(db, raw, errors, allowed_legacy=None):
-    """Validate & de-duplicate 固废种类 labels against the waste_type dict.
+def normalize_tags(db, raw, errors, allowed_legacy=None):
+    """Validate & de-duplicate contract tags against the contract_tag dict.
 
-    Empty is valid (most contracts don't involve hazardous waste). Values must
-    be active dictionary entries, except values the contract already stores so
-    historical rows stay editable after a dictionary entry is disabled.
+    Empty is valid. Values must be active dictionary entries, except values
+    the contract already stores so historical rows stay editable after a
+    dictionary entry is disabled.
     """
-    values = _split_waste_values(raw)
-    allowed = active_dict_values(db, WASTE_DICT_TYPE)
+    values = _split_tag_values(raw)
+    allowed = active_dict_values(db, CONTRACT_TAG_DICT_TYPE)
     if allowed_legacy:
         allowed |= set(allowed_legacy)
     cleaned = []
     seen = set()
     for value in values:
         if value not in allowed:
-            errors.append(f"固废种类「{value}」不在启用字典中，请从下拉框选择。")
+            errors.append(f"标签「{value}」不在启用字典中，请从下拉框选择。")
             continue
         if value not in seen:
             seen.add(value)
@@ -109,30 +109,30 @@ def normalize_waste_types(db, raw, errors, allowed_legacy=None):
     return cleaned
 
 
-def save_contract_waste_types(db, contract_id, values):
-    """Replace a contract's 固废种类 links while preserving existing row ids."""
+def save_contract_tags(db, contract_id, values):
+    """Replace a contract's tags while preserving existing row ids."""
     existing = {
-        row["waste_type"] for row in db.execute(
-            "SELECT waste_type FROM contract_waste WHERE contract_id = ?",
+        row["tag"] for row in db.execute(
+            "SELECT tag FROM contract_tag WHERE contract_id = ?",
             (contract_id,),
         ).fetchall()
     }
     new_values = set(values or [])
     for value in existing - new_values:
         db.execute(
-            "DELETE FROM contract_waste WHERE contract_id = ? AND waste_type = ?",
+            "DELETE FROM contract_tag WHERE contract_id = ? AND tag = ?",
             (contract_id, value),
         )
     for value in values or []:
         if value not in existing:
             db.execute(
-                "INSERT OR IGNORE INTO contract_waste "
-                "(contract_id, waste_type, created_at) VALUES (?, ?, ?)",
+                "INSERT OR IGNORE INTO contract_tag "
+                "(contract_id, tag, created_at) VALUES (?, ?, ?)",
                 (contract_id, value, now_str()),
             )
 
 
-def contract_waste_map(db, contract_ids):
+def contract_tag_map(db, contract_ids):
     """Map contract id -> [{value, label}] ordered as entered."""
     ids = sorted({int(cid) for cid in contract_ids if cid is not None})
     result = {cid: [] for cid in ids}
@@ -140,18 +140,18 @@ def contract_waste_map(db, contract_ids):
         return result
     placeholders = ",".join("?" for _ in ids)
     rows = db.execute(
-        f"""SELECT cw.contract_id, cw.waste_type,
-                   COALESCE(e.label, cw.waste_type) AS label
-              FROM contract_waste cw
+        f"""SELECT ct.contract_id, ct.tag,
+                   COALESCE(e.label, ct.tag) AS label
+              FROM contract_tag ct
               LEFT JOIN dict_entry e
-                ON e.type_code = ? AND e.value = cw.waste_type
-             WHERE cw.contract_id IN ({placeholders})
-             ORDER BY cw.id""",
-        [WASTE_DICT_TYPE] + ids,
+                ON e.type_code = ? AND e.value = ct.tag
+             WHERE ct.contract_id IN ({placeholders})
+             ORDER BY ct.id""",
+        [CONTRACT_TAG_DICT_TYPE] + ids,
     ).fetchall()
     for row in rows:
         result[row["contract_id"]].append(
-            {"value": row["waste_type"], "label": row["label"]}
+            {"value": row["tag"], "label": row["label"]}
         )
     return result
 
@@ -252,7 +252,7 @@ def _build_filters(user, args):
     keyword = args.get("keyword", "").strip()
     source = args.get("source", "").strip()
     group_name = args.get("group_name", "").strip()
-    waste_type = args.get("waste_type", "").strip()
+    tag = (args.get("tag") or args.get("waste_type") or "").strip()
     date_from = args.get("date_from", "").strip()
     date_to = args.get("date_to", "").strip()
     sort = args.get("sort", "updated_desc").strip()
@@ -273,12 +273,12 @@ def _build_filters(user, args):
     if contract_type:
         conditions.append("c.contract_type = ?")
         params.append(contract_type)
-    if waste_type:
+    if tag:
         conditions.append(
-            "EXISTS (SELECT 1 FROM contract_waste cw "
-            "WHERE cw.contract_id = c.id AND cw.waste_type = ?)"
+            "EXISTS (SELECT 1 FROM contract_tag ct "
+            "WHERE ct.contract_id = c.id AND ct.tag = ?)"
         )
-        params.append(waste_type)
+        params.append(tag)
     if keyword:
         # LIKE always works and also covers short keywords (<3 chars) that the
         # trigram FTS index cannot match. It now spans remark and the filled
@@ -314,7 +314,7 @@ def _build_filters(user, args):
         "keyword": keyword,
         "source": source,
         "group_name": group_name,
-        "waste_type": waste_type,
+        "tag": tag,
         "date_from": date_from,
         "date_to": date_to,
         "sort": sort,

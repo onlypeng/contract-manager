@@ -146,7 +146,7 @@ def bootstrap():
         "dicts": {
             "contract_type": dict_options(db, "contract_type", include_inactive=True),
             "currency": dict_options(db, "currency", include_inactive=True),
-            "waste_type": dict_options(db, "waste_type", include_inactive=True),
+            "contract_tag": dict_options(db, "contract_tag", include_inactive=True),
             "gender": dict_options(db, "gender"),
         },
         "groups": [

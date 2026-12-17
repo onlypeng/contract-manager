@@ -24,7 +24,7 @@ const importResult = ref(null);
 const meta = computed(() => session.meta || {});
 const statuses = computed(() => meta.value.statuses || []);
 const types = computed(() => meta.value.dicts?.contract_type || []);
-const wasteOptions = computed(() => meta.value.dicts?.waste_type || []);
+const tagOptions = computed(() => meta.value.dicts?.contract_tag || []);
 const groups = computed(() => meta.value.groups || []);
 const sorts = computed(() => meta.value.sorts || []);
 const perms = computed(() => meta.value.permissions || {});
@@ -44,7 +44,7 @@ const filters = reactive({
   source: SOURCE_VALUES.includes(initialSource) ? initialSource : "",
   group_name: "",
   contract_type: "",
-  waste_type: (route.query.waste_type || "").toString(),
+  tag: (route.query.tag || route.query.waste_type || "").toString(),
   date_from: "",
   date_to: "",
   sort: "updated_desc",
@@ -56,8 +56,8 @@ const statusMap = computed(() =>
 const typeMap = computed(() =>
   Object.fromEntries(types.value.map((item) => [item.value, item.label]))
 );
-const wasteMap = computed(() =>
-  Object.fromEntries(wasteOptions.value.map((item) => [item.value, item.label]))
+const tagMap = computed(() =>
+  Object.fromEntries(tagOptions.value.map((item) => [item.value, item.label]))
 );
 
 const statusTag = {
@@ -73,7 +73,7 @@ const advancedCount = computed(() => {
   let count = 0;
   if (filters.group_name) count += 1;
   if (filters.contract_type) count += 1;
-  if (filters.waste_type) count += 1;
+  if (filters.tag) count += 1;
   if (filters.date_from) count += 1;
   if (filters.date_to) count += 1;
   if (filters.sort && filters.sort !== "updated_desc") count += 1;
@@ -90,7 +90,7 @@ const chips = computed(() => {
   });
   if (filters.group_name) list.push({ key: "group_name", label: `分组：${filters.group_name === "__none__" ? "未分组" : filters.group_name}` });
   if (filters.contract_type) list.push({ key: "contract_type", label: `类型：${typeMap.value[filters.contract_type] || filters.contract_type}` });
-  if (filters.waste_type) list.push({ key: "waste_type", label: `固废种类：${wasteMap.value[filters.waste_type] || filters.waste_type}` });
+  if (filters.tag) list.push({ key: "tag", label: `标签：${tagMap.value[filters.tag] || filters.tag}` });
   if (filters.date_from) list.push({ key: "date_from", label: `到期 ≥ ${filters.date_from}` });
   if (filters.date_to) list.push({ key: "date_to", label: `到期 ≤ ${filters.date_to}` });
   if (filters.sort && filters.sort !== "updated_desc") {
@@ -160,7 +160,7 @@ function resetFilters() {
     source: "",
     group_name: "",
     contract_type: "",
-    waste_type: "",
+    tag: "",
     date_from: "",
     date_to: "",
     sort: "updated_desc",
@@ -398,14 +398,13 @@ onMounted(load);
           <template #default="{ row }">{{ row.group_name || "-" }}</template>
         </el-table-column>
         <el-table-column prop="contract_type" label="类型" width="120" show-overflow-tooltip />
-        <el-table-column label="固废种类" min-width="150">
+        <el-table-column label="标签" min-width="150">
           <template #default="{ row }">
-            <div v-if="(row.waste_labels || []).length" class="waste-cell">
+            <div v-if="(row.tag_labels || []).length" class="tag-cell">
               <el-tag
-                v-for="label in row.waste_labels"
+                v-for="label in row.tag_labels"
                 :key="label"
                 size="small"
-                type="warning"
                 effect="plain"
               >{{ label }}</el-tag>
             </div>
@@ -492,9 +491,9 @@ onMounted(load);
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="8">
-            <el-form-item label="固废种类">
-              <el-select v-model="filters.waste_type" clearable placeholder="全部固废种类">
-                <el-option v-for="w in wasteOptions" :key="w.value" :label="w.label" :value="w.value" />
+            <el-form-item label="合同标签">
+              <el-select v-model="filters.tag" clearable placeholder="全部标签">
+                <el-option v-for="w in tagOptions" :key="w.value" :label="w.label" :value="w.value" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -649,5 +648,5 @@ onMounted(load);
   gap: 8px;
   margin-bottom: 10px;
 }
-.waste-cell { display: flex; flex-wrap: wrap; gap: 4px; }
+.tag-cell { display: flex; flex-wrap: wrap; gap: 4px; }
 </style>

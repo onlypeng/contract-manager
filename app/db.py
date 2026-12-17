@@ -169,17 +169,17 @@ CREATE TABLE IF NOT EXISTS contract_file (
 CREATE INDEX IF NOT EXISTS idx_file_contract_category
   ON contract_file(contract_id, file_category, is_current);
 
--- 合同涉及的固废/危废种类（一个合同可多选，值为 waste_type 字典 entry）
-CREATE TABLE IF NOT EXISTS contract_waste (
+-- 合同标签（一个合同可多选，值为 contract_tag 字典 entry；如固废种类、业务分类等）
+CREATE TABLE IF NOT EXISTS contract_tag (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   contract_id INTEGER NOT NULL,
-  waste_type TEXT NOT NULL,
+  tag TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  UNIQUE (contract_id, waste_type),
+  UNIQUE (contract_id, tag),
   FOREIGN KEY (contract_id) REFERENCES contract(id)
 );
-CREATE INDEX IF NOT EXISTS idx_contract_waste_type
-  ON contract_waste(waste_type, contract_id);
+CREATE INDEX IF NOT EXISTS idx_contract_tag
+  ON contract_tag(tag, contract_id);
 
 -- 合同管理人（授权他人管理非本人创建的合同）
 CREATE TABLE IF NOT EXISTS contract_manager (
@@ -444,7 +444,7 @@ DEFAULT_DICTIONARIES = (
         ("劳动合同", "劳动合同", 0),
         ("租赁合同", "租赁合同", 0),
     )),
-    ("waste_type", "固废种类", "服务合同等涉及固废/危废处置的种类（可多选）", 15, (
+    ("contract_tag", "合同标签", "合同可多选的标签，例如固废种类、业务分类等（在字典中自由增删）", 15, (
         ("SCR催化剂", "SCR催化剂", 1),
         ("废机油", "废机油", 0),
         ("废弃机油包装物", "废弃机油包装物", 0),
@@ -465,6 +465,53 @@ DEFAULT_DICTIONARIES = (
         ("unknown", "未知", 0),
     )),
 )
+
+
+def _migrate_contract_tags(conn):
+    """Move the short-lived hard-coded 固废 table/dictionary to generic tags."""
+    has_old_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='contract_waste'"
+    ).fetchone()
+    if has_old_table:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(contract_waste)")}
+        if "waste_type" in cols:
+            conn.execute(
+                """INSERT OR IGNORE INTO contract_tag (contract_id, tag, created_at)
+                   SELECT contract_id, waste_type, created_at FROM contract_waste"""
+            )
+        conn.execute("DROP TABLE contract_waste")
+
+    old_type = conn.execute(
+        "SELECT 1 FROM dict_type WHERE code = 'waste_type'"
+    ).fetchone()
+    new_type = conn.execute(
+        "SELECT 1 FROM dict_type WHERE code = 'contract_tag'"
+    ).fetchone()
+    if old_type and not new_type:
+        conn.execute(
+            """INSERT OR IGNORE INTO dict_type
+                 (code, name, description, is_system, sort_order, created_at, updated_at)
+               SELECT 'contract_tag', '合同标签', ?, is_system, sort_order,
+                      created_at, updated_at
+                 FROM dict_type WHERE code = 'waste_type'""",
+            ("合同可多选的标签，例如固废种类、业务分类等（在字典中自由增删）",),
+        )
+        conn.execute(
+            "UPDATE dict_entry SET type_code = 'contract_tag' WHERE type_code = 'waste_type'"
+        )
+        conn.execute("DELETE FROM dict_type WHERE code = 'waste_type'")
+    elif old_type and new_type:
+        # Both exist (should be rare): fold any custom labels across, then drop.
+        conn.execute(
+            """INSERT OR IGNORE INTO dict_entry
+                 (type_code, value, label, sort_order, is_active, is_default,
+                  remark, created_at, updated_at)
+               SELECT 'contract_tag', value, label, sort_order, is_active, is_default,
+                      remark, created_at, updated_at
+                 FROM dict_entry WHERE type_code = 'waste_type'"""
+        )
+        conn.execute("DELETE FROM dict_entry WHERE type_code = 'waste_type'")
+        conn.execute("DELETE FROM dict_type WHERE code = 'waste_type'")
 
 
 def _seed_dictionaries(conn, now):
@@ -973,6 +1020,7 @@ def init_db(app=None):
             conn, imported_at, config.get("APPROVAL_CHAINS_PATH")
         )
         _seed_external_flow(conn, imported_at)
+        _migrate_contract_tags(conn)
         _seed_dictionaries(conn, imported_at)
         _seed_system_admin_position(conn, imported_at)
         conn.commit()

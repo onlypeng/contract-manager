@@ -707,13 +707,12 @@ onMounted(load);
                     {{ contract.source === "external" ? "外部登记" : contract.source === "signed" ? "已签录入" : "系统内创建" }}
                   </el-descriptions-item>
                   <el-descriptions-item label="分组">{{ contract.group_name || "-" }}</el-descriptions-item>
-                  <el-descriptions-item label="涉及固废种类" :span="isMobile ? 1 : 2">
-                    <div v-if="(detail.waste_labels || []).length" class="waste-tags">
+                  <el-descriptions-item label="合同标签" :span="isMobile ? 1 : 2">
+                    <div v-if="(detail.tag_labels || []).length" class="tag-tags">
                       <el-tag
-                        v-for="label in detail.waste_labels"
+                        v-for="label in detail.tag_labels"
                         :key="label"
                         size="small"
-                        type="warning"
                         effect="plain"
                       >{{ label }}</el-tag>
                     </div>
@@ -1494,7 +1493,7 @@ onMounted(load);
 }
 .notify-summary { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--app-line); }
 .notify-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.waste-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .cp-block :deep(.el-descriptions__label) { width: 96px; }
 
 .pay-summary {
