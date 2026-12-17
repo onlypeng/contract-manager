@@ -1,18 +1,37 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, fetchBlob, loadBootstrap, session } from "../api";
+import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const rows = ref([]);
+const { isBusy, run: runRow } = useRowBusy();
 const dialogOpen = ref(false);
 const editing = ref(null);
 const busy = ref(false);
 const file = ref(null);
 const filters = reactive({ keyword: "", contract_type: "" });
 const form = reactive({ name: "", contract_type: "" });
+
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const params = new URLSearchParams();
+  if (filters.keyword.trim()) params.set("keyword", filters.keyword.trim());
+  if (filters.contract_type) params.set("contract_type", filters.contract_type);
+  const response = await api.get(`/templates?${params}`);
+  if (isStale()) return;
+  rows.value = response.data.items;
+});
+
+const debouncedSearch = useDebounced(() => reload(), 350);
+function onKeywordInput() {
+  debouncedSearch.run();
+}
+function reloadNow() {
+  debouncedSearch.cancel();
+  reload();
+}
 
 const types = computed(() => session.meta?.dicts?.contract_type || []);
 const perms = computed(() => session.meta?.permissions || {});
@@ -82,21 +101,6 @@ function markAllRequired(value) {
   fieldRequired.value = value ? fieldRows.value.map((field) => field.name) : [];
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    const params = new URLSearchParams();
-    if (filters.keyword.trim()) params.set("keyword", filters.keyword.trim());
-    if (filters.contract_type) params.set("contract_type", filters.contract_type);
-    const response = await api.get(`/templates?${params}`);
-    rows.value = response.data.items;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
-
 function openUpload() {
   editing.value = null;
   // Reuse the list filter so uploading into "服务协议" does not ask twice.
@@ -153,7 +157,8 @@ async function save() {
     dialogOpen.value = false;
     const createdId = isEdit ? null : (response.data?.id || null);
     const createdName = form.name.trim();
-    await Promise.all([load(), loadBootstrap(true)]);
+    refresh();
+    loadBootstrap(true);
     if (createdId) {
       // One continuous flow: upload -> confirm fields -> mark required.
       await showFields({ id: createdId, name: createdName });
@@ -166,13 +171,17 @@ async function save() {
 }
 
 async function toggle(row) {
-  try {
-    const response = await api.post(`/templates/${row.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await Promise.all([load(), loadBootstrap(true)]);
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "toggle", async () => {
+    try {
+      const response = await api.post(`/templates/${row.id}/toggle`, {});
+      row.is_active = response.data?.is_active ?? !row.is_active;
+      ElMessage.success(response.message);
+      refresh();
+      loadBootstrap(true);
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function remove(row) {
@@ -185,13 +194,17 @@ async function remove(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.del(`/templates/${row.id}`);
-    ElMessage.success(response.message);
-    await Promise.all([load(), loadBootstrap(true)]);
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "remove", async () => {
+    try {
+      const response = await api.del(`/templates/${row.id}`);
+      ElMessage.success(response.message);
+      rows.value = rows.value.filter((item) => item.id !== row.id);
+      refresh();
+      loadBootstrap(true);
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function downloadTemplate(row) {
@@ -244,13 +257,13 @@ function downloadPreviewPdf() {
   link.remove();
 }
 
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="perms.menus?.template_guide" @click="$router.push('/templates/guide')"><el-icon><QuestionFilled /></el-icon>模板制作说明</el-button>
         <el-button v-if="canManage" type="primary" @click="openUpload"><el-icon><UploadFilled /></el-icon>上传模板</el-button>
       </div>
@@ -262,13 +275,13 @@ onMounted(load);
         <span class="tool-hint">共 {{ rows.length }} 个</span>
       </div>
       <div class="panel-body filter-bar">
-        <el-input v-model="filters.keyword" placeholder="搜索名称或文件名" clearable style="width: 220px" @keyup.enter="load" />
-        <el-select v-model="filters.contract_type" placeholder="全部合同类型" clearable style="width: 180px" @change="load">
+        <el-input v-model="filters.keyword" placeholder="搜索名称或文件名" clearable style="width: 220px" @input="onKeywordInput" @keyup.enter="reloadNow" />
+        <el-select v-model="filters.contract_type" placeholder="全部合同类型" clearable style="width: 180px" @change="reload">
           <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
         </el-select>
-        <el-button @click="load"><el-icon><Search /></el-icon>查询</el-button>
+        <el-button type="primary" :loading="loading" @click="reloadNow"><el-icon><Search /></el-icon>查询</el-button>
       </div>
-      <el-table :data="rows" empty-text="暂无模板">
+      <el-table v-loading="loading" :data="rows" empty-text="暂无模板">
         <el-table-column prop="name" label="名称" min-width="170">
           <template #default="{ row }"><strong>{{ row.name }}</strong></template>
         </el-table-column>

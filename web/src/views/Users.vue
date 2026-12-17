@@ -1,11 +1,12 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import PermissionPicker from "../components/PermissionPicker.vue";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 
-const loading = ref(false);
 const rows = ref([]);
+const { isBusy, run: runRow } = useRowBusy();
 const departments = ref([]);
 const positions = ref([]);
 const genders = ref([]);
@@ -114,8 +115,10 @@ async function loadPreview(path, payload) {
 }
 
 function openUserPreview(row) {
-  previewLabel.value = `${row.display_name}（${row.username}）`;
-  loadPreview(`/admin/users/${row.id}/permissions`);
+  runRow(row, "preview", () => {
+    previewLabel.value = `${row.display_name}（${row.username}）`;
+    return loadPreview(`/admin/users/${row.id}/permissions`);
+  });
 }
 
 function openFormPreview() {
@@ -139,20 +142,14 @@ const resetPassword = ref("");
 
 const currentUserId = computed(() => session.user?.id);
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get("/admin/users");
-    rows.value = response.data.items;
-    departments.value = response.data.departments;
-    positions.value = response.data.positions || [];
-    genders.value = response.data.genders;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get("/admin/users");
+  if (isStale()) return;
+  rows.value = response.data.items;
+  departments.value = response.data.departments;
+  positions.value = response.data.positions || [];
+  genders.value = response.data.genders;
+});
 
 function openCreate() {
   dialogMode.value = "create";
@@ -200,7 +197,7 @@ async function save() {
       : await api.put(`/admin/users/${form.id}`, payload);
     ElMessage.success(response.message);
     dialogOpen.value = false;
-    await load();
+    refresh();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -220,13 +217,16 @@ async function toggle(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.post(`/admin/users/${row.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "toggle", async () => {
+    try {
+      const response = await api.post(`/admin/users/${row.id}/toggle`, {});
+      row.is_active = response.data?.is_active ?? !row.is_active;
+      ElMessage.success(response.message);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function openReset(row) {
@@ -253,14 +253,13 @@ async function confirmReset() {
     busy.value = false;
   }
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建用户</el-button>
       </div>
     </div>
@@ -270,7 +269,7 @@ onMounted(load);
         <span class="panel-title"><el-icon><UserFilled /></el-icon>用户列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个账号</span>
       </div>
-      <el-table :data="rows" empty-text="暂无用户">
+      <el-table v-loading="loading" :data="rows" empty-text="暂无用户">
         <el-table-column prop="username" label="用户名" width="130">
           <template #default="{ row }"><span class="mono">{{ row.username }}</span></template>
         </el-table-column>
@@ -308,14 +307,15 @@ onMounted(load);
         </el-table-column>
         <el-table-column label="操作" width="230" align="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openUserPreview(row)">权限</el-button>
+            <el-button link type="primary" :loading="isBusy(row, 'preview')" @click="openUserPreview(row)">权限</el-button>
             <template v-if="canManage">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link @click="openReset(row)">重置密码</el-button>
+              <el-button link type="primary" :disabled="isBusy(row)" @click="openEdit(row)">编辑</el-button>
+              <el-button link :disabled="isBusy(row)" @click="openReset(row)">重置密码</el-button>
               <el-button
                 link
                 :type="row.is_active ? 'danger' : 'success'"
-                :disabled="row.id === currentUserId"
+                :loading="isBusy(row, 'toggle')"
+                :disabled="row.id === currentUserId || isBusy(row, 'toggle')"
                 @click="toggle(row)"
               >{{ row.is_active ? "停用" : "启用" }}</el-button>
             </template>

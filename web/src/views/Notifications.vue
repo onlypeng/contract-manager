@@ -1,12 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, refreshUnread } from "../api";
 import { TODO_LABEL, todoBadge } from "../noticeText";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
+const { isBusy, run: runRow } = useRowBusy();
 const busy = ref(false);
 const items = ref([]);
 const unreadCount = ref(0);
@@ -36,32 +37,28 @@ function searchPath() {
   return `/notifications${qs ? `?${qs}` : ""}`;
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get(searchPath());
-    items.value = response.data.items || [];
-    unreadCount.value = response.data.unread_count || 0;
-    unreadTodos.value = response.data.unread_todos || 0;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get(searchPath());
+  if (isStale()) return;
+  items.value = response.data.items || [];
+  unreadCount.value = response.data.unread_count || 0;
+  unreadTodos.value = response.data.unread_todos || 0;
+});
 
 async function markRead(row) {
   if (row.is_read) return;
-  try {
-    await api.post(`/notifications/${row.id}/read`, {});
-    row.is_read = 1;
-    row.read_at = new Date().toISOString().slice(0, 19).replace("T", " ");
-    unreadCount.value = Math.max(0, unreadCount.value - 1);
-    if (isTodo(row)) unreadTodos.value = Math.max(0, unreadTodos.value - 1);
-    await refreshUnread();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "read", async () => {
+    try {
+      await api.post(`/notifications/${row.id}/read`, {});
+      row.is_read = 1;
+      row.read_at = new Date().toISOString().slice(0, 19).replace("T", " ");
+      unreadCount.value = Math.max(0, unreadCount.value - 1);
+      if (isTodo(row)) unreadTodos.value = Math.max(0, unreadTodos.value - 1);
+      refreshUnread();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function markAll() {
@@ -69,7 +66,8 @@ async function markAll() {
   try {
     const response = await api.post("/notifications/read-all", {});
     ElMessage.success(response.message);
-    await Promise.all([load(), refreshUnread()]);
+    refresh();
+    refreshUnread();
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -87,18 +85,17 @@ async function goApprovals(row) {
   router.push("/approvals");
 }
 
-watch(() => [query.type, query.unreadOnly], load);
-onMounted(load);
+watch(() => [query.type, query.unreadOnly], reload);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
         <el-button :loading="busy" :disabled="!unreadCount" @click="markAll">
           <el-icon><CircleCheck /></el-icon>全部标为已读
         </el-button>
-        <el-button @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
       </div>
     </div>
 
@@ -116,12 +113,12 @@ onMounted(load);
         </div>
       </div>
 
-      <div v-if="filtered.length" class="notice-list">
+      <div v-if="filtered.length" v-loading="loading" class="notice-list">
         <div
           v-for="item in filtered"
           :key="item.id"
           class="notice-row"
-          :class="{ unread: !item.is_read, 'is-todo': isTodo(item) }"
+          :class="{ unread: !item.is_read, 'is-todo': isTodo(item), 'is-busy': isBusy(item, 'read') }"
           @click="markRead(item)"
         >
           <div class="notice-icon" :class="isTodo(item) ? 'todo' : ''">
@@ -165,6 +162,8 @@ onMounted(load);
 .notice-row:last-child { border-bottom: none; }
 .notice-row:hover { background: var(--app-bg-soft, #f8f9fc); }
 .notice-row.unread { background: rgba(99, 102, 241, .05); }
+.notice-row.is-busy { opacity: .6; pointer-events: none; }
+.notice-row.is-busy { opacity: .6; pointer-events: none; }
 .notice-row.is-todo.unread { background: rgba(245, 158, 11, .07); }
 .notice-icon {
   width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px;

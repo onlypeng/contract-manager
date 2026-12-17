@@ -1,12 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const rows = ref([]);
+const { isBusy, run: runRow } = useRowBusy();
 const totalLinks = ref(0);
 const groupNames = ref([]);
 const groupFilter = ref("");
@@ -38,27 +39,21 @@ const visibleRows = computed(() =>
     : rows.value
 );
 
-async function load() {
-  loading.value = true;
-  try {
-    const [tagResponse, groupResponse] = await Promise.all([
-      api.get("/tags"),
-      api.get("/groups"),
-    ]);
-    rows.value = tagResponse.data.items;
-    totalLinks.value = tagResponse.data.total_links || 0;
-    // Tag groups come from the group master (分组管理), never free text.
-    groupOptions.value = (groupResponse.data.items || []).map((group) => ({
-      name: group.name,
-      is_active: Boolean(group.is_active),
-    }));
-    groupNames.value = groupOptions.value.map((group) => group.name);
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const [tagResponse, groupResponse] = await Promise.all([
+    api.get("/tags"),
+    api.get("/groups"),
+  ]);
+  if (isStale()) return;
+  rows.value = tagResponse.data.items;
+  totalLinks.value = tagResponse.data.total_links || 0;
+  // Tag groups come from the group master (分组管理), never free text.
+  groupOptions.value = (groupResponse.data.items || []).map((group) => ({
+    name: group.name,
+    is_active: Boolean(group.is_active),
+  }));
+  groupNames.value = groupOptions.value.map((group) => group.name);
+});
 
 function openCreate() {
   dialogMode.value = "create";
@@ -76,24 +71,26 @@ function openCreate() {
 }
 
 async function openEdit(row) {
-  dialogMode.value = "edit";
-  try {
-    const response = await api.get(`/tags/${row.id}`);
-    const tag = response.data.tag;
-    Object.assign(form, {
-      id: tag.id,
-      name: tag.name,
-      group_name: tag.group_name || "",
-      description: tag.description || "",
-      is_active: Boolean(tag.is_active),
-      sort_order: tag.sort_order || 0,
-      sync_contracts: false,
-    });
-    linked.value = response.data.linked || 0;
-    dialogOpen.value = true;
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "edit", async () => {
+    try {
+      const response = await api.get(`/tags/${row.id}`);
+      const tag = response.data.tag;
+      dialogMode.value = "edit";
+      Object.assign(form, {
+        id: tag.id,
+        name: tag.name,
+        group_name: tag.group_name || "",
+        description: tag.description || "",
+        is_active: Boolean(tag.is_active),
+        sort_order: tag.sort_order || 0,
+        sync_contracts: false,
+      });
+      linked.value = response.data.linked || 0;
+      dialogOpen.value = true;
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function save() {
@@ -116,7 +113,7 @@ async function save() {
       : await api.put(`/tags/${form.id}`, payload);
     ElMessage.success(response.message);
     dialogOpen.value = false;
-    await load();
+    refresh();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -125,13 +122,16 @@ async function save() {
 }
 
 async function toggle(row) {
-  try {
-    const response = await api.post(`/tags/${row.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "toggle", async () => {
+    try {
+      const response = await api.post(`/tags/${row.id}/toggle`, {});
+      row.is_active = response.data?.is_active ?? !row.is_active;
+      ElMessage.success(response.message);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function openDelete(row) {
@@ -153,21 +153,22 @@ async function confirmDelete() {
     });
     ElMessage.success(response.message);
     deleteOpen.value = false;
-    await load();
+    const removedId = deleting.value.id;
+    rows.value = rows.value.filter((item) => item.id !== removedId);
+    refresh();
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
     busy.value = false;
   }
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate">
           <el-icon><Plus /></el-icon>新建标签
         </el-button>
@@ -210,7 +211,7 @@ onMounted(load);
           <el-option v-for="name in groupNames" :key="name" :label="name" :value="name" />
         </el-select>
       </div>
-      <el-table :data="visibleRows" empty-text="暂无标签">
+      <el-table v-loading="loading" :data="visibleRows" empty-text="暂无标签">
         <el-table-column label="分组" width="130">
           <template #default="{ row }">
             <el-tag v-if="row.group_name" size="small" type="info" effect="plain">{{ row.group_name }}</el-tag>
@@ -236,9 +237,9 @@ onMounted(load);
           <template #default="{ row }">
             <el-button link type="primary" @click="router.push({ path: '/contracts', query: { tag: row.name } })">查看</el-button>
             <template v-if="canManage">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
-              <el-button link type="danger" @click="openDelete(row)">删除</el-button>
+              <el-button link type="primary" :loading="isBusy(row, 'edit')" @click="openEdit(row)">编辑</el-button>
+              <el-button link :loading="isBusy(row, 'toggle')" :disabled="isBusy(row, 'edit') || isBusy(row, 'toggle')" @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+              <el-button link type="danger" :disabled="isBusy(row)" @click="openDelete(row)">删除</el-button>
             </template>
           </template>
         </el-table-column>

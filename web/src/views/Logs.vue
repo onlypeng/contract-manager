@@ -1,9 +1,8 @@
 <script setup>
-import { onMounted, reactive, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { reactive, ref } from "vue";
 import { api } from "../api";
+import { useTableLoader } from "../asyncTable";
 
-const loading = ref(false);
 const rows = ref([]);
 const total = ref(0);
 const page = ref(1);
@@ -21,49 +20,46 @@ const filters = reactive({
 });
 const dateRange = ref([]);
 
-async function load() {
-  loading.value = true;
-  try {
-    const query = new URLSearchParams();
-    query.set("page", page.value);
-    if (filters.action) query.set("action", filters.action);
-    if (filters.object_type) query.set("object_type", filters.object_type);
-    if (filters.operator_id) query.set("operator_id", filters.operator_id);
-    if (dateRange.value?.length === 2) {
-      query.set("date_from", dateRange.value[0]);
-      query.set("date_to", dateRange.value[1]);
-    }
-    const response = await api.get(`/admin/logs?${query.toString()}`);
-    rows.value = response.data.items;
-    total.value = response.data.total;
-    totalPages.value = response.data.total_pages;
-    operators.value = response.data.operators;
-    actions.value = response.data.actions;
-    objectTypes.value = response.data.object_types;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const query = new URLSearchParams();
+  query.set("page", page.value);
+  if (filters.action) query.set("action", filters.action);
+  if (filters.object_type) query.set("object_type", filters.object_type);
+  if (filters.operator_id) query.set("operator_id", filters.operator_id);
+  if (dateRange.value?.length === 2) {
+    query.set("date_from", dateRange.value[0]);
+    query.set("date_to", dateRange.value[1]);
   }
-}
+  const response = await api.get(`/admin/logs?${query.toString()}`);
+  if (isStale()) return;
+  rows.value = response.data.items;
+  total.value = response.data.total;
+  totalPages.value = response.data.total_pages;
+  operators.value = response.data.operators;
+  actions.value = response.data.actions;
+  objectTypes.value = response.data.object_types;
+});
 
 function search() {
   page.value = 1;
-  load();
+  reload();
 }
 
 function reset() {
   Object.assign(filters, { action: "", object_type: "", operator_id: null, date_from: "", date_to: "" });
   dateRange.value = [];
   page.value = 1;
-  load();
+  reload();
 }
 
-onMounted(load);
+function changePage(value) {
+  page.value = value;
+  reload();
+}
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="filter-bar">
       <el-select v-model="filters.action" clearable placeholder="全部动作" style="width: 150px" @change="search">
         <el-option v-for="item in actions" :key="item" :label="item" :value="item" />
@@ -85,10 +81,11 @@ onMounted(load);
       />
       <el-button type="primary" @click="search"><el-icon><Search /></el-icon>查询</el-button>
       <el-button @click="reset"><el-icon><RefreshLeft /></el-icon>重置</el-button>
+      <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
     </div>
 
     <div class="panel">
-      <el-table :data="rows" size="small" empty-text="暂无日志">
+      <el-table v-loading="loading" :data="rows" size="small" empty-text="暂无日志">
         <el-table-column prop="created_at" label="时间" width="170" />
         <el-table-column label="操作人" width="110">
           <template #default="{ row }">{{ row.operator_name || "系统" }}</template>
@@ -113,7 +110,7 @@ onMounted(load);
           :current-page="page"
           :page-size="50"
           :total="total"
-          @current-change="(value) => { page = value; load(); }"
+          @current-change="changePage"
         />
       </div>
     </div>

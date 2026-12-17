@@ -1,12 +1,12 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, refreshUnread, session } from "../api";
 import { TODO_LABEL, TODO_UNIT, todoBadge, todoEmpty } from "../noticeText";
+import { useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const data = ref({ todos: [], done: [], users: [] });
 const dialogOpen = ref(false);
 const busy = ref(false);
@@ -77,7 +77,8 @@ async function submitBatch() {
     };
     ElMessage.success(response.message);
     selectedIds.value = [];
-    await Promise.all([load(), refreshUnread()]);
+    refresh();
+    refreshUnread();
     if (!result.failed) batchOpen.value = false;
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
@@ -95,17 +96,11 @@ const modeMeta = {
 const resultTag = { approved: "success", rejected: "danger", transferred: "info" };
 const resultLabel = { approved: "已通过", rejected: "已退回", transferred: "已转交" };
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get("/approvals");
-    data.value = response.data;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get("/approvals");
+  if (isStale()) return;
+  data.value = response.data;
+});
 
 function open(node, action) {
   mode.value = action;
@@ -143,7 +138,8 @@ async function submit() {
     dialogOpen.value = false;
     // The current user's own todo is cleared by this action; refresh the
     // shared badge immediately instead of waiting for the header poll.
-    await Promise.all([load(), refreshUnread()]);
+    refresh();
+    refreshUnread();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -151,18 +147,18 @@ async function submit() {
   }
 }
 
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
-      <div v-if="todos.length" class="page-actions">
-        <el-tag type="warning" effect="dark">{{ todoBadge(todos.length) }}</el-tag>
+      <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
+        <el-tag v-if="todos.length" type="warning" effect="dark">{{ todoBadge(todos.length) }}</el-tag>
       </div>
     </div>
 
-    <div v-if="todos.length">
+    <div v-if="todos.length" v-loading="loading">
       <div class="todo-toolbar">
         <el-checkbox
           :model-value="allSelected"
@@ -228,7 +224,7 @@ onMounted(load);
         <span class="panel-title"><el-icon><Clock /></el-icon>我已审批</span>
         <span class="tool-hint">最近 100 条</span>
       </div>
-      <el-table :data="done" size="small" empty-text="暂无已审批记录">
+      <el-table v-loading="loading" :data="done" size="small" empty-text="暂无已审批记录">
         <el-table-column prop="contract_no" label="合同编号" width="160">
           <template #default="{ row }"><span class="mono">{{ row.contract_no }}</span></template>
         </el-table-column>

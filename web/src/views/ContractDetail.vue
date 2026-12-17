@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, openBlob, session } from "../api";
 import { useViewport } from "../viewport";
 import { setTabTitle } from "../tabs";
+import { useRowBusy } from "../asyncTable";
 
 const route = useRoute();
 const router = useRouter();
@@ -19,6 +20,7 @@ const signOpen = ref(false);
 const terminateOpen = ref(false);
 const deleteOpen = ref(false);
 const busy = ref(false);
+const { isBusy, run: runRow } = useRowBusy();
 
 const uploadForm = reactive({ file_category: "attachment", file_type: "main", remark: "" });
 const uploadFiles = ref([]);
@@ -153,8 +155,8 @@ function downloadBodyVersion(row) {
   download(`/contracts/${contractId.value}/files/${row.id}`, row.original_name);
 }
 
-async function load() {
-  loading.value = true;
+async function load({ silent = false } = {}) {
+  if (!silent) loading.value = true;
   try {
     const response = await api.get(`/contracts/${contractId.value}`);
     detail.value = response.data;
@@ -169,7 +171,7 @@ async function load() {
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
   }
 }
 
@@ -271,12 +273,18 @@ async function deleteSupplement(row) {
       `确认删除补充协议「${row.title}」？已应用到主合同的协议不可删除。`,
       "删除补充协议", { type: "warning" }
     );
-    const response = await api.del(`/supplements/${row.id}`);
-    ElMessage.success(response.message);
-    await loadSupplements();
   } catch (error) {
-    if (error !== "cancel" && error?.message) ElMessage.error(error.message);
+    return;
   }
+  await runRow(row, "remove", async () => {
+    try {
+      const response = await api.del(`/supplements/${row.id}`);
+      ElMessage.success(response.message);
+      await loadSupplements();
+    } catch (error) {
+      if (error?.message) ElMessage.error(error.message);
+    }
+  });
 }
 
 async function applySupplement(row) {
@@ -287,12 +295,18 @@ async function applySupplement(row) {
       }将写入主合同，且不可重复应用。确认继续？`,
       "应用补充协议", { type: "warning" }
     );
-    const response = await api.post(`/supplements/${row.id}/apply`, {});
-    ElMessage.success(response.message);
-    await load();
   } catch (error) {
-    if (error !== "cancel" && error?.message) ElMessage.error(error.message);
+    return;
   }
+  await runRow(row, "apply", async () => {
+    try {
+      const response = await api.post(`/supplements/${row.id}/apply`, {});
+      ElMessage.success(response.message);
+      await load({ silent: true });
+    } catch (error) {
+      if (error?.message) ElMessage.error(error.message);
+    }
+  });
 }
 
 function pickSupplementFile(row) {
@@ -307,19 +321,18 @@ async function onSupplementFilePicked(event) {
   if (!file || !row) return;
   const form = new FormData();
   form.append("file", file);
-  busy.value = true;
-  try {
-    const response = await api.upload(
-      `/contracts/${contractId.value}/supplements/${row.id}/attachment`, form
-    );
-    ElMessage.success(response.message);
-    await loadSupplements();
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    busy.value = false;
-    supplementFileTarget.value = null;
-  }
+  supplementFileTarget.value = null;
+  await runRow(row, "upload", async () => {
+    try {
+      const response = await api.upload(
+        `/contracts/${contractId.value}/supplements/${row.id}/attachment`, form
+      );
+      ElMessage.success(response.message);
+      await loadSupplements();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function downloadSupplementFile(row) {
@@ -412,13 +425,15 @@ async function deletePayment(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.del(`/payments/${row.id}`);
-    ElMessage.success(response.message);
-    await loadPayments();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "remove", async () => {
+    try {
+      const response = await api.del(`/payments/${row.id}`);
+      ElMessage.success(response.message);
+      await loadPayments();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function openSettle(row) {
@@ -461,13 +476,15 @@ async function resetPayment(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.post(`/payments/${row.id}/reset`, {});
-    ElMessage.success(response.message);
-    await loadPayments();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "reset", async () => {
+    try {
+      const response = await api.post(`/payments/${row.id}/reset`, {});
+      ElMessage.success(response.message);
+      await loadPayments();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function runAction(path, payload, successMessage) {
@@ -565,13 +582,15 @@ async function removeManager(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.del(`/contracts/${contractId.value}/managers/${row.user_id}`);
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "remove", async () => {
+    try {
+      const response = await api.del(`/contracts/${contractId.value}/managers/${row.user_id}`);
+      ElMessage.success(response.message);
+      await load({ silent: true });
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function syncUploadFiles(_file, fileList) {
@@ -643,13 +662,15 @@ async function doUpload() {
 }
 
 async function setCurrent(row) {
-  try {
-    const response = await api.post(`/contracts/${contractId.value}/files/${row.id}/set-current`, {});
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "current", async () => {
+    try {
+      const response = await api.post(`/contracts/${contractId.value}/files/${row.id}/set-current`, {});
+      ElMessage.success(response.message);
+      await load({ silent: true });
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function deleteFile(row) {
@@ -662,13 +683,15 @@ async function deleteFile(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.del(`/contracts/${contractId.value}/files/${row.id}`);
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "remove", async () => {
+    try {
+      const response = await api.del(`/contracts/${contractId.value}/files/${row.id}`);
+      ElMessage.success(response.message);
+      await load({ silent: true });
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function downloadFile(row) {
@@ -868,7 +891,7 @@ onMounted(load);
                   </el-table-column>
                   <el-table-column label="操作" width="70" align="right">
                     <template #default="{ row }">
-                      <el-button v-if="permissions.can_grant" link type="danger" @click="removeManager(row)">移除</el-button>
+                      <el-button v-if="permissions.can_grant" link type="danger" :loading="isBusy(row, 'remove')" @click="removeManager(row)">移除</el-button>
                       <span v-else class="tool-hint">-</span>
                     </template>
                   </el-table-column>
@@ -964,9 +987,9 @@ onMounted(load);
                 <template #default="{ row }">
                   <template v-if="paymentPermission">
                     <el-button v-if="row.outstanding > 0" link type="primary" @click="openSettle(row)">登记</el-button>
-                    <el-button v-if="row.paid_amount > 0" link @click="resetPayment(row)">清除</el-button>
-                    <el-button link type="primary" @click="openPaymentEdit(row)">编辑</el-button>
-                    <el-button link type="danger" @click="deletePayment(row)">删除</el-button>
+                    <el-button v-if="row.paid_amount > 0" link :loading="isBusy(row, 'reset')" :disabled="isBusy(row)" @click="resetPayment(row)">清除</el-button>
+                    <el-button link type="primary" :disabled="isBusy(row)" @click="openPaymentEdit(row)">编辑</el-button>
+                    <el-button link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row)" @click="deletePayment(row)">删除</el-button>
                   </template>
                   <span v-else class="tool-hint">-</span>
                 </template>
@@ -1055,17 +1078,17 @@ onMounted(load);
                   <el-button v-if="row.attachment" link type="primary" @click="downloadSupplementFile(row)">
                     {{ row.attachment.original_name }}
                   </el-button>
-                  <el-button v-else-if="supplementPermission" link @click="pickSupplementFile(row)">上传</el-button>
+                  <el-button v-else-if="supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">上传</el-button>
                   <span v-else class="tool-hint">-</span>
                 </template>
               </el-table-column>
               <el-table-column label="操作" width="200" align="right">
                 <template #default="{ row }">
                   <template v-if="supplementPermission">
-                    <el-button v-if="!row.is_applied && row.status === 'effective'" link type="primary" @click="applySupplement(row)">应用</el-button>
-                    <el-button v-if="row.attachment && supplementPermission" link @click="pickSupplementFile(row)">替换</el-button>
-                    <el-button v-if="!row.is_applied" link type="primary" @click="openSupplementEdit(row)">编辑</el-button>
-                    <el-button v-if="!row.is_applied" link type="danger" @click="deleteSupplement(row)">删除</el-button>
+                    <el-button v-if="!row.is_applied && row.status === 'effective'" link type="primary" :loading="isBusy(row, 'apply')" :disabled="isBusy(row)" @click="applySupplement(row)">应用</el-button>
+                    <el-button v-if="row.attachment && supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">替换</el-button>
+                    <el-button v-if="!row.is_applied" link type="primary" :disabled="isBusy(row)" @click="openSupplementEdit(row)">编辑</el-button>
+                    <el-button v-if="!row.is_applied" link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row)" @click="deleteSupplement(row)">删除</el-button>
                     <span v-if="row.is_applied" class="tool-hint">已锁定</span>
                   </template>
                   <span v-else class="tool-hint">-</span>
@@ -1139,12 +1162,16 @@ onMounted(load);
                   v-if="row.file_category === 'sealed_scan' && !row.is_current && permissions.editable"
                   link
                   type="primary"
+                  :loading="isBusy(row, 'current')"
+                  :disabled="isBusy(row)"
                   @click="setCurrent(row)"
                 >设为当前</el-button>
                 <el-button
                   v-if="permissions.editable && (permissions.privileged || row.uploaded_by === session.user.id)"
                   link
                   type="danger"
+                  :loading="isBusy(row, 'remove')"
+                  :disabled="isBusy(row)"
                   @click="deleteFile(row)"
                 >删除</el-button>
               </template>

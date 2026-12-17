@@ -1,12 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const rows = ref([]);
+const { isBusy, run: runRow } = useRowBusy();
 const unassigned = ref({ total: 0, amount_sum: 0 });
 const allGroups = ref([]);
 
@@ -22,19 +23,13 @@ const migrateTo = ref("");
 
 const canManage = computed(() => session.meta?.permissions?.can_manage_groups);
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get("/groups");
-    rows.value = response.data.items;
-    unassigned.value = response.data.unassigned;
-    allGroups.value = response.data.all_groups;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get("/groups");
+  if (isStale()) return;
+  rows.value = response.data.items;
+  unassigned.value = response.data.unassigned;
+  allGroups.value = response.data.all_groups;
+});
 
 function openCreate() {
   dialogMode.value = "create";
@@ -44,23 +39,25 @@ function openCreate() {
 }
 
 async function openEdit(row) {
-  dialogMode.value = "edit";
-  try {
-    const response = await api.get(`/groups/${row.id}`);
-    const group = response.data.group;
-    Object.assign(form, {
-      id: group.id,
-      name: group.name,
-      description: group.description || "",
-      is_active: Boolean(group.is_active),
-      sort_order: group.sort_order || 0,
-      sync_contracts: false,
-    });
-    linked.value = response.data.linked;
-    dialogOpen.value = true;
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "edit", async () => {
+    try {
+      const response = await api.get(`/groups/${row.id}`);
+      const group = response.data.group;
+      dialogMode.value = "edit";
+      Object.assign(form, {
+        id: group.id,
+        name: group.name,
+        description: group.description || "",
+        is_active: Boolean(group.is_active),
+        sort_order: group.sort_order || 0,
+        sync_contracts: false,
+      });
+      linked.value = response.data.linked;
+      dialogOpen.value = true;
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function save() {
@@ -82,7 +79,7 @@ async function save() {
       : await api.put(`/groups/${form.id}`, payload);
     ElMessage.success(response.message);
     dialogOpen.value = false;
-    await load();
+    refresh();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -91,13 +88,16 @@ async function save() {
 }
 
 async function toggle(row) {
-  try {
-    const response = await api.post(`/groups/${row.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "toggle", async () => {
+    try {
+      const response = await api.post(`/groups/${row.id}/toggle`, {});
+      row.is_active = response.data?.is_active ?? !row.is_active;
+      ElMessage.success(response.message);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function openDelete(row) {
@@ -117,21 +117,22 @@ async function confirmDelete() {
     const response = await api.del(`/groups/${deleting.value.id}`, { migrate_to: migrateTo.value });
     ElMessage.success(response.message);
     deleteOpen.value = false;
-    await load();
+    const removedId = deleting.value.id;
+    rows.value = rows.value.filter((item) => item.id !== removedId);
+    refresh();
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
     busy.value = false;
   }
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button @click="router.push('/groups/summary')"><el-icon><DataAnalysis /></el-icon>分组汇总</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建分组</el-button>
       </div>
@@ -169,7 +170,7 @@ onMounted(load);
         <span class="panel-title"><el-icon><Collection /></el-icon>分组列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个分组</span>
       </div>
-      <el-table :data="rows" empty-text="暂无分组">
+      <el-table v-loading="loading" :data="rows" empty-text="暂无分组">
         <el-table-column label="分组名称" min-width="160">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
@@ -197,9 +198,9 @@ onMounted(load);
           <template #default="{ row }">
             <el-button link type="primary" @click="router.push({ path: '/contracts', query: { group_name: row.name } })">查看</el-button>
             <template v-if="canManage">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
-              <el-button link type="danger" @click="openDelete(row)">删除</el-button>
+              <el-button link type="primary" :loading="isBusy(row, 'edit')" @click="openEdit(row)">编辑</el-button>
+              <el-button link :loading="isBusy(row, 'toggle')" :disabled="isBusy(row, 'edit') || isBusy(row, 'toggle')" @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+              <el-button link type="danger" :disabled="isBusy(row)" @click="openDelete(row)">删除</el-button>
             </template>
           </template>
         </el-table-column>

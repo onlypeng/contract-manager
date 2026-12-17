@@ -1,12 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const rows = ref([]);
+const { isBusy, run: runRow } = useRowBusy();
 const options = ref({ contract_types: [], departments: [], roles: [] });
 const dialogOpen = ref(false);
 const busy = ref(false);
@@ -16,18 +17,12 @@ const types = computed(() => options.value.contract_types || []);
 const perms = computed(() => session.meta?.permissions || {});
 const canManageFlows = computed(() => Boolean(perms.value.can_manage_flows));
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get("/flows");
-    rows.value = response.data.items;
-    options.value = response.data.options;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get("/flows");
+  if (isStale()) return;
+  rows.value = response.data.items;
+  options.value = response.data.options;
+});
 
 function openCreate() {
   Object.assign(form, { name: "", contract_type: "", description: "" });
@@ -57,13 +52,16 @@ async function save() {
 }
 
 async function toggle(row) {
-  try {
-    const response = await api.post(`/flows/${row.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "toggle", async () => {
+    try {
+      const response = await api.post(`/flows/${row.id}/toggle`, {});
+      row.is_active = response.data?.is_active ?? !row.is_active;
+      ElMessage.success(response.message);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function remove(row) {
@@ -76,22 +74,24 @@ async function remove(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.del(`/flows/${row.id}`);
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "remove", async () => {
+    try {
+      const response = await api.del(`/flows/${row.id}`);
+      ElMessage.success(response.message);
+      rows.value = rows.value.filter((item) => item.id !== row.id);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManageFlows" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建流程</el-button>
       </div>
     </div>
@@ -103,7 +103,7 @@ onMounted(load);
         <span class="panel-title"><el-icon><Share /></el-icon>流程列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个流程</span>
       </div>
-      <el-table :data="rows" empty-text="暂无流程">
+      <el-table v-loading="loading" :data="rows" empty-text="暂无流程">
         <el-table-column prop="name" label="流程名称" min-width="170">
           <template #default="{ row }"><strong>{{ row.name }}</strong></template>
         </el-table-column>
@@ -134,8 +134,8 @@ onMounted(load);
           <template #default="{ row }">
             <el-button link type="primary" @click="router.push(`/admin/flows/${row.id}`)">{{ canManageFlows ? "设计流程" : "查看流程" }}</el-button>
             <template v-if="canManageFlows">
-              <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
-              <el-button link type="danger" @click="remove(row)">删除</el-button>
+              <el-button link :loading="isBusy(row, 'toggle')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'remove')" @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+              <el-button link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'remove')" @click="remove(row)">删除</el-button>
             </template>
           </template>
         </el-table-column>

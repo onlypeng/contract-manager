@@ -1,10 +1,12 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 
-const loading = ref(false);
 const perms = computed(() => session.meta?.permissions || {});
+const { isBusy, run: runRow } = useRowBusy();
+const typeBusy = ref("");
 const canManageDicts = computed(() => Boolean(perms.value.can_manage_dicts));
 const types = ref([]);
 const grouped = ref({});
@@ -48,21 +50,15 @@ const currentEntries = computed(() =>
   selectedCode.value ? grouped.value[selectedCode.value] || [] : []
 );
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get("/dictionaries");
-    types.value = response.data.types;
-    grouped.value = response.data.grouped;
-    if (!types.value.some((item) => item.code === selectedCode.value)) {
-      selectedCode.value = types.value[0]?.code || "";
-    }
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get("/dictionaries");
+  if (isStale()) return;
+  types.value = response.data.types;
+  grouped.value = response.data.grouped;
+  if (!types.value.some((item) => item.code === selectedCode.value)) {
+    selectedCode.value = types.value[0]?.code || "";
   }
-}
+});
 
 function selectType(code) {
   selectedCode.value = code;
@@ -100,7 +96,7 @@ async function saveType() {
     ElMessage.success(response.message);
     typeOpen.value = false;
     if (typeMode.value === "create") selectedCode.value = payload.code;
-    await load();
+    refresh();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -118,13 +114,16 @@ async function deleteType(type) {
   } catch (error) {
     return;
   }
+  typeBusy.value = type.code;
   try {
     const response = await api.del(`/dictionaries/types/${type.code}`);
     ElMessage.success(response.message);
     if (selectedCode.value === type.code) selectedCode.value = "";
-    await load();
+    refresh();
   } catch (error) {
     ElMessage.error(error.message);
+  } finally {
+    typeBusy.value = "";
   }
 }
 
@@ -177,7 +176,7 @@ async function saveEntry() {
       : await api.put(`/dictionaries/entries/${entryForm.id}`, payload);
     ElMessage.success(response.message);
     entryOpen.value = false;
-    await load();
+    refresh();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -186,13 +185,16 @@ async function saveEntry() {
 }
 
 async function toggleEntry(entry) {
-  try {
-    const response = await api.post(`/dictionaries/entries/${entry.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(entry, "toggle", async () => {
+    try {
+      const response = await api.post(`/dictionaries/entries/${entry.id}/toggle`, {});
+      entry.is_active = response.data?.is_active ?? !entry.is_active;
+      ElMessage.success(response.message);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function deleteEntry(entry) {
@@ -205,22 +207,27 @@ async function deleteEntry(entry) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.del(`/dictionaries/entries/${entry.id}`);
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(entry, "remove", async () => {
+    try {
+      const response = await api.del(`/dictionaries/entries/${entry.id}`);
+      ElMessage.success(response.message);
+      const code = entry.type_code || selectedCode.value;
+      if (grouped.value[code]) {
+        grouped.value[code] = grouped.value[code].filter((item) => item.id !== entry.id);
+      }
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManageDicts" type="primary" @click="openTypeCreate"><el-icon><Collection /></el-icon>新建类型</el-button>
       </div>
     </div>
@@ -304,6 +311,7 @@ onMounted(load);
                 size="small"
                 type="danger"
                 plain
+                :loading="typeBusy === currentType.code"
                 @click="deleteType(currentType)"
               >删除类型</el-button>
             </div>
@@ -316,7 +324,7 @@ onMounted(load);
             系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）。
           </div>
 
-          <el-table :data="currentEntries" size="small" empty-text="该类型暂无选项">
+          <el-table v-loading="loading" :data="currentEntries" size="small" empty-text="该类型暂无选项">
             <el-table-column label="显示名称" min-width="150">
               <template #default="{ row }"><strong>{{ row.label }}</strong></template>
             </el-table-column>
@@ -344,9 +352,9 @@ onMounted(load);
             <el-table-column label="操作" width="158" align="right">
               <template #default="{ row }">
                 <template v-if="canManageDicts">
-                  <el-button link type="primary" @click="openEntryEdit(currentType, row)">编辑</el-button>
-                  <el-button link @click="toggleEntry(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
-                  <el-button link type="danger" @click="deleteEntry(row)">删除</el-button>
+                  <el-button link type="primary" :disabled="isBusy(row)" @click="openEntryEdit(currentType, row)">编辑</el-button>
+                  <el-button link :loading="isBusy(row, 'toggle')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'remove')" @click="toggleEntry(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+                  <el-button link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'remove')" @click="deleteEntry(row)">删除</el-button>
                 </template>
               </template>
             </el-table-column>

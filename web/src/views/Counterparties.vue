@@ -1,14 +1,30 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session, loadBootstrap } from "../api";
 import { firstFieldError } from "../validators";
+import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const rows = ref([]);
 const keyword = ref("");
+const { isBusy, run: runRow } = useRowBusy();
+
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get(`/counterparties?keyword=${encodeURIComponent(keyword.value)}`);
+  if (isStale()) return;
+  rows.value = response.data.items;
+});
+
+const debouncedSearch = useDebounced(() => reload(), 350);
+function onKeywordInput() {
+  debouncedSearch.run();
+}
+function reloadNow() {
+  debouncedSearch.cancel();
+  reload();
+}
 
 const dialogOpen = ref(false);
 const dialogMode = ref("create");
@@ -37,18 +53,6 @@ const categoryOptions = computed(() => {
 });
 const otherOptions = computed(() => rows.value.filter((r) => r.id !== deleting.value?.id));
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get(`/counterparties?keyword=${encodeURIComponent(keyword.value)}`);
-    rows.value = response.data.items;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
-
 function openCreate() {
   dialogMode.value = "create";
   Object.assign(form, {
@@ -62,23 +66,25 @@ function openCreate() {
 }
 
 async function openEdit(row) {
-  dialogMode.value = "edit";
-  try {
-    const response = await api.get(`/counterparties/${row.id}`);
-    const cp = response.data.counterparty;
-    Object.assign(form, {
-      id: cp.id, name: cp.name, category: cp.category || "",
-      contact_person: cp.contact_person || "", contact_phone: cp.contact_phone || "",
-      email: cp.email || "", address: cp.address || "", tax_no: cp.tax_no || "",
-      bank_name: cp.bank_name || "", bank_account: cp.bank_account || "",
-      remark: cp.remark || "",
-      is_active: Boolean(cp.is_active), sync_contracts: false,
-    });
-    references.value = response.data.references;
-    dialogOpen.value = true;
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "edit", async () => {
+    try {
+      const response = await api.get(`/counterparties/${row.id}`);
+      const cp = response.data.counterparty;
+      dialogMode.value = "edit";
+      Object.assign(form, {
+        id: cp.id, name: cp.name, category: cp.category || "",
+        contact_person: cp.contact_person || "", contact_phone: cp.contact_phone || "",
+        email: cp.email || "", address: cp.address || "", tax_no: cp.tax_no || "",
+        bank_name: cp.bank_name || "", bank_account: cp.bank_account || "",
+        remark: cp.remark || "",
+        is_active: Boolean(cp.is_active), sync_contracts: false,
+      });
+      references.value = response.data.references;
+      dialogOpen.value = true;
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function save() {
@@ -105,7 +111,8 @@ async function save() {
       : await api.put(`/counterparties/${form.id}`, payload);
     ElMessage.success(response.message);
     dialogOpen.value = false;
-    await Promise.all([load(), loadBootstrap(true)]);
+    refresh();
+    loadBootstrap(true);
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -114,13 +121,17 @@ async function save() {
 }
 
 async function toggle(row) {
-  try {
-    const response = await api.post(`/counterparties/${row.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await Promise.all([load(), loadBootstrap(true)]);
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "toggle", async () => {
+    try {
+      const response = await api.post(`/counterparties/${row.id}/toggle`, {});
+      row.is_active = response.data?.is_active ?? !row.is_active;
+      ElMessage.success(response.message);
+      refresh();
+      loadBootstrap(true);
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function openDelete(row) {
@@ -140,23 +151,23 @@ async function confirmDelete() {
     const response = await api.del(`/counterparties/${deleting.value.id}`, { migrate_to: migrateTo.value });
     ElMessage.success(response.message);
     deleteOpen.value = false;
-    await Promise.all([load(), loadBootstrap(true)]);
+    rows.value = rows.value.filter((item) => item.id !== deleting.value.id);
+    refresh();
+    loadBootstrap(true);
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
     busy.value = false;
   }
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
-        <el-input v-model="keyword" clearable placeholder="搜索名称 / 联系人 / 税号" style="width: 240px" @keyup.enter="load" @clear="load" />
-        <el-button @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
+        <el-input v-model="keyword" clearable placeholder="搜索名称 / 联系人 / 税号" style="width: 240px" @input="onKeywordInput" @keyup.enter="reloadNow" @clear="reloadNow" />
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建相对方</el-button>
       </div>
     </div>
@@ -193,7 +204,7 @@ onMounted(load);
         <span class="panel-title"><el-icon><OfficeBuilding /></el-icon>相对方列表</span>
         <span class="tool-hint">共 {{ rows.length }} 条</span>
       </div>
-      <el-table :data="rows" empty-text="暂无相对方，可从历史合同导入或手动新建">
+      <el-table v-loading="loading" :data="rows" empty-text="暂无相对方，可从历史合同导入或手动新建">
         <el-table-column label="名称" min-width="180">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
@@ -224,9 +235,9 @@ onMounted(load);
           <template #default="{ row }">
             <el-button link type="primary" @click="router.push({ path: '/contracts', query: { keyword: row.name } })">查看合同</el-button>
             <template v-if="canManage">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
-              <el-button link type="danger" @click="openDelete(row)">删除</el-button>
+              <el-button link type="primary" :loading="isBusy(row, 'edit')" @click="openEdit(row)">编辑</el-button>
+              <el-button link :loading="isBusy(row, 'toggle')" :disabled="isBusy(row, 'edit') || isBusy(row, 'toggle')" @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+              <el-button link type="danger" :disabled="isBusy(row)" @click="openDelete(row)">删除</el-button>
             </template>
           </template>
         </el-table-column>

@@ -1,13 +1,14 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import PermissionPicker from "../components/PermissionPicker.vue";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const rows = ref([]);
+const { isBusy, run: runRow } = useRowBusy();
 const choices = ref([]);
 const users = ref([]);
 
@@ -33,19 +34,13 @@ const totalRefs = computed(() => {
   return (refs.children || 0) + (refs.users || 0) + (refs.contracts || 0) + (refs.flow_nodes || 0);
 });
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get("/departments");
-    rows.value = response.data.items;
-    choices.value = response.data.choices;
-    users.value = response.data.users;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get("/departments");
+  if (isStale()) return;
+  rows.value = response.data.items;
+  choices.value = response.data.choices;
+  users.value = response.data.users;
+});
 
 function openCreate() {
   dialogMode.value = "create";
@@ -97,7 +92,7 @@ async function save() {
       : await api.put(`/departments/${form.id}`, payload);
     ElMessage.success(response.message);
     dialogOpen.value = false;
-    await load();
+    refresh();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -117,26 +112,31 @@ async function toggle(row) {
   } catch (error) {
     return;
   }
-  try {
-    const response = await api.post(`/departments/${row.id}/toggle`, {});
-    ElMessage.success(response.message);
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  }
+  await runRow(row, "toggle", async () => {
+    try {
+      const response = await api.post(`/departments/${row.id}/toggle`, {});
+      row.is_active = response.data?.is_active ?? !row.is_active;
+      ElMessage.success(response.message);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 async function openDelete(row) {
-  deleting.value = row;
-  migrateTo.value = "";
-  try {
-    const response = await api.get(`/departments/${row.id}`);
-    references.value = response.data.references;
-    choices.value = response.data.choices;
-  } catch (error) {
-    references.value = { children: 0, users: row.user_count || 0, contracts: row.contract_count || 0, flow_nodes: 0 };
-  }
-  deleteOpen.value = true;
+  await runRow(row, "delete", async () => {
+    deleting.value = row;
+    migrateTo.value = "";
+    try {
+      const response = await api.get(`/departments/${row.id}`);
+      references.value = response.data.references;
+      choices.value = response.data.choices;
+    } catch (error) {
+      references.value = { children: 0, users: row.user_count || 0, contracts: row.contract_count || 0, flow_nodes: 0 };
+    }
+    deleteOpen.value = true;
+  });
 }
 
 async function confirmDelete() {
@@ -150,21 +150,22 @@ async function confirmDelete() {
     const response = await api.del(`/departments/${deleting.value.id}`, { migrate_to: migrateTo.value });
     ElMessage.success(response.message);
     deleteOpen.value = false;
-    await load();
+    const removedId = deleting.value.id;
+    rows.value = rows.value.filter((item) => item.id !== removedId);
+    refresh();
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
     busy.value = false;
   }
 }
-
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建部门</el-button>
       </div>
     </div>
@@ -176,7 +177,7 @@ onMounted(load);
         <span class="panel-title"><el-icon><OfficeBuilding /></el-icon>部门列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个部门</span>
       </div>
-      <el-table :data="rows" empty-text="暂无部门">
+      <el-table v-loading="loading" :data="rows" empty-text="暂无部门">
         <el-table-column label="部门名称" min-width="180">
           <template #default="{ row }">
             <span :style="{ paddingLeft: (row.depth || 0) * 18 + 'px' }">
@@ -225,9 +226,9 @@ onMounted(load);
         </el-table-column>
         <el-table-column v-if="canManage" label="操作" width="190" align="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
-            <el-button link type="danger" @click="openDelete(row)">删除</el-button>
+            <el-button link type="primary" :disabled="isBusy(row)" @click="openEdit(row)">编辑</el-button>
+            <el-button link :loading="isBusy(row, 'toggle')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'delete')" @click="toggle(row)">{{ row.is_active ? "停用" : "启用" }}</el-button>
+            <el-button link type="danger" :loading="isBusy(row, 'delete')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'delete')" @click="openDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>

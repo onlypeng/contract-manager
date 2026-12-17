@@ -1,13 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, session } from "../api";
+import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
 const route = useRoute();
 
-const loading = ref(false);
 const rows = ref([]);
 const total = ref(0);
 const totalPages = ref(1);
@@ -50,7 +50,7 @@ const perms = computed(() => meta.value.permissions || {});
 const SOURCE_VALUES = ["internal", "external", "signed"];
 const initialSource = (route.query.source || "").toString();
 const signedSummary = ref({ total: 0, active: 0, archived: 0, expiring: 0, amount_total: 0 });
-const busyId = ref(null);
+const { isBusy, run: runRow } = useRowBusy();
 
 const filters = reactive({
   keyword: "",
@@ -125,33 +125,37 @@ function params(extra = {}) {
   return query;
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    const query = new URLSearchParams(params()).toString();
-    const response = await api.get(`/contracts?${query}`);
-    rows.value = response.data.items;
-    total.value = response.data.total;
-    totalPages.value = response.data.total_pages;
-    if (filters.source === "signed") {
-      try {
-        const summaryResponse = await api.get("/contracts/signed/summary");
-        signedSummary.value = summaryResponse.data || signedSummary.value;
-      } catch (error) {
-        // The overview strip is supplementary; keep the list even if it fails.
-      }
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const query = new URLSearchParams(params()).toString();
+  const response = await api.get(`/contracts?${query}`);
+  if (isStale()) return;
+  rows.value = response.data.items;
+  total.value = response.data.total;
+  totalPages.value = response.data.total_pages;
+  if (filters.source === "signed") {
+    try {
+      const summaryResponse = await api.get("/contracts/signed/summary");
+      if (!isStale()) signedSummary.value = summaryResponse.data || signedSummary.value;
+    } catch (error) {
+      // The overview strip is supplementary; keep the list even if it fails.
     }
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
   }
+});
+
+const debouncedSearch = useDebounced(() => {
+  page.value = 1;
+  reload();
+}, 350);
+
+function onKeywordInput() {
+  debouncedSearch.run();
 }
 
 function applyFilters() {
+  debouncedSearch.cancel();
   page.value = 1;
   filterOpen.value = false;
-  load();
+  reload();
 }
 
 function syncSourceQuery() {
@@ -167,7 +171,7 @@ function syncSourceQuery() {
 function onSourceChange() {
   page.value = 1;
   syncSourceQuery();
-  load();
+  reload();
 }
 
 function resetFilters() {
@@ -185,19 +189,19 @@ function resetFilters() {
   });
   page.value = 1;
   syncSourceQuery();
-  load();
+  reload();
 }
 
 function removeChip(key) {
   filters[key] = key === "sort" ? "updated_desc" : "";
   page.value = 1;
   if (key === "source") syncSourceQuery();
-  load();
+  reload();
 }
 
 function changePage(value) {
   page.value = value;
-  load();
+  reload();
 }
 
 function formatAmount(value) {
@@ -225,16 +229,16 @@ async function archiveContract(row) {
   } catch (error) {
     return;
   }
-  busyId.value = row.id;
-  try {
-    const response = await api.post(`/contracts/${row.id}/archive`, {});
-    ElMessage.success(response.message || "合同已归档。");
-    await load();
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    busyId.value = null;
-  }
+  await runRow(row, "archive", async () => {
+    try {
+      const response = await api.post(`/contracts/${row.id}/archive`, {});
+      ElMessage.success(response.message || "合同已归档。");
+      row.status = "archived";
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 
 function exportExcel() {
@@ -278,7 +282,7 @@ async function submitImport() {
     }
     importResult.value = response.data;
     ElMessage.success(response.message);
-    if (response.data.created > 0) await load();
+    if (response.data.created > 0) refresh();
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -294,12 +298,11 @@ watch(
     if (next !== filters.source) {
       filters.source = next;
       page.value = 1;
-      load();
+      reload();
     }
   }
 );
 
-onMounted(load);
 </script>
 
 <template>
@@ -330,6 +333,7 @@ onMounted(load);
         placeholder="搜索合同编号 / 标题 / 相对方 / 正文内容"
         clearable
         class="filter-search"
+        @input="onKeywordInput"
         @keyup.enter="applyFilters"
         @clear="applyFilters"
       >
@@ -354,6 +358,9 @@ onMounted(load);
 
       <el-button v-if="chips.length" text @click="resetFilters">
         <el-icon><RefreshLeft /></el-icon>重置
+      </el-button>
+      <el-button :loading="refreshing" title="刷新当前列表" @click="refresh">
+        <el-icon><Refresh /></el-icon>刷新
       </el-button>
     </div>
 
@@ -466,7 +473,7 @@ onMounted(load);
               v-if="canSignedArchive(row)"
               link
               type="success"
-              :loading="busyId === row.id"
+              :loading="isBusy(row, 'archive')"
               @click="archiveContract(row)"
             >
               归档

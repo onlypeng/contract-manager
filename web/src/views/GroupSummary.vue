@@ -1,11 +1,10 @@
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
 import { api, session } from "../api";
+import { useTableLoader } from "../asyncTable";
 
 const router = useRouter();
-const loading = ref(false);
 const items = ref([]);
 
 const totals = computed(() =>
@@ -22,17 +21,11 @@ const totals = computed(() =>
 
 const canManage = computed(() => session.meta?.permissions?.can_manage_groups);
 
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get("/contracts/group-summary");
-    items.value = response.data.items;
-  } catch (error) {
-    ElMessage.error(error.message);
-  } finally {
-    loading.value = false;
-  }
-}
+const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
+  const response = await api.get("/contracts/group-summary");
+  if (isStale()) return;
+  items.value = response.data.items;
+});
 
 function openGroup(item) {
   if (item.group_label === "未分组") {
@@ -42,13 +35,13 @@ function openGroup(item) {
   }
 }
 
-onMounted(load);
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" @click="router.push('/groups')"><el-icon><Setting /></el-icon>分组维护</el-button>
       </div>
     </div>
@@ -85,7 +78,7 @@ onMounted(load);
         <span class="panel-title"><el-icon><DataAnalysis /></el-icon>分组明细</span>
         <span class="tool-hint">点击行查看该分组的合同</span>
       </div>
-      <el-table :data="items" empty-text="暂无分组" @row-click="openGroup">
+      <el-table v-loading="loading" :data="items" empty-text="暂无分组" @row-click="openGroup">
         <el-table-column prop="group_label" label="分组" min-width="180">
           <template #default="{ row }">
             <strong>{{ row.group_label }}</strong>
