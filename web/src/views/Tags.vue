@@ -10,6 +10,7 @@ const rows = ref([]);
 const totalLinks = ref(0);
 const groupNames = ref([]);
 const groupFilter = ref("");
+const groupOptions = ref([]); // { name, is_active } from the group master
 
 const dialogOpen = ref(false);
 const dialogMode = ref("create");
@@ -40,14 +41,18 @@ const visibleRows = computed(() =>
 async function load() {
   loading.value = true;
   try {
-    const response = await api.get("/tags");
-    rows.value = response.data.items;
-    totalLinks.value = response.data.total_links || 0;
-    // Use the group master list, not only groups that already have tags —
-    // otherwise a newly created group stays invisible until a tag uses it.
-    const fromMaster = (session.meta?.groups || []).map((group) => group.name);
-    const fromTags = (response.data.groups || []).map((group) => group.name);
-    groupNames.value = [...new Set([...fromMaster, ...fromTags].filter(Boolean))];
+    const [tagResponse, groupResponse] = await Promise.all([
+      api.get("/tags"),
+      api.get("/groups"),
+    ]);
+    rows.value = tagResponse.data.items;
+    totalLinks.value = tagResponse.data.total_links || 0;
+    // Tag groups come from the group master (分组管理), never free text.
+    groupOptions.value = (groupResponse.data.items || []).map((group) => ({
+      name: group.name,
+      is_active: Boolean(group.is_active),
+    }));
+    groupNames.value = groupOptions.value.map((group) => group.name);
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -60,7 +65,7 @@ function openCreate() {
   Object.assign(form, {
     id: null,
     name: "",
-    group_name: groupFilter.value || "",
+    group_name: groupFilter.value === "__none__" ? "" : (groupFilter.value || ""),
     description: "",
     is_active: true,
     sort_order: rows.value.length,
@@ -193,7 +198,7 @@ onMounted(load);
     <div class="panel">
       <div class="panel-head">
         <span class="panel-title"><el-icon><PriceTag /></el-icon>标签列表</span>
-        <span class="tool-hint">标签可按分组归类展示；分组只用于标签归类，与合同的「分组」相互独立</span>
+        <span class="tool-hint">标签分组取自「分组管理」中的分组，选择后可按合同分组联动展示对应标签</span>
         <el-select
           v-model="groupFilter"
           clearable
@@ -249,14 +254,19 @@ onMounted(load);
           <el-select
             v-model="form.group_name"
             filterable
-            allow-create
-            default-first-option
             clearable
-            placeholder="可选，例如：固废种类 / 业务分类"
+            placeholder="可选，从「分组管理」中已有的分组选择"
             style="width: 100%"
           >
-            <el-option v-for="name in groupNames" :key="name" :label="name" :value="name" />
+            <el-option
+              v-for="group in groupOptions"
+              :key="group.name"
+              :label="group.is_active ? group.name : `${group.name}（已停用）`"
+              :value="group.name"
+              :disabled="!group.is_active && form.group_name !== group.name"
+            />
           </el-select>
+          <div class="tool-hint" style="margin-top: 4px">分组统一管理，如需新增请先到「分组管理」创建。</div>
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选，方便识别用途" />

@@ -25,6 +25,20 @@ def _validate_payload(db, payload, tag_id=None):
         errors.append("标签名称已存在，请换一个名称。")
     if len(group_name) > 50:
         errors.append("标签分组名称不能超过 50 个字符。")
+    if group_name:
+        # A tag group must come from the group master so it stays consistent
+        # with the contract group selector. Allow an unchanged legacy value so
+        # historical tags remain editable before the group migration runs.
+        current = ""
+        if tag_id is not None:
+            existing = db.execute(
+                "SELECT group_name FROM contract_tag_master WHERE id = ?", (tag_id,)
+            ).fetchone()
+            current = (existing["group_name"] or "").strip() if existing else ""
+        if group_name != current and not db.execute(
+            "SELECT 1 FROM contract_group WHERE name = ?", (group_name,)
+        ).fetchone():
+            errors.append("标签分组必须来自「分组管理」中已有的分组，请先在分组管理中创建。")
     return name, group_name, errors
 
 

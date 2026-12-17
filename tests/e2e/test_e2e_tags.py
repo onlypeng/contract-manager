@@ -78,6 +78,17 @@ check("tags removed from data dictionary", "contract_tag" not in boot["dicts"]
       and "waste_type" not in boot["dicts"])
 
 # --- tag CRUD + validation ---
+# Tag groups must come from the group master (分组管理).
+r = client.post("/api/groups", headers=H, json={"name": "业务分类"})
+check("create group for tag grouping", r.status_code == 200)
+r = client.post("/api/tags", headers=H, json={
+    "name": "临时越权分组标签", "group_name": "未登记的分组",
+})
+check("tag group outside master rejected", r.status_code == 422
+      and "分组管理" in str(jr(r)))
+boot2 = jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {}
+check("seeded tag group promoted to group master",
+      "固废种类" in {g["name"] for g in boot2.get("groups", [])})
 r = client.post("/api/tags", headers=H, json={
     "name": "年度框架", "group_name": "业务分类", "description": "年度框架合同",
     "sort_order": 30, "is_active": True,

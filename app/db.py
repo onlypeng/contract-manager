@@ -588,6 +588,27 @@ def _seed_contract_tags(conn, now):
         )
 
 
+def _sync_tag_groups(conn, now):
+    """Promote every tag group name into the group master.
+
+    Tag groups and contract groups share one list so a contract's selected
+    group can drive its tag selector. Historical free-text tag groups are
+    imported once (INSERT OR IGNORE) and then become selectable everywhere.
+    """
+    for row in conn.execute(
+        """SELECT DISTINCT TRIM(group_name) AS name
+             FROM contract_tag_master
+            WHERE group_name IS NOT NULL AND TRIM(group_name) != ''
+              AND TRIM(group_name) != '未分组'"""
+    ).fetchall():
+        conn.execute(
+            """INSERT OR IGNORE INTO contract_group
+                 (name, description, is_active, sort_order, created_at, updated_at)
+               VALUES (?, NULL, 1, 0, ?, ?)""",
+            (row["name"], now, now),
+        )
+
+
 def _migrate_system_config(conn, now):
     """Create the unified 系统配置 dictionary type and fold old entries in."""
     from .system_config import DEFAULT_SYSTEM_CONFIG, SYSTEM_CONFIG_TYPE
@@ -1179,6 +1200,7 @@ def init_db(app=None):
         _seed_dictionaries(conn, imported_at)
         _migrate_system_config(conn, imported_at)
         _seed_contract_tags(conn, imported_at)
+        _sync_tag_groups(conn, imported_at)
         _seed_system_admin_position(conn, imported_at)
         conn.commit()
     finally:
