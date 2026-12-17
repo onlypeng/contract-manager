@@ -238,6 +238,16 @@ function runTabMenuCommand(command) {
             <span class="brand-sub">CONTRACT HUB</span>
           </span>
         </div>
+        <button
+          v-if="isMobile && !collapsed"
+          type="button"
+          class="header-mobile-toggle"
+          title="收起导航"
+          aria-label="收起导航"
+          @click="toggleAside"
+        >
+          <el-icon><DArrowLeft /></el-icon>
+        </button>
         <div class="header-titles">
           <div class="header-title">{{ pageTitle }}</div>
           <div class="header-crumb">合同全生命周期管理</div>
@@ -448,6 +458,30 @@ function runTabMenuCommand(command) {
 </template>
 
 <style scoped>
+.header-mobile-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--app-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.header-mobile-toggle .el-icon { font-size: 16px; }
+.header-mobile-toggle:hover {
+  color: var(--app-primary);
+  border-color: var(--app-primary);
+  background: #f5f5ff;
+}
+.header-mobile-toggle:focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 2px;
+}
 .user-chip {
   display: inline-flex;
   align-items: center;
