@@ -11,6 +11,7 @@ const saving = ref(false);
 const meta = computed(() => session.meta || {});
 const types = computed(() => (meta.value.dicts?.contract_type || []).filter((t) => t.is_active !== false));
 const currencies = computed(() => meta.value.dicts?.currency || []);
+const wasteOptions = computed(() => meta.value.dicts?.waste_type || []);
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
 const departments = computed(() => meta.value.departments || []);
@@ -28,6 +29,7 @@ const form = reactive({
   group_name: "",
   signer: "",
   remark: "",
+  waste_types: [],
 });
 
 const scanFiles = ref([]);
@@ -72,7 +74,11 @@ async function submit() {
   try {
     const payload = new FormData();
     Object.entries(form).forEach(([key, value]) => {
-      if (value !== "" && value !== null) payload.append(key, value);
+      if (Array.isArray(value)) {
+        value.forEach((item) => payload.append(key, item));
+      } else if (value !== "" && value !== null) {
+        payload.append(key, value);
+      }
     });
     scanFiles.value.forEach((file) => payload.append("sealed_scan", file));
     if (attachment.value) payload.append("attachment", attachment.value);
@@ -204,6 +210,23 @@ async function submit() {
               </el-form-item>
             </el-col>
             <el-col :span="24">
+              <el-form-item>
+                <template #label>
+                  涉及固废种类
+                  <HintTip content="服务合同等涉及固废/危废处置时可多选标注，例如 SCR催化剂、废机油、废弃机油包装物。" />
+                </template>
+                <el-select
+                  v-model="form.waste_types"
+                  multiple
+                  collapse-tags
+                  collapse-tags-tooltip
+                  clearable
+                  placeholder="可多选，如 SCR催化剂、废机油"
+                  style="width: 100%"
+                >
+                  <el-option v-for="w in wasteOptions" :key="w.value" :label="w.label" :value="w.value" />
+                </el-select>
+              </el-form-item>
               <el-form-item label="备注">
                 <el-input v-model="form.remark" placeholder="可选，例如：纸质原件存档位置、补充说明" />
               </el-form-item>

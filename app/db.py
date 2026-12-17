@@ -169,6 +169,18 @@ CREATE TABLE IF NOT EXISTS contract_file (
 CREATE INDEX IF NOT EXISTS idx_file_contract_category
   ON contract_file(contract_id, file_category, is_current);
 
+-- 合同涉及的固废/危废种类（一个合同可多选，值为 waste_type 字典 entry）
+CREATE TABLE IF NOT EXISTS contract_waste (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  contract_id INTEGER NOT NULL,
+  waste_type TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (contract_id, waste_type),
+  FOREIGN KEY (contract_id) REFERENCES contract(id)
+);
+CREATE INDEX IF NOT EXISTS idx_contract_waste_type
+  ON contract_waste(waste_type, contract_id);
+
 -- 合同管理人（授权他人管理非本人创建的合同）
 CREATE TABLE IF NOT EXISTS contract_manager (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -431,6 +443,13 @@ DEFAULT_DICTIONARIES = (
         ("NDA", "NDA（保密协议）", 0),
         ("劳动合同", "劳动合同", 0),
         ("租赁合同", "租赁合同", 0),
+    )),
+    ("waste_type", "固废种类", "服务合同等涉及固废/危废处置的种类（可多选）", 15, (
+        ("SCR催化剂", "SCR催化剂", 1),
+        ("废机油", "废机油", 0),
+        ("废弃机油包装物", "废弃机油包装物", 0),
+        ("废活性炭", "废活性炭", 0),
+        ("废滤芯", "废滤芯", 0),
     )),
     ("currency", "币种", "合同金额使用的货币币种", 20, (
         ("CNY", "人民币 (CNY)", 1),

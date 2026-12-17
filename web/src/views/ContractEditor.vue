@@ -21,6 +21,7 @@ const saving = ref(false);
 const meta = computed(() => session.meta || {});
 const types = computed(() => meta.value.dicts?.contract_type || []);
 const currencies = computed(() => meta.value.dicts?.currency || []);
+const wasteOptions = computed(() => meta.value.dicts?.waste_type || []);
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
 const departments = computed(() => meta.value.departments || []);
@@ -59,6 +60,7 @@ const form = reactive({
   template_id: "",
   remark: "",
   signer: "",
+  waste_types: [],
 });
 
 const files = reactive({ sealed_scan: [], attachment: null });
@@ -660,6 +662,7 @@ async function loadRenewalSource() {
       template_id: source.template_id ? String(source.template_id) : "",
       remark: source.remark || "",
       signer: source.signer || "",
+      waste_types: [...(data.waste_types || [])],
     });
     contractNo.value = "";
     titleTouched.value = true;
@@ -709,6 +712,7 @@ async function load() {
       template_id: contract.template_id ? String(contract.template_id) : "",
       remark: contract.remark || "",
       signer: contract.signer || "",
+      waste_types: [...(data.waste_types || [])],
     });
     contractNo.value = contract.contract_no || "";
     if (isEdit.value && contractNo.value) {
@@ -787,7 +791,11 @@ async function submit(mode = "draft") {
     if (isExternal.value) {
       const payload = new FormData();
       Object.entries(form).forEach(([key, value]) => {
-        if (value !== "" && value !== null) payload.append(key, value);
+        if (Array.isArray(value)) {
+          value.forEach((item) => payload.append(key, item));
+        } else if (value !== "" && value !== null) {
+          payload.append(key, value);
+        }
       });
       files.sealed_scan.forEach((file) => payload.append("sealed_scan", file));
       if (files.attachment) payload.append("attachment", files.attachment);
@@ -1041,6 +1049,25 @@ onMounted(async () => {
               <el-form-item label="分组">
                 <el-select v-model="form.group_name" clearable placeholder="不分组">
                   <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.name" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="6">
+              <el-form-item>
+                <template #label>
+                  涉及固废种类
+                  <HintTip content="服务合同等涉及固废/危废处置时可多选标注，例如 SCR催化剂、废机油、废弃机油包装物；合同台账与到期提醒会按固废种类显示。" />
+                </template>
+                <el-select
+                  v-model="form.waste_types"
+                  multiple
+                  collapse-tags
+                  collapse-tags-tooltip
+                  clearable
+                  placeholder="可多选，如 SCR催化剂、废机油"
+                  style="width: 100%"
+                >
+                  <el-option v-for="w in wasteOptions" :key="w.value" :label="w.label" :value="w.value" />
                 </el-select>
               </el-form-item>
             </el-col>

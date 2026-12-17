@@ -193,7 +193,8 @@ def maybe_send_email(app):
     # historical 'pending' row would resend the same backlog on every run.
     today = date.today().isoformat()
     pending = db.execute(
-        """SELECT r.id, r.reminder_type, r.remind_at, c.contract_no, c.title
+        """SELECT r.id, r.reminder_type, r.remind_at, c.id AS contract_id,
+                  c.contract_no, c.title
              FROM reminder r JOIN contract c ON r.contract_id = c.id
             WHERE r.status = 'pending' AND date(r.created_at) = date(?)
             ORDER BY r.remind_at LIMIT 200""",
@@ -202,17 +203,26 @@ def maybe_send_email(app):
     if not pending:
         return
 
+    from .contracts import contract_waste_map
+    waste_map = contract_waste_map(db, [row["contract_id"] for row in pending])
+
     labels = {
         "due_30": "30 天后到期",
         "due_7": "7 天后到期",
         "due_1": "明天到期",
         "pending_sealed_scan": "待上传盖章件",
     }
-    lines = [
-        f"{row['contract_no']}  {row['title']}  "
-        f"[{labels.get(row['reminder_type'], row['reminder_type'])}]  {row['remind_at']}"
-        for row in pending
-    ]
+    lines = []
+    for row in pending:
+        waste_labels = [
+            entry["label"] for entry in waste_map.get(row["contract_id"], [])
+        ]
+        waste_text = f"  固废：{'、'.join(waste_labels)}" if waste_labels else ""
+        lines.append(
+            f"{row['contract_no']}  {row['title']}  "
+            f"[{labels.get(row['reminder_type'], row['reminder_type'])}]  "
+            f"{row['remind_at']}{waste_text}"
+        )
     ok, _ = send_email(
         app,
         settings,

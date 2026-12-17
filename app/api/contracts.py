@@ -16,6 +16,9 @@ from ..contracts import (
     _department_id,
     _query_contracts,
     auto_original_location,
+    contract_waste_map,
+    normalize_waste_types,
+    save_contract_waste_types,
 )
 from ..approvals import create_approval_instance
 from ..company import read_company
@@ -225,8 +228,16 @@ def list_contracts():
         where, params, page, sort=filters["sort"]
     )
     db = get_db()
+    waste_map = contract_waste_map(db, [row["id"] for row in rows])
+    items = []
+    for row in rows:
+        item = dict(row)
+        entries = waste_map.get(row["id"], [])
+        item["waste_types"] = [entry["value"] for entry in entries]
+        item["waste_labels"] = [entry["label"] for entry in entries]
+        items.append(item)
     return ok({
-        "items": as_list(rows),
+        "items": items,
         "total": total,
         "page": page,
         "total_pages": total_pages,
@@ -236,6 +247,7 @@ def list_contracts():
             if value and not (key == "sort" and value == "updated_desc")
         },
         "types": dict_options(db, "contract_type", include_inactive=True),
+        "waste_types": dict_options(db, "waste_type", include_inactive=True),
         "groups": [
             {"id": row["id"], "name": row["name"], "is_active": bool(row["is_active"])}
             for row in group_choices(db, current=filters["group_name"],
@@ -369,8 +381,12 @@ def contract_detail(contract_id):
     def can(key):
         return key in perm_keys
 
+    waste_entries = contract_waste_map(db, [contract_id]).get(contract_id, [])
+
     return ok({
         "contract": dict(contract),
+        "waste_types": [entry["value"] for entry in waste_entries],
+        "waste_labels": [entry["label"] for entry in waste_entries],
         "template_values": template_values,
         "owner_name": owner["display_name"] if owner else None,
         "counterparty_profile": as_dict(counterparty),
@@ -425,6 +441,9 @@ def _create_contract_record(db, user, payload):
     form = _form(payload)
     result = _validate(db, form, user=user)
     errors = list(result["errors"])
+    waste_types = normalize_waste_types(
+        db, (payload or {}).get("waste_types"), errors
+    )
 
     # Optional renewal link: the new contract copies from an existing effective
     # contract (approved / signed / archived) and then runs the normal flow.
@@ -484,6 +503,7 @@ def _create_contract_record(db, user, payload):
         ),
     )
     contract_id = cursor.lastrowid
+    save_contract_waste_types(db, contract_id, waste_types)
     db.commit()
     if renewed_from_id:
         log_action("contract", "create", object_id=contract_id,
@@ -715,10 +735,26 @@ def update_contract(contract_id):
 
     db = get_db()
     user = resolve_user()
-    form = _form(body())
+    payload = body() or {}
+    form = _form(payload)
     result = _validate(db, form, contract=contract, user=user)
-    if result["errors"]:
-        return fail("提交的信息有误，请检查。", 422, result["errors"])
+    existing_waste = [
+        row["waste_type"] for row in db.execute(
+            "SELECT waste_type FROM contract_waste WHERE contract_id = ?",
+            (contract_id,),
+        ).fetchall()
+    ]
+    waste_errors = []
+    if "waste_types" in payload:
+        waste_types = normalize_waste_types(
+            db, payload.get("waste_types"), waste_errors,
+            allowed_legacy=existing_waste,
+        )
+    else:
+        waste_types = existing_waste
+    all_errors = result["errors"] + waste_errors
+    if all_errors:
+        return fail("提交的信息有误，请检查。", 422, all_errors)
 
     location = contract["original_location"]
     if not location:
@@ -760,6 +796,7 @@ def update_contract(contract_id):
             contract_id,
         ),
     )
+    save_contract_waste_types(db, contract_id, waste_types)
     db.commit()
     log_action("contract", "update", object_id=contract_id,
                contract_id=contract_id, detail="编辑合同基本信息")
@@ -846,6 +883,9 @@ def create_external_contract():
     validate_date_order(None, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
     validated_dept = _validate_department(db, form["department"], user, errors)
+    waste_types = normalize_waste_types(
+        db, request.form.getlist("waste_types"), errors
+    )
 
     sealed_files = [
         item for item in request.files.getlist("sealed_scan")
@@ -879,6 +919,7 @@ def create_external_contract():
         ),
     )
     contract_id = cursor.lastrowid
+    save_contract_waste_types(db, contract_id, waste_types)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "外部合同盖章件", warnings)
     attachment = request.files.get("attachment")
@@ -945,6 +986,9 @@ def create_signed_contract():
     validate_date_order(start_date, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
     validated_dept = _validate_department(db, form["department"], user, errors)
+    waste_types = normalize_waste_types(
+        db, request.form.getlist("waste_types"), errors
+    )
 
     sealed_files = [
         item for item in request.files.getlist("sealed_scan")
@@ -977,6 +1021,7 @@ def create_signed_contract():
         ),
     )
     contract_id = cursor.lastrowid
+    save_contract_waste_types(db, contract_id, waste_types)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "已签合同扫描件", warnings)
     attachment = request.files.get("attachment")

@@ -213,6 +213,15 @@ onMounted(load);
                 <div class="feed-date">{{ item.end_date }}</div>
                 <div class="feed-title">{{ item.title }}</div>
                 <div class="feed-meta">{{ item.contract_no }} · {{ item.counterparty }}</div>
+                <div v-if="(item.waste_labels || []).length" class="feed-tags">
+                  <el-tag
+                    v-for="label in item.waste_labels"
+                    :key="label"
+                    size="small"
+                    type="warning"
+                    effect="plain"
+                  >{{ label }}</el-tag>
+                </div>
               </div>
             </div>
           </div>
@@ -302,11 +311,44 @@ onMounted(load);
         </div>
       </el-col>
     </el-row>
+
+    <div class="panel" style="margin-top: 14px">
+      <div class="panel-head">
+        <span class="panel-title"><el-icon><WarningFilled /></el-icon>固废合同到期提醒</span>
+        <span class="tool-hint">未来 30 天内到期、标注了固废种类的合同，按固废种类汇总</span>
+      </div>
+      <div v-if="data?.waste_expiring?.length" class="waste-expiry-list">
+        <div
+          v-for="item in data.waste_expiring"
+          :key="item.value"
+          class="waste-expiry-row"
+          @click="router.push({ path: '/contracts', query: { waste_type: item.value } })"
+        >
+          <el-tag type="warning" effect="plain">{{ item.label }}</el-tag>
+          <span class="waste-expiry-count">{{ item.count }} 份合同</span>
+          <span class="waste-expiry-date">最近到期：{{ item.nearest_end_date }}</span>
+          <span class="waste-expiry-link">查看合同</span>
+        </div>
+      </div>
+      <div v-else class="empty-state"><el-icon><CircleCheck /></el-icon>未来 30 天没有涉及固废的合同到期</div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .h100 { height: 100%; }
+.feed-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.waste-expiry-list { padding: 4px 16px 12px; }
+.waste-expiry-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 4px; border-bottom: 1px solid var(--app-line-soft);
+  cursor: pointer; border-radius: 6px;
+}
+.waste-expiry-row:last-child { border-bottom: 0; }
+.waste-expiry-row:hover { background: #f8faff; }
+.waste-expiry-count { font-weight: 700; color: var(--app-ink); font-size: 13px; }
+.waste-expiry-date { color: var(--app-muted); font-size: 12.5px; flex: 1; }
+.waste-expiry-link { color: var(--app-primary); font-size: 12.5px; font-weight: 600; }
 .chart-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
