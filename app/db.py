@@ -533,7 +533,16 @@ def _migrate_contract_tags(conn, now):
 
 
 def _seed_contract_tags(conn, now):
-    """Seed example tags on a fresh database without overwriting user edits."""
+    """Seed example tags on a fresh database without resurrecting deleted rows."""
+    count = conn.execute("SELECT COUNT(*) FROM contract_tag_master").fetchone()[0]
+    if count > 0:
+        return
+    # AUTOINCREMENT keeps a sqlite_sequence entry even after all rows are
+    # deleted, which tells us the tag table was already seeded once.
+    if conn.execute(
+        "SELECT 1 FROM sqlite_sequence WHERE name = 'contract_tag_master'"
+    ).fetchone():
+        return
     for index, (name, description) in enumerate(DEFAULT_CONTRACT_TAGS):
         conn.execute(
             """INSERT OR IGNORE INTO contract_tag_master

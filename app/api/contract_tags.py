@@ -42,7 +42,10 @@ def list_tags():
         scope_params,
     ).fetchall()
     total_links = db.execute(
-        "SELECT COUNT(*) AS c FROM contract_tag"
+        f"""SELECT COUNT(*) AS c FROM contract_tag ct
+              JOIN contract c ON c.id = ct.contract_id
+             WHERE ({scope_sql})""",
+        scope_params,
     ).fetchone()["c"]
     return ok({
         "items": as_list(rows),
@@ -86,8 +89,12 @@ def tag_detail(tag_id):
     ).fetchone()
     if row is None:
         return fail("标签不存在。", 404)
+    scope_sql, scope_params = visible_contract_where(resolve_user())
     linked = db.execute(
-        "SELECT COUNT(*) AS c FROM contract_tag WHERE tag = ?", (row["name"],)
+        f"""SELECT COUNT(*) AS c FROM contract_tag ct
+              JOIN contract c ON c.id = ct.contract_id
+             WHERE ct.tag = ? AND ({scope_sql})""",
+        [row["name"]] + scope_params,
     ).fetchone()["c"]
     return ok({"tag": dict(row), "linked": linked})
 

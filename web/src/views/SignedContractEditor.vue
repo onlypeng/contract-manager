@@ -224,7 +224,7 @@ async function submit() {
                   placeholder="可多选，如 SCR催化剂、废机油"
                   style="width: 100%"
                 >
-                  <el-option v-for="w in tagOptions" :key="w.value" :label="w.label" :value="w.value" />
+                  <el-option v-for="w in tagOptions" :key="w.value" :label="w.label" :value="w.value" :disabled="w.is_active === false" />
                 </el-select>
               </el-form-item>
               <el-form-item label="备注">
