@@ -2,7 +2,7 @@
 from ..db import get_db
 from ..permission_catalog import user_permission_keys
 from ..permissions import visible_contract_where
-from ..tags import tag_choices
+from ..tags import tag_choices, tag_group_options
 from ..utils import log_action, now_str
 from ._helpers import (
     api_bp, api_login_required, api_permission_required, as_list, body, fail,
@@ -12,6 +12,7 @@ from ._helpers import (
 
 def _validate_payload(db, payload, tag_id=None):
     name = (payload.get("name") or "").strip()
+    group_name = (payload.get("group_name") or "").strip()
     errors = []
     if not name:
         errors.append("标签名称不能为空。")
@@ -22,7 +23,9 @@ def _validate_payload(db, payload, tag_id=None):
         (name, tag_id),
     ).fetchone():
         errors.append("标签名称已存在，请换一个名称。")
-    return name, errors
+    if len(group_name) > 50:
+        errors.append("标签分组名称不能超过 50 个字符。")
+    return name, group_name, errors
 
 
 @api_bp.get("/tags")
@@ -38,7 +41,8 @@ def list_tags():
               LEFT JOIN contract_tag ct ON ct.tag = t.name
               LEFT JOIN contract c ON c.id = ct.contract_id AND ({scope_sql})
              GROUP BY t.id
-             ORDER BY t.is_active DESC, t.sort_order, t.name""",
+             ORDER BY CASE WHEN t.group_name IS NULL OR t.group_name = '' THEN 1 ELSE 0 END,
+                      t.group_name, t.is_active DESC, t.sort_order, t.name""",
         scope_params,
     ).fetchall()
     total_links = db.execute(
@@ -47,9 +51,20 @@ def list_tags():
              WHERE ({scope_sql})""",
         scope_params,
     ).fetchone()["c"]
+    groups = {}
+    for row in rows:
+        group = row["group_name"] or ""
+        groups[group] = groups.get(group, 0) + 1
     return ok({
         "items": as_list(rows),
         "total_links": total_links,
+        "groups": [
+            {"name": name, "count": count}
+            for name, count in sorted(
+                groups.items(), key=lambda item: (item[0] == "", item[0])
+            )
+        ],
+        "group_options": tag_group_options(db, include_inactive=True),
         "can_manage": "tag_manage" in user_permission_keys(db, user),
     })
 
@@ -59,16 +74,18 @@ def list_tags():
 def create_tag():
     db = get_db()
     payload = body()
-    name, errors = _validate_payload(db, payload)
+    name, group_name, errors = _validate_payload(db, payload)
     if errors:
         return fail("提交的信息有误。", 422, errors)
     now = now_str()
     cursor = db.execute(
         """INSERT INTO contract_tag_master
-             (name, description, sort_order, is_active, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+             (name, group_name, description, sort_order, is_active,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
         (
             name,
+            group_name or None,
             (payload.get("description") or "").strip() or None,
             int(payload.get("sort_order") or 0),
             1 if payload.get("is_active", True) else 0,
@@ -110,7 +127,7 @@ def update_tag(tag_id):
         return fail("标签不存在。", 404)
 
     payload = body()
-    name, errors = _validate_payload(db, payload, tag_id)
+    name, group_name, errors = _validate_payload(db, payload, tag_id)
     linked = db.execute(
         "SELECT COUNT(*) AS c FROM contract_tag WHERE tag = ?", (row["name"],)
     ).fetchone()["c"]
@@ -132,10 +149,12 @@ def update_tag(tag_id):
 
     db.execute(
         """UPDATE contract_tag_master SET
-             name = ?, description = ?, sort_order = ?, is_active = ?, updated_at = ?
+             name = ?, group_name = ?, description = ?, sort_order = ?,
+             is_active = ?, updated_at = ?
            WHERE id = ?""",
         (
             name,
+            group_name or None,
             (payload.get("description") or "").strip() or None,
             int(payload.get("sort_order") or 0),
             1 if payload.get("is_active", True) else 0,
@@ -218,6 +237,11 @@ def delete_tag(tag_id):
 def tag_options_api():
     db = get_db()
     return ok([
-        {"id": row["id"], "name": row["name"], "is_active": bool(row["is_active"])}
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "group": row.get("group_name") or "",
+            "is_active": bool(row["is_active"]),
+        }
         for row in tag_choices(db, include_inactive=False)
     ])

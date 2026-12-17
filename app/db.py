@@ -173,6 +173,7 @@ CREATE INDEX IF NOT EXISTS idx_file_contract_category
 CREATE TABLE IF NOT EXISTS contract_tag_master (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
+  group_name TEXT,
   description TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0,
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -443,11 +444,11 @@ DEFAULT_USERS = (
 
 # Built-in contract tags (示例，可在「标签管理」中自由增删改).
 DEFAULT_CONTRACT_TAGS = (
-    ("SCR催化剂", "SCR 脱硝催化剂等固废处置服务"),
-    ("废机油", "废机油回收/处置服务"),
-    ("废弃机油包装物", "废弃机油桶、包装物回收处置"),
-    ("废活性炭", "废活性炭回收处置"),
-    ("废滤芯", "废机油滤芯等回收处置"),
+    ("SCR催化剂", "SCR 脱硝催化剂等固废处置服务", "固废种类"),
+    ("废机油", "废机油回收/处置服务", "固废种类"),
+    ("废弃机油包装物", "废弃机油桶、包装物回收处置", "固废种类"),
+    ("废活性炭", "废活性炭回收处置", "固废种类"),
+    ("废滤芯", "废机油滤芯等回收处置", "固废种类"),
 )
 
 # Built-in dictionary types. ``entries`` are (value, label, is_default).
@@ -543,12 +544,13 @@ def _seed_contract_tags(conn, now):
         "SELECT 1 FROM sqlite_sequence WHERE name = 'contract_tag_master'"
     ).fetchone():
         return
-    for index, (name, description) in enumerate(DEFAULT_CONTRACT_TAGS):
+    for index, (name, description, group_name) in enumerate(DEFAULT_CONTRACT_TAGS):
         conn.execute(
             """INSERT OR IGNORE INTO contract_tag_master
-                 (name, description, sort_order, is_active, created_at, updated_at)
-               VALUES (?, ?, ?, 1, ?, ?)""",
-            (name, description, index, now, now),
+                 (name, group_name, description, sort_order, is_active,
+                  created_at, updated_at)
+               VALUES (?, ?, ?, ?, 1, ?, ?)""",
+            (name, group_name, description, index, now, now),
         )
 
 
@@ -925,6 +927,21 @@ def init_db(app=None):
         pos_cols = {row[1] for row in conn.execute("PRAGMA table_info(position)")}
         if "department_id" not in pos_cols:
             conn.execute("ALTER TABLE position ADD COLUMN department_id INTEGER")
+
+        # Tags can be organised into groups (e.g. 固废种类 / 业务分类).
+        tag_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(contract_tag_master)")
+        }
+        if "group_name" not in tag_cols:
+            conn.execute(
+                "ALTER TABLE contract_tag_master ADD COLUMN group_name TEXT"
+            )
+            # Existing default example tags belong to the 固废种类 group.
+            conn.executemany(
+                "UPDATE contract_tag_master SET group_name = ? "
+                "WHERE name = ? AND group_name IS NULL",
+                [("固废种类", name) for name, _d, _g in DEFAULT_CONTRACT_TAGS],
+            )
         dept_cols = {row[1] for row in conn.execute("PRAGMA table_info(department)")}
         if "permissions" not in dept_cols:
             conn.execute(

@@ -8,6 +8,8 @@ const router = useRouter();
 const loading = ref(false);
 const rows = ref([]);
 const totalLinks = ref(0);
+const groupNames = ref([]);
+const groupFilter = ref("");
 
 const dialogOpen = ref(false);
 const dialogMode = ref("create");
@@ -15,6 +17,7 @@ const busy = ref(false);
 const form = reactive({
   id: null,
   name: "",
+  group_name: "",
   description: "",
   is_active: true,
   sort_order: 0,
@@ -28,6 +31,11 @@ const removeLinks = ref(false);
 
 const canManage = computed(() => session.meta?.permissions?.can_manage_tags);
 const activeCount = computed(() => rows.value.filter((t) => t.is_active).length);
+const visibleRows = computed(() =>
+  groupFilter.value
+    ? rows.value.filter((row) => (row.group_name || "") === groupFilter.value)
+    : rows.value
+);
 
 async function load() {
   loading.value = true;
@@ -35,6 +43,9 @@ async function load() {
     const response = await api.get("/tags");
     rows.value = response.data.items;
     totalLinks.value = response.data.total_links || 0;
+    groupNames.value = (response.data.groups || [])
+      .map((group) => group.name)
+      .filter(Boolean);
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -47,6 +58,7 @@ function openCreate() {
   Object.assign(form, {
     id: null,
     name: "",
+    group_name: groupFilter.value || "",
     description: "",
     is_active: true,
     sort_order: rows.value.length,
@@ -64,6 +76,7 @@ async function openEdit(row) {
     Object.assign(form, {
       id: tag.id,
       name: tag.name,
+      group_name: tag.group_name || "",
       description: tag.description || "",
       is_active: Boolean(tag.is_active),
       sort_order: tag.sort_order || 0,
@@ -85,6 +98,7 @@ async function save() {
   try {
     const payload = {
       name: form.name.trim(),
+      group_name: (form.group_name || "").trim(),
       description: form.description,
       is_active: form.is_active,
       sort_order: Number(form.sort_order) || 0,
@@ -177,9 +191,25 @@ onMounted(load);
     <div class="panel">
       <div class="panel-head">
         <span class="panel-title"><el-icon><PriceTag /></el-icon>标签列表</span>
-        <span class="tool-hint">标签用于给合同打多维标记（可多选）；分组是单选归属维度，两者相互独立</span>
+        <span class="tool-hint">标签可按分组归类展示；分组只用于标签归类，与合同的「分组」相互独立</span>
+        <el-select
+          v-model="groupFilter"
+          clearable
+          placeholder="全部分组"
+          size="small"
+          style="width: 170px; margin-left: auto"
+        >
+          <el-option label="未分组" value="__none__" />
+          <el-option v-for="name in groupNames" :key="name" :label="name" :value="name" />
+        </el-select>
       </div>
-      <el-table :data="rows" empty-text="暂无标签">
+      <el-table :data="visibleRows" empty-text="暂无标签">
+        <el-table-column label="分组" width="130">
+          <template #default="{ row }">
+            <el-tag v-if="row.group_name" size="small" type="info" effect="plain">{{ row.group_name }}</el-tag>
+            <span v-else class="tool-hint">未分组</span>
+          </template>
+        </el-table-column>
         <el-table-column label="标签" min-width="180">
           <template #default="{ row }">
             <el-tag :type="row.is_active ? 'primary' : 'info'" effect="plain">{{ row.name }}</el-tag>
@@ -212,6 +242,19 @@ onMounted(load);
       <el-form label-position="top">
         <el-form-item label="标签名称" required>
           <el-input v-model="form.name" maxlength="50" show-word-limit placeholder="例如：SCR催化剂 / 年度框架" />
+        </el-form-item>
+        <el-form-item label="分组">
+          <el-select
+            v-model="form.group_name"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            placeholder="可选，例如：固废种类 / 业务分类"
+            style="width: 100%"
+          >
+            <el-option v-for="name in groupNames" :key="name" :label="name" :value="name" />
+          </el-select>
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选，方便识别用途" />

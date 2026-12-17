@@ -12,6 +12,17 @@ const meta = computed(() => session.meta || {});
 const types = computed(() => (meta.value.dicts?.contract_type || []).filter((t) => t.is_active !== false));
 const currencies = computed(() => meta.value.dicts?.currency || []);
 const tagOptions = computed(() => meta.value.tags || []);
+const tagGroups = computed(() => {
+  const map = new Map();
+  for (const item of tagOptions.value) {
+    const name = item.group || "";
+    if (!map.has(name)) map.set(name, []);
+    map.get(name).push(item);
+  }
+  return [...map.entries()]
+    .sort((a, b) => (a[0] === "" ? 1 : 0) - (b[0] === "" ? 1 : 0) || a[0].localeCompare(b[0], "zh"))
+    .map(([name, tags]) => ({ name, tags }));
+});
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
 const departments = computed(() => meta.value.departments || []);
@@ -224,7 +235,19 @@ async function submit() {
                   placeholder="可多选，如 SCR催化剂、废机油"
                   style="width: 100%"
                 >
-                  <el-option v-for="w in tagOptions" :key="w.value" :label="w.label" :value="w.value" :disabled="w.is_active === false" />
+                  <el-option-group
+                    v-for="grp in tagGroups"
+                    :key="grp.name || '__none__'"
+                    :label="grp.name || '未分组'"
+                  >
+                    <el-option
+                      v-for="w in grp.tags"
+                      :key="w.value"
+                      :label="w.label"
+                      :value="w.value"
+                      :disabled="w.is_active === false"
+                    />
+                  </el-option-group>
                 </el-select>
               </el-form-item>
               <el-form-item label="备注">

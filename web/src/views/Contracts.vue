@@ -25,6 +25,20 @@ const meta = computed(() => session.meta || {});
 const statuses = computed(() => meta.value.statuses || []);
 const types = computed(() => meta.value.dicts?.contract_type || []);
 const tagOptions = computed(() => meta.value.tags || []);
+const tagGroups = computed(() => {
+  const map = new Map();
+  for (const item of tagOptions.value) {
+    const name = item.group || "";
+    if (!map.has(name)) map.set(name, []);
+    map.get(name).push(item);
+  }
+  return [...map.entries()]
+    .sort((a, b) => (a[0] === "" ? 1 : 0) - (b[0] === "" ? 1 : 0) || a[0].localeCompare(b[0], "zh"))
+    .map(([name, tags]) => ({ name, tags }));
+});
+const tagGroupOptions = computed(() =>
+  [...new Set(tagOptions.value.map((item) => item.group).filter(Boolean))]
+);
 const groups = computed(() => meta.value.groups || []);
 const sorts = computed(() => meta.value.sorts || []);
 const perms = computed(() => meta.value.permissions || {});
@@ -45,6 +59,7 @@ const filters = reactive({
   group_name: "",
   contract_type: "",
   tag: (route.query.tag || route.query.waste_type || "").toString(),
+  tag_group: (route.query.tag_group || "").toString(),
   date_from: "",
   date_to: "",
   sort: "updated_desc",
@@ -74,6 +89,7 @@ const advancedCount = computed(() => {
   if (filters.group_name) count += 1;
   if (filters.contract_type) count += 1;
   if (filters.tag) count += 1;
+  if (filters.tag_group) count += 1;
   if (filters.date_from) count += 1;
   if (filters.date_to) count += 1;
   if (filters.sort && filters.sort !== "updated_desc") count += 1;
@@ -91,6 +107,7 @@ const chips = computed(() => {
   if (filters.group_name) list.push({ key: "group_name", label: `分组：${filters.group_name === "__none__" ? "未分组" : filters.group_name}` });
   if (filters.contract_type) list.push({ key: "contract_type", label: `类型：${typeMap.value[filters.contract_type] || filters.contract_type}` });
   if (filters.tag) list.push({ key: "tag", label: `标签：${tagMap.value[filters.tag] || filters.tag}` });
+  if (filters.tag_group) list.push({ key: "tag_group", label: `标签分组：${filters.tag_group}` });
   if (filters.date_from) list.push({ key: "date_from", label: `到期 ≥ ${filters.date_from}` });
   if (filters.date_to) list.push({ key: "date_to", label: `到期 ≤ ${filters.date_to}` });
   if (filters.sort && filters.sort !== "updated_desc") {
@@ -161,6 +178,7 @@ function resetFilters() {
     group_name: "",
     contract_type: "",
     tag: "",
+    tag_group: "",
     date_from: "",
     date_to: "",
     sort: "updated_desc",
@@ -493,7 +511,20 @@ onMounted(load);
           <el-col :xs="24" :sm="8">
             <el-form-item label="合同标签">
               <el-select v-model="filters.tag" clearable placeholder="全部标签">
-                <el-option v-for="w in tagOptions" :key="w.value" :label="w.label" :value="w.value" />
+                <el-option-group
+                  v-for="grp in tagGroups"
+                  :key="grp.name || '__none__'"
+                  :label="grp.name || '未分组'"
+                >
+                  <el-option v-for="w in grp.tags" :key="w.value" :label="w.label" :value="w.value" />
+                </el-option-group>
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <el-form-item label="标签分组">
+              <el-select v-model="filters.tag_group" clearable placeholder="全部标签分组">
+                <el-option v-for="name in tagGroupOptions" :key="name" :label="name" :value="name" />
               </el-select>
             </el-form-item>
           </el-col>

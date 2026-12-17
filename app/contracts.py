@@ -247,6 +247,7 @@ def _build_filters(user, args):
     source = args.get("source", "").strip()
     group_name = args.get("group_name", "").strip()
     tag = (args.get("tag") or args.get("waste_type") or "").strip()
+    tag_group = (args.get("tag_group") or "").strip()
     date_from = args.get("date_from", "").strip()
     date_to = args.get("date_to", "").strip()
     sort = args.get("sort", "updated_desc").strip()
@@ -273,6 +274,13 @@ def _build_filters(user, args):
             "WHERE ct.contract_id = c.id AND ct.tag = ?)"
         )
         params.append(tag)
+    if tag_group:
+        conditions.append(
+            "EXISTS (SELECT 1 FROM contract_tag ct "
+            "JOIN contract_tag_master tm ON tm.name = ct.tag "
+            "WHERE ct.contract_id = c.id AND tm.group_name = ?)"
+        )
+        params.append(tag_group)
     if keyword:
         # LIKE always works and also covers short keywords (<3 chars) that the
         # trigram FTS index cannot match. It now spans remark and the filled
@@ -309,6 +317,7 @@ def _build_filters(user, args):
         "source": source,
         "group_name": group_name,
         "tag": tag,
+        "tag_group": tag_group,
         "date_from": date_from,
         "date_to": date_to,
         "sort": sort,

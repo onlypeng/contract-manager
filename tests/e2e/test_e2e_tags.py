@@ -79,10 +79,20 @@ check("tags removed from data dictionary", "contract_tag" not in boot["dicts"]
 
 # --- tag CRUD + validation ---
 r = client.post("/api/tags", headers=H, json={
-    "name": "年度框架", "description": "年度框架合同", "sort_order": 30, "is_active": True,
+    "name": "年度框架", "group_name": "业务分类", "description": "年度框架合同",
+    "sort_order": 30, "is_active": True,
 })
 tid = (jr(r).get("data") or {}).get("id")
 check("create custom tag", r.status_code == 200 and tid)
+detail_tag = jr(client.get(f"/api/tags/{tid}", headers=H)).get("data", {}).get("tag", {})
+check("tag stores group", detail_tag.get("group_name") == "业务分类")
+tags_payload = jr(client.get("/api/tags", headers=H)).get("data") or {}
+check("tag list exposes groups",
+      "业务分类" in {g["name"] for g in tags_payload.get("groups", [])}
+      and "固废种类" in {g["name"] for g in tags_payload.get("groups", [])})
+boot_tags = {x["value"]: x for x in boot.get("tags", [])}
+check("seeded tags carry 固废种类 group",
+      boot_tags.get("SCR催化剂", {}).get("group") == "固废种类")
 r = client.post("/api/tags", headers=H, json={"name": "年度框架"})
 check("duplicate tag rejected", r.status_code == 422 and "已存在" in str(jr(r)))
 r = client.post("/api/tags", headers=H, json={"name": " "})
@@ -121,6 +131,8 @@ check("detail tags returned", detail.get("tags") == ["SCR催化剂", "年度框�
       and detail.get("tag_labels") == ["SCR催化剂", "年度框架"])
 listed = jr(client.get("/api/contracts?tag=" + "年度框架", headers=H)).get("data") or {}
 check("list filter by tag", any(i["id"] == cid for i in listed.get("items", [])))
+by_group = jr(client.get("/api/contracts?tag_group=" + "业务分类", headers=H)).get("data") or {}
+check("list filter by tag group", any(i["id"] == cid for i in by_group.get("items", [])))
 bad = client.post("/api/contracts", headers=H, json={**payload, "tags": ["不存在标签"]})
 check("invalid tag rejected on create", bad.status_code == 422 and "标签" in str(jr(bad)))
 dash = jr(client.get("/api/dashboard", headers=H)).get("data") or {}
@@ -139,13 +151,13 @@ check("update tags via legacy field", r.status_code == 200 and detail.get("tags"
 rr = client.put(f"/api/contracts/{cid}", headers=H, json={**payload, "tags": ["年度框架"]})
 check("template contract re-attached custom tag", rr.status_code == 200)
 r = client.put(f"/api/tags/{tid}", headers=H, json={
-    "name": "年度框架协议", "description": "x", "is_active": True, "sort_order": 31,
-    "sync_contracts": False,
+    "name": "年度框架协议", "group_name": "业务分类", "description": "x",
+    "is_active": True, "sort_order": 31, "sync_contracts": False,
 })
 check("rename in-use tag without sync rejected", r.status_code == 422)
 r = client.put(f"/api/tags/{tid}", headers=H, json={
-    "name": "年度框架协议", "description": "x", "is_active": True, "sort_order": 31,
-    "sync_contracts": True,
+    "name": "年度框架协议", "group_name": "业务分类", "description": "x",
+    "is_active": True, "sort_order": 31, "sync_contracts": True,
 })
 detail = jr(client.get(f"/api/contracts/{cid}", headers=H)).get("data") or {}
 check("rename with sync updates contract tags", r.status_code == 200
