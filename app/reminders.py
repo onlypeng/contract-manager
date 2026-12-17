@@ -262,6 +262,12 @@ def init_scheduler(app):
         id="daily_contract_reminder",
         replace_existing=True,
     )
+    try:
+        from .upgrader import init_upgrade_job
+
+        init_upgrade_job(app, scheduler)
+    except Exception:
+        app.logger.exception("Could not register auto-upgrade job")
     scheduler.start()
     _scheduler = scheduler
 

@@ -18,6 +18,10 @@ services:
   app:
     image: ghcr.io/onlypeng/contract-manager:${IMAGE_TAG:-latest}
     container_name: contract-manager
+    # Pass optional tunables (UPDATE_*, PDF_CONVERTER, ...) from .env;
+    # required secrets below are still enforced.
+    env_file:
+      - .env
     environment:
       PRODUCTION: "1"
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}

@@ -126,3 +126,19 @@ class Config:
     )
     UPGRADE_MAX_UNCOMPRESSED_BYTES = 400 * 1024 * 1024
     UPGRADE_MAX_FILES = 4000
+    # --- automatic updates ------------------------------------------------
+    # Release feed: GitHub Releases API by default, or a custom manifest JSON
+    # ({version, download_url, sha256, notes}). Private repos need a read-only
+    # UPDATE_GITHUB_TOKEN. UPDATE_AUTO_UPGRADE=1 installs newer releases
+    # automatically from the background scheduler.
+    UPDATE_FEED_URL = os.environ.get(
+        "UPDATE_FEED_URL",
+        "https://api.github.com/repos/onlypeng/contract-manager/releases/latest",
+    )
+    UPDATE_GITHUB_TOKEN = os.environ.get("UPDATE_GITHUB_TOKEN", "")
+    UPDATE_CHECK_TIMEOUT = int(os.environ.get("UPDATE_CHECK_TIMEOUT", "15"))
+    UPDATE_DOWNLOAD_TIMEOUT = int(os.environ.get("UPDATE_DOWNLOAD_TIMEOUT", "120"))
+    UPDATE_AUTO_UPGRADE = os.environ.get("UPDATE_AUTO_UPGRADE", "0") == "1"
+    UPDATE_AUTO_CHECK_INTERVAL_MIN = int(
+        os.environ.get("UPDATE_AUTO_CHECK_INTERVAL_MIN", "60")
+    )

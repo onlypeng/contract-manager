@@ -9,10 +9,62 @@ const fileList = ref([]);
 const force = ref(false);
 const uploading = ref(false);
 const uploadRef = ref(null);
+const checkLoading = ref(false);
+const autoBusy = ref(false);
+const checkResult = ref(null);
+const checkError = ref("");
 
 const canManage = computed(() => Boolean(session.meta?.permissions?.can_manage_upgrade));
 const enabled = computed(() => Boolean(status.value?.enabled));
 const history = computed(() => status.value?.history || []);
+
+async function checkUpdate(silent = false) {
+  checkLoading.value = true;
+  checkError.value = "";
+  try {
+    const response = await api.get("/system/upgrade/check");
+    checkResult.value = response.data;
+    if (!silent && !response.data.update_available) {
+      ElMessage.success("当前已是最新版本");
+    }
+  } catch (error) {
+    checkResult.value = null;
+    checkError.value = error.errors?.join("；") || error.message || "检测更新失败";
+    if (!silent) ElMessage.error(checkError.value);
+  } finally {
+    checkLoading.value = false;
+  }
+}
+
+async function autoUpgrade() {
+  if (!checkResult.value?.update_available) return;
+  const target = checkResult.value.latest_version;
+  const size = checkResult.value.size
+    ? `（约 ${(checkResult.value.size / 1024 / 1024).toFixed(2)} MB）`
+    : "";
+  try {
+    await ElMessageBox.confirm(
+      `将自动下载 v${target} 升级包${size}，校验 SHA-256，先备份数据库并执行数据库迁移，然后切换版本并重启服务（约数秒）。`
+        + "镜像内的 Python 依赖、字体与 LibreOffice 保持不变。",
+      "自动升级",
+      { confirmButtonText: "开始自动升级", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch (error) {
+    return;
+  }
+  autoBusy.value = true;
+  try {
+    const response = await api.post("/system/upgrade/auto", {});
+    ElMessage.success(response.message || "升级完成");
+    const deployed = response.data?.version || target;
+    checkResult.value = null;
+    await waitForRestart(deployed);
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    autoBusy.value = false;
+  }
+}
 
 async function load() {
   loading.value = true;
@@ -95,7 +147,10 @@ async function waitForRestart(targetVersion) {
   ElMessage.warning("服务正在重启，请稍后手动刷新页面。");
 }
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  if (status.value?.enabled) checkUpdate(true);
+});
 </script>
 
 <template>
@@ -146,6 +201,55 @@ onMounted(load);
         <code>APP_UPGRADE_ENABLED=1</code> 与入口进程），升级包会解压到数据卷的
         <code>releases/</code> 目录并由 supervisor 自动重启 gunicorn，不需要更新 Docker
         镜像或重新下载 LibreOffice / Python 依赖。本地开发模式（<code>python wsgi.py</code>）不提供在线升级。
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom: 14px">
+      <div class="panel-head">
+        <span class="panel-title"><el-icon><Refresh /></el-icon>版本更新</span>
+        <div class="update-actions">
+          <el-button size="small" :loading="checkLoading" @click="checkUpdate(false)">
+            <el-icon><Search /></el-icon>检查更新
+          </el-button>
+          <el-button
+            v-if="checkResult?.update_available"
+            size="small"
+            type="primary"
+            :loading="autoBusy"
+            :disabled="!enabled || !canManage"
+            @click="autoUpgrade"
+          >
+            <el-icon><Download /></el-icon>自动下载并升级
+          </el-button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div v-if="checkError" class="update-error">检测更新失败：{{ checkError }}</div>
+        <div v-else-if="checkResult" class="update-result">
+          <div class="update-row">
+            <el-tag :type="checkResult.update_available ? 'warning' : 'success'" effect="plain">
+              {{ checkResult.update_available ? `发现新版本 ${checkResult.latest_version}` : "已是最新版本" }}
+            </el-tag>
+            <span class="tool-hint">当前版本 {{ checkResult.current_version }} · 检测时间 {{ checkResult.checked_at }}</span>
+          </div>
+          <template v-if="checkResult.update_available">
+            <div class="tool-hint" style="margin-top: 8px">
+              升级包 SHA-256：<span class="mono">{{ checkResult.sha256 }}</span>
+              <span v-if="checkResult.size"> · {{ (checkResult.size / 1024 / 1024).toFixed(2) }} MB</span>
+              <span v-if="checkResult.published_at"> · {{ checkResult.published_at }}</span>
+            </div>
+            <pre v-if="checkResult.notes" class="release-notes">{{ checkResult.notes }}</pre>
+            <div v-if="!enabled" class="tool-hint" style="margin-top: 6px">在线升级未启用，无法自动下载安装。</div>
+          </template>
+          <div v-else class="tool-hint" style="margin-top: 8px">
+            自动升级流程：检测最新版本 → 下载升级包 → 校验 SHA-256 → 备份数据库 → 预检并迁移数据库 → 切换版本 → 重启服务。
+          </div>
+        </div>
+        <div v-else class="tool-hint">
+          {{ checkLoading ? "正在检测最新版本…" : "尚未检测更新" }}。可在 .env 中设置
+          <code>UPDATE_AUTO_UPGRADE=1</code> 与 <code>UPDATE_GITHUB_TOKEN</code>（私有仓库）
+          启用后台定时自动检测、下载、校验并升级。
+        </div>
       </div>
     </div>
 
@@ -215,7 +319,16 @@ onMounted(load);
         <el-table-column prop="release" label="发布目录" min-width="200" show-overflow-tooltip />
         <el-table-column prop="applied_at" label="应用时间" width="170" />
         <el-table-column prop="applied_by" label="操作人" width="110" />
-        <el-table-column label="数据库备份" min-width="220" show-overflow-tooltip>
+        <el-table-column label="方式" width="80">
+          <template #default="{ row }">{{ row.source === "auto" ? "自动" : "上传" }}</template>
+        </el-table-column>
+        <el-table-column label="数据库" width="96">
+          <template #default="{ row }">
+            <el-tag v-if="row.db_migrated" size="small" type="success">已迁移</el-tag>
+            <span v-else class="tool-hint">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="数据库备份" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">
             <span v-if="row.backup" class="mono">{{ row.backup }}</span>
             <span v-else class="tool-hint">-</span>
@@ -230,6 +343,24 @@ onMounted(load);
 .stat-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @media (max-width: 900px) {
   .stat-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.update-actions { display: flex; gap: 8px; align-items: center; }
+.update-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.update-error { color: #b45309; font-size: 12.5px; line-height: 1.7; }
+.release-notes {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f8fafc;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--app-ink-soft);
+  line-height: 1.7;
 }
 code {
   padding: 1px 5px;

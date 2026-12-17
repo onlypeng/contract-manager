@@ -54,6 +54,8 @@ docker compose -f docker-compose.prod.yml up -d
 - 发版时在开发机构建前端后执行 `python scripts/build_release.py`，生成 `dist/contract-manager-release-<版本>.zip`（仅含 `app/`、`web/dist/`、`wsgi.py`、`config.py` 等程序文件，约 5MB）。
 - 管理员在「系统设置 → 系统升级」上传该 zip：服务端会校验包结构/路径/语法，先备份 SQLite 数据库到 `data/upgrade/backups/`，把新版本解压到 `data/releases/`，原子切换 `current` 链接并写入重启请求；supervisor 随即平滑重启 gunicorn 加载新代码。镜像、LibreOffice、字体与 Python 依赖都无需重新下载或重建。
 - 升级历史记录在 `data/upgrade/history.json`；如需回退，可将 `data/releases/.current` 改回旧版本目录后重启容器，并用备份数据库恢复。
+- **数据库同步迁移**：升级时先对数据库副本用新版本代码做迁移预检；通过后备份数据库、在切换版本时对正式库执行新版本的 `init_db` 迁移（表结构、字典/标签数据迁移等全部幂等执行）；若正式迁移失败会回滚软链接并恢复数据库备份。升级记录会标注「数据库：已迁移」。
+- **自动检测与一键自动升级**：升级页打开时自动检测最新版本（也可点「检查更新」）。在 `.env` 配置更新源后可「自动下载并升级」：服务端读取发布源（默认 GitHub Releases API）→ 下载 `contract-manager-release-<版本>.zip` → 校验发布附件 `.sha256` → 备份数据库 → 预检并执行数据库迁移 → 切换版本 → 重启。私有仓库需在 `.env` 设置只读的 `UPDATE_GITHUB_TOKEN`（contents: read）；也可用 `UPDATE_FEED_URL` 指向自定义清单 `{version, download_url, sha256, notes}`。设置 `UPDATE_AUTO_UPGRADE=1`（配合 `UPDATE_AUTO_CHECK_INTERVAL_MIN`，默认 60 分钟）后后台调度器会定时自动检测并安装新版本。
 
 **版本号、GitHub Releases 与镜像命名**
 
