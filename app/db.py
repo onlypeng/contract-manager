@@ -457,6 +457,8 @@ DEFAULT_CONTRACT_TAGS = (
 DEFAULT_DICTIONARIES = (
     ("contract_type", "合同类型", "合同台账、模板、审批流程共用的合同类型", 10, (
         ("服务协议", "服务协议", 1),
+        ("服务合同", "服务合同", 0),
+        ("危废处置合同", "危废处置合同", 0),
         ("一次性服务合同", "一次性服务合同", 0),
         ("年度服务合同", "年度服务合同", 0),
         ("采购合同", "采购合同", 0),
@@ -497,18 +499,6 @@ DEFAULT_DICTIONARIES = (
         ("gif", "GIF 图片", 0),
         ("webp", "WebP 图片", 0),
         ("bmp", "BMP 图片", 0),
-    )),
-    ("attachment_max_count", "附件数量上限", "单次最多上传的普通附件数量（取启用且设为默认选项的值）", 45, (
-        ("10", "最多 10 个", 0),
-        ("20", "最多 20 个", 1),
-        ("50", "最多 50 个", 0),
-        ("100", "最多 100 个", 0),
-    )),
-    ("attachment_max_size_mb", "附件大小上限（MB）", "单个普通附件的大小上限，单位 MB（取启用且设为默认选项的值）", 50, (
-        ("10", "10 MB", 0),
-        ("20", "20 MB", 1),
-        ("50", "50 MB", 0),
-        ("100", "100 MB", 0),
     )),
     ("counterparty_category", "相对方类别", "相对方管理中的类别选项（客户 / 供应商 / 合作方等）", 55, (
         ("客户", "客户", 1),
@@ -590,6 +580,60 @@ def _seed_contract_tags(conn, now):
                VALUES (?, ?, ?, ?, 1, ?, ?)""",
             (name, group_name, description, index, now, now),
         )
+
+
+def _migrate_system_config(conn, now):
+    """Create the unified 系统配置 dictionary type and fold old entries in."""
+    from .system_config import DEFAULT_SYSTEM_CONFIG, SYSTEM_CONFIG_TYPE
+
+    conn.execute(
+        """INSERT OR IGNORE INTO dict_type
+             (code, name, description, is_system, sort_order, created_at, updated_at)
+           VALUES (?, '系统配置', ?, 1, 5, ?, ?)""",
+        (
+            SYSTEM_CONFIG_TYPE,
+            "系统级单项参数配置：附件数量、附件大小、合同大小、合同数量等（备注即配置值）",
+            now, now,
+        ),
+    )
+    # Migrate legacy standalone dictionary types before removing them.
+    legacy = ("attachment_max_count", "attachment_max_size_mb")
+    migrated = {}
+    for code in legacy:
+        row = conn.execute(
+            "SELECT value FROM dict_entry WHERE type_code = ? AND is_active = 1 "
+            "ORDER BY is_default DESC, sort_order, id LIMIT 1",
+            (code,),
+        ).fetchone()
+        if row and str(row["value"]).strip():
+            migrated[code] = str(row["value"]).strip()
+
+    for index, (key, label, default_value, _description) in enumerate(
+        DEFAULT_SYSTEM_CONFIG
+    ):
+        existing = conn.execute(
+            "SELECT id, remark FROM dict_entry WHERE type_code = ? AND value = ?",
+            (SYSTEM_CONFIG_TYPE, key),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                """INSERT INTO dict_entry
+                     (type_code, value, label, sort_order, is_active, is_default,
+                      remark, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?)""",
+                (
+                    SYSTEM_CONFIG_TYPE, key, label, index + 1,
+                    migrated.get(key, default_value), now, now,
+                ),
+            )
+        elif key in migrated and not (existing["remark"] or "").strip():
+            conn.execute(
+                "UPDATE dict_entry SET remark = ?, updated_at = ? WHERE id = ?",
+                (migrated[key], now, existing["id"]),
+            )
+    for code in legacy:
+        conn.execute("DELETE FROM dict_entry WHERE type_code = ?", (code,))
+        conn.execute("DELETE FROM dict_type WHERE code = ?", (code,))
 
 
 def _seed_dictionaries(conn, now):
@@ -1123,6 +1167,7 @@ def init_db(app=None):
         _seed_external_flow(conn, imported_at)
         _migrate_contract_tags(conn, imported_at)
         _seed_dictionaries(conn, imported_at)
+        _migrate_system_config(conn, imported_at)
         _seed_contract_tags(conn, imported_at)
         _seed_system_admin_position(conn, imported_at)
         conn.commit()

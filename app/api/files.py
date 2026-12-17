@@ -5,8 +5,8 @@ from flask import current_app, request, send_file
 
 from ..db import get_db
 from ..files import (
-    _type_clause, attachment_limits, save_contract_file,
-    validate_contract_upload,
+    _type_clause, attachment_limits, contract_file_limits, save_contract_file,
+    storage_size, validate_contract_upload,
 )
 from ..permission_catalog import has_permission
 from ..permissions import can_manage_contract, can_view_contract
@@ -92,7 +92,7 @@ def upload_file(contract_id):
         if len(uploads) > limits["max_count"]:
             return fail(
                 f"一次最多上传 {limits['max_count']} 个附件，请分批上传"
-                "（可在数据字典「附件数量上限」中调整）。",
+                "（可在数据字典「系统配置」中调整附件数量上限）。",
                 422,
             )
         # Validate the whole batch before persisting anything so a bad file
@@ -104,6 +104,33 @@ def upload_file(contract_id):
             if error:
                 prefix = f"第 {index} 个文件（{item.filename}）：" if len(uploads) > 1 else ""
                 return fail(prefix + error, 422)
+        existing_attachments = db.execute(
+            "SELECT COUNT(*) AS c FROM contract_file "
+            "WHERE contract_id = ? AND file_category = 'attachment' "
+            "AND deleted_at IS NULL",
+            (contract_id,),
+        ).fetchone()["c"]
+        if existing_attachments + len(uploads) > limits["max_count"]:
+            return fail(
+                f"该合同普通附件上限为 {limits['max_count']} 个"
+                f"（已有 {existing_attachments} 个，本次选择 {len(uploads)} 个），"
+                "可在数据字典「系统配置」中调整附件数量上限。",
+                422,
+            )
+        size_limit = contract_file_limits(db)
+        if size_limit["max_size_bytes"] > 0:
+            existing_total = db.execute(
+                "SELECT COALESCE(SUM(file_size), 0) AS total FROM contract_file "
+                "WHERE contract_id = ? AND deleted_at IS NULL",
+                (contract_id,),
+            ).fetchone()["total"] or 0
+            incoming_total = sum(storage_size(item) for item in uploads)
+            if existing_total + incoming_total > size_limit["max_size_bytes"]:
+                return fail(
+                    f"该合同文件总大小将超过上限 {size_limit['max_size_mb']}MB"
+                    "（可在数据字典「系统配置」中调整合同大小上限）。",
+                    422,
+                )
         file_ids = []
         for item in uploads:
             file_id, error = save_contract_file(

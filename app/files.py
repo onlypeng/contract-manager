@@ -7,7 +7,8 @@ from flask import (
 )
 
 from .db import get_db
-from .dictionaries import active_dict_values, dict_default
+from .dictionaries import active_dict_values
+from .system_config import get_int_config
 from .permissions import (
     can_manage_contract, can_view_contract, contract_access_required,
     current_user, login_required,
@@ -69,6 +70,7 @@ DEFAULT_ATTACHMENT_EXTENSIONS = (
 )
 ATTACHMENT_MAX_COUNT_FALLBACK = 20
 ATTACHMENT_MAX_SIZE_MB_FALLBACK = 20
+CONTRACT_MAX_SIZE_MB_FALLBACK = 500
 # Non-attachment uploads (sealed scans, supplements, template bodies) keep a
 # fixed per-file cap even though Flask's body ceiling is higher for batches.
 STRICT_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
@@ -94,16 +96,10 @@ def attachment_extensions(db):
 
 
 def attachment_limits(db):
-    """Current attachment rules read from 数据字典 (with safe fallbacks)."""
+    """Current attachment rules read from 数据字典 → 系统配置 (with fallbacks)."""
     extensions = attachment_extensions(db)
-    max_count = _positive_int(
-        dict_default(db, "attachment_max_count", ""), ATTACHMENT_MAX_COUNT_FALLBACK
-    )
-    max_size_mb = _positive_int(
-        dict_default(db, "attachment_max_size_mb", ""), ATTACHMENT_MAX_SIZE_MB_FALLBACK
-    )
-    max_count = min(max_count, 200)
-    max_size_mb = min(max_size_mb, 1024)
+    max_count = get_int_config(db, "attachment_max_count", minimum=1, maximum=5000)
+    max_size_mb = get_int_config(db, "attachment_max_size_mb", minimum=1, maximum=1024)
     ordered = sorted(extensions)
     return {
         "extensions": ordered,
@@ -112,6 +108,19 @@ def attachment_limits(db):
         "max_size_bytes": max_size_mb * 1024 * 1024,
         "accept": ",".join("." + ext for ext in ordered),
     }
+
+
+def contract_file_limits(db):
+    """Per-contract total file size cap (0 = unlimited)."""
+    max_size_mb = get_int_config(db, "contract_max_size_mb", minimum=0, maximum=10240)
+    return {
+        "max_size_mb": max_size_mb,
+        "max_size_bytes": max_size_mb * 1024 * 1024,
+    }
+
+
+def storage_size(storage):
+    return _stream_size(storage) if storage is not None else 0
 
 
 def _stream_size(storage):
@@ -169,7 +178,7 @@ def validate_contract_upload(storage, category="attachment", db=None, limits=Non
         if size > limits["max_size_bytes"]:
             return None, (
                 f"「{filename}」大小 {size / 1024 / 1024:.1f}MB，超过单个附件上限 "
-                f"{limits['max_size_mb']}MB（可在数据字典「附件大小上限」调整）。"
+                f"{limits['max_size_mb']}MB（可在数据字典「系统配置」中调整附件大小上限）。"
             )
         checker = MAGIC.get(ext)
         if checker:
@@ -208,6 +217,34 @@ def save_contract_file(contract_id, storage, category, file_type=None, remark=No
     ext, error = validate_contract_upload(storage, category, db=db)
     if error:
         return None, error
+    incoming_size = _stream_size(storage)
+
+    if category == "attachment":
+        limit_count = attachment_limits(db)["max_count"]
+        current_count = db.execute(
+            "SELECT COUNT(*) AS c FROM contract_file "
+            "WHERE contract_id = ? AND file_category = 'attachment' "
+            "AND deleted_at IS NULL",
+            (contract_id,),
+        ).fetchone()["c"]
+        if current_count >= limit_count:
+            return None, (
+                f"该合同普通附件已达上限 {limit_count} 个"
+                "（可在数据字典「系统配置」中调整附件数量上限）。"
+            )
+
+    size_limit = contract_file_limits(db)
+    if size_limit["max_size_bytes"] > 0:
+        current_total = db.execute(
+            "SELECT COALESCE(SUM(file_size), 0) AS total FROM contract_file "
+            "WHERE contract_id = ? AND deleted_at IS NULL",
+            (contract_id,),
+        ).fetchone()["total"] or 0
+        if current_total + incoming_size > size_limit["max_size_bytes"]:
+            return None, (
+                f"该合同文件总大小将超过上限 {size_limit['max_size_mb']}MB"
+                "（可在数据字典「系统配置」中调整合同大小上限）。"
+            )
 
     type_sql, type_value = _type_clause(file_type)
     if category == "attachment":

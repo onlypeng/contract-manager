@@ -31,6 +31,7 @@ from ..files import (
     MAGIC, attachment_limits, has_current_sealed_scan, save_contract_file,
 )
 from ..groups import active_group_names, group_choices
+from ..system_config import contract_count_limit_error
 from ..tags import tag_options
 from ..templates import read_required_fields
 from ..notifications import (
@@ -470,6 +471,11 @@ def _create_contract_record(db, user, payload):
             errors.append("只有已通过、已签署或已归档的合同可以续期。")
             renewed_from_id = None
 
+    if not errors:
+        quota_error = contract_count_limit_error(db)
+        if quota_error:
+            errors.append(quota_error)
+
     if errors:
         return None, errors, "提交的信息有误，请检查。"
 
@@ -899,6 +905,9 @@ def create_external_contract():
     errors.extend(_validate_sealed_uploads(
         sealed_files, "对方盖章的合同扫描件或照片"
     ))
+    quota_error = contract_count_limit_error(db)
+    if quota_error:
+        errors.append(quota_error)
     if errors:
         return fail("提交的信息有误，请检查。", 422, errors)
 
@@ -1008,6 +1017,9 @@ def create_signed_contract():
     errors.extend(_validate_sealed_uploads(
         sealed_files, "已签署的合同扫描件或照片（双方签字盖章）"
     ))
+    quota_error = contract_count_limit_error(db)
+    if quota_error:
+        errors.append(quota_error)
     if errors:
         return fail("提交的信息有误，请检查。", 422, errors)
 

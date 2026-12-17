@@ -42,6 +42,7 @@ const filteredTypes = computed(() => {
 const currentType = computed(
   () => types.value.find((item) => item.code === selectedCode.value) || null
 );
+const isSystemConfig = computed(() => selectedCode.value === "system_config");
 
 const currentEntries = computed(() =>
   selectedCode.value ? grouped.value[selectedCode.value] || [] : []
@@ -311,6 +312,9 @@ onMounted(load);
           <div class="dict-summary">
             <span>共 {{ currentType.entry_count }} 个选项，{{ currentType.active_count || 0 }} 个启用</span>
           </div>
+          <div v-if="isSystemConfig" class="inline-note" style="margin: 0 16px 12px">
+            系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）。
+          </div>
 
           <el-table :data="currentEntries" size="small" empty-text="该类型暂无选项">
             <el-table-column label="显示名称" min-width="150">
@@ -331,8 +335,11 @@ onMounted(load);
                 <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="remark" label="备注" min-width="130">
-              <template #default="{ row }">{{ row.remark || "-" }}</template>
+            <el-table-column :label="isSystemConfig ? '配置值' : '备注'" min-width="130">
+              <template #default="{ row }">
+                <strong v-if="isSystemConfig" class="mono">{{ row.remark || "-" }}</strong>
+                <span v-else>{{ row.remark || "-" }}</span>
+              </template>
             </el-table-column>
             <el-table-column label="操作" width="158" align="right">
               <template #default="{ row }">
@@ -378,12 +385,16 @@ onMounted(load);
       <el-form label-position="top">
         <el-row :gutter="14">
           <el-col :xs="24" :sm="12">
-            <el-form-item label="选项值" :required="entryMode === 'create'">
-              <el-input v-model="entryForm.value" :disabled="entryMode === 'edit'" placeholder="实际存储值，例如 CNY" />
+            <el-form-item :label="entryForm.type_code === 'system_config' ? '配置键' : '选项值'" :required="entryMode === 'create'">
+              <el-input
+                v-model="entryForm.value"
+                :disabled="entryMode === 'edit'"
+                :placeholder="entryForm.type_code === 'system_config' ? '配置项编码，例如 attachment_max_count' : '实际存储值，例如 CNY'"
+              />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
-            <el-form-item label="显示名称" required>
+            <el-form-item :label="entryForm.type_code === 'system_config' ? '配置名称' : '显示名称'" required>
               <el-input v-model="entryForm.label" placeholder="界面展示文案" />
             </el-form-item>
           </el-col>
@@ -398,12 +409,17 @@ onMounted(load);
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="备注">
-              <el-input v-model="entryForm.remark" placeholder="可选" />
+            <el-form-item :label="entryForm.type_code === 'system_config' ? '配置值' : '备注'">
+              <el-input
+                v-model="entryForm.remark"
+                :placeholder="entryForm.type_code === 'system_config' ? '例如 20 / 500（0 表示不限制）' : '可选'"
+              />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-checkbox v-model="entryForm.is_default">设为该类型的默认值（同时取消其他选项的默认）</el-checkbox>
+        <el-checkbox v-if="entryForm.type_code !== 'system_config'" v-model="entryForm.is_default">
+          设为该类型的默认值（同时取消其他选项的默认）
+        </el-checkbox>
       </el-form>
       <template #footer>
         <el-button @click="entryOpen = false">取消</el-button>
