@@ -600,9 +600,11 @@ def fetch_latest_release():
 
     version = str(payload.get("version") or payload.get("tag_name") or "").strip()
     version = version.lstrip("vV")
-    download_url = str(
-        payload.get("download_url") or payload.get("url") or ""
-    ).strip()
+    # NOTE: GitHub's Release API payload has a top-level "url" pointing to the
+    # API resource itself, never the asset. Only "download_url" is a package
+    # link (custom manifest feeds); when "assets" is present the asset's
+    # browser_download_url always wins.
+    download_url = str(payload.get("download_url") or "").strip()
     sha256 = str(payload.get("sha256") or payload.get("checksum") or "").strip().lower()
     notes = str(payload.get("notes") or payload.get("body") or "").strip()
     published_at = str(payload.get("published_at") or payload.get("released_at") or "").strip()
@@ -624,7 +626,9 @@ def fetch_latest_release():
             raise UpgradeError(
                 "最新发布中未找到升级包（contract-manager-release-*.zip）。", 502
             )
-        download_url = download_url or str(asset.get("browser_download_url") or "").strip()
+        asset_url = str(asset.get("browser_download_url") or "").strip()
+        if asset_url:
+            download_url = asset_url
         size = size or asset.get("size")
         digest = str(asset.get("digest") or "").strip().lower()
         if digest.startswith("sha256:"):
@@ -655,6 +659,11 @@ def fetch_latest_release():
             match = re.search(r"([0-9a-fA-F]{64})", data)
             if match:
                 sha256 = match.group(1).lower()
+
+    if not download_url and not isinstance(assets, list):
+        # Custom manifest feeds may use "url" as the package link; GitHub
+        # Release payloads always list assets so their API "url" is ignored.
+        download_url = str(payload.get("url") or "").strip()
 
     if not version:
         raise UpgradeError("版本信息缺少版本号。", 502)
