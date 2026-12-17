@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, openBlob, session } from "../api";
@@ -99,8 +99,41 @@ const statusTag = {
 
 const categoryLabel = { draft: "正文草稿", attachment: "普通附件", sealed_scan: "已盖章扫描件" };
 
+const sealedTypeList = computed(() => session.meta?.dicts?.sealed_scan_type || []);
+const sealedTypeMap = computed(() =>
+  Object.fromEntries(sealedTypeList.value.map((item) => [item.value, item.label]))
+);
+const sealedTypeOptions = computed(() => {
+  const active = sealedTypeList.value
+    .filter((item) => item.is_active !== false && item.is_active !== 0)
+    .map((item) => ({ value: item.value, label: item.label }));
+  if (active.length) return active;
+  return [
+    { value: "main", label: "主合同" },
+    { value: "page2", label: "第 2 页" },
+    { value: "page3", label: "第 3 页" },
+    { value: "page4", label: "第 4 页" },
+    { value: "page5", label: "第 5 页" },
+  ];
+});
+
+watch(
+  [() => uploadForm.file_category, sealedTypeOptions],
+  ([category, options]) => {
+    if (
+      category === "sealed_scan" &&
+      options.length &&
+      !options.some((item) => item.value === uploadForm.file_type)
+    ) {
+      uploadForm.file_type = options[0].value;
+    }
+  },
+  { immediate: true }
+);
+
 function fileTypeLabel(type) {
   if (!type) return "-";
+  if (sealedTypeMap.value[type]) return sealedTypeMap.value[type];
   if (type === "main") return "主合同";
   if (type === "annex") return "盖章页";
   if (type === "supplement") return "补充协议";
@@ -1261,15 +1294,18 @@ onMounted(load);
             </el-form-item>
           </el-col>
           <el-col v-if="uploadForm.file_category === 'sealed_scan'" :xs="24" :sm="12">
-            <el-form-item label="盖章件子类型">
+            <el-form-item label="盖章合同文件类型">
               <el-select v-model="uploadForm.file_type">
-                <el-option label="主合同（main）" value="main" />
-                <el-option label="第 2 页" value="page2" />
-                <el-option label="第 3 页" value="page3" />
-                <el-option label="第 4 页" value="page4" />
-                <el-option label="第 5 页" value="page5" />
+                <el-option
+                  v-for="item in sealedTypeOptions"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
               </el-select>
-              <div class="tool-hint">多页扫描件请逐页上传，分别选择对应页码。</div>
+              <div class="tool-hint">
+                多页扫描件请逐页上传并选择对应类型；类型可在数据字典「合同文件上传类型」中维护。
+              </div>
             </el-form-item>
           </el-col>
         </el-row>

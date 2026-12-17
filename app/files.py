@@ -7,7 +7,7 @@ from flask import (
 )
 
 from .db import get_db
-from .dictionaries import active_dict_values
+from .dictionaries import active_dict_values, dict_default
 from .system_config import get_int_config
 from .permissions import (
     can_manage_contract, can_view_contract, contract_access_required,
@@ -318,11 +318,14 @@ def upload_file(contract_id):
         return redirect(url_for("contracts.detail", contract_id=contract_id))
     file_type = request.form.get("file_type", "").strip() or None
     if category == "sealed_scan":
-        import re as _re
+        allowed_types = active_dict_values(db, "sealed_scan_type")
+        if not allowed_types:
+            flash("数据字典「合同文件上传类型」未配置启用的类型，请先维护。", "danger")
+            return redirect(url_for("contracts.detail", contract_id=contract_id))
         if not file_type:
-            file_type = "main"
-        if not _re.match(r"^(main|page[1-9]\d*)$", file_type):
-            flash("盖章扫描件页码类型无效。", "danger")
+            file_type = dict_default(db, "sealed_scan_type", "main")
+        if file_type not in allowed_types:
+            flash("盖章合同文件类型无效，请从数据字典「合同文件上传类型」中选择。", "danger")
             return redirect(url_for("contracts.detail", contract_id=contract_id))
     else:
         file_type = None

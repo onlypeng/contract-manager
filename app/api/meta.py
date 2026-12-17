@@ -160,6 +160,9 @@ def bootstrap():
             "counterparty_category": dict_options(
                 db, "counterparty_category", include_inactive=True
             ),
+            "sealed_scan_type": dict_options(
+                db, "sealed_scan_type", include_inactive=True
+            ),
         },
         "tags": tag_options(db, include_inactive=True),
         "attachment_rules": attachment_limits(db),

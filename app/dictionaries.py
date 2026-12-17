@@ -348,6 +348,13 @@ def _entry_references(db, entry):
         counts["counterparty"] = db.execute(
             "SELECT COUNT(*) AS c FROM counterparty WHERE category = ?", (value,)
         ).fetchone()["c"]
+    elif entry["type_code"] == "sealed_scan_type":
+        counts["contract_file"] = db.execute(
+            "SELECT COUNT(*) AS c FROM contract_file "
+            "WHERE file_category = 'sealed_scan' AND file_type = ? "
+            "AND deleted_at IS NULL",
+            (value,),
+        ).fetchone()["c"]
     return counts
 
 
