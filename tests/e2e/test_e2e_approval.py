@@ -46,10 +46,10 @@ print("=" * 70)
 
 # Setup: company + counterparty + template + contract
 client.put("/api/settings/company", headers=H, json={
-    "company_name": "甲方测试公司", "company_bank_name": "建行", "company_bank_account": "111",
+    "company_name": "甲方测试公司", "company_bank_name": "建行", "company_bank_account": "1234567890123456",
 })
 client.post("/api/counterparties", headers=H, json={
-    "name": "乙方测试公司", "bank_name": "工行", "bank_account": "222",
+    "name": "乙方测试公司", "bank_name": "工行", "bank_account": "6543210987654321",
 })
 from app.sample_template import build_sample_docx
 r = client.post("/api/templates", headers=H, data={

@@ -35,6 +35,8 @@ def _payload_fields(db, payload, current_category=None):
         errors.append("相对方名称不能超过 100 个字符。")
     if cleaned["email"] and not EMAIL_RE.match(cleaned["email"]):
         errors.append("联系邮箱格式不正确。")
+    from ..validators import validate_profile_fields
+    validate_profile_fields(cleaned, errors=errors)
     category = cleaned["category"]
     if category and category != (current_category or ""):
         allowed = active_dict_values(db, "counterparty_category")

@@ -70,6 +70,7 @@ PERMISSION_GROUPS = [
             {"key": "contract_renew", "label": "合同续期"},
             {"key": "contract_archive", "label": "归档合同"},
             {"key": "contract_terminate", "label": "终止合同"},
+            {"key": "contract_delete", "label": "删除合同（管理员）"},
             {"key": "contract_manage_files", "label": "上传/管理合同文件"},
             {"key": "contract_grant", "label": "添加合同管理人"},
             {"key": "contract_approve", "label": "审批待办（通过/退回/转交）"},

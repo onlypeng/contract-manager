@@ -1,13 +1,20 @@
 <script setup>
-import { computed, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
+import { isNonNegativeAmount } from "../validators";
 
+const props = defineProps({
+  renew: { type: Boolean, default: false },
+});
 const router = useRouter();
+const route = useRoute();
 const formRef = ref();
 const saving = ref(false);
+const loading = ref(false);
+const renewFromId = computed(() => (props.renew && route.params.id ? Number(route.params.id) : null));
 
 const meta = computed(() => session.meta || {});
 const types = computed(() => (meta.value.dicts?.contract_type || []).filter((t) => t.is_active !== false));
@@ -57,6 +64,54 @@ watch(() => form.group_name, (next) => {
   form.tags = pruneTagsForGroup(form.tags, tagOptions.value, next);
 });
 
+// ---- Renewal helpers (reuse the original term when renewing) ---------------
+function parseIso(value) {
+  if (!value) return null;
+  const d = new Date(`${value}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function fmtIso(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+async function loadRenewalSource() {
+  loading.value = true;
+  try {
+    const response = await api.get(`/contracts/${renewFromId.value}`);
+    const data = response.data;
+    const source = data.contract;
+    const end = parseIso(source.end_date);
+    const newStart = end ? fmtIso(new Date(end.getTime() + 86400000)) : "";
+    const start = parseIso(source.start_date);
+    const span = start && end ? Math.round((end - start) / 86400000) : -1;
+    const nextStart = parseIso(newStart);
+    const newEnd = nextStart && span >= 0
+      ? fmtIso(new Date(nextStart.getTime() + span * 86400000))
+      : "";
+    Object.assign(form, {
+      title: `${source.title}（续签）`,
+      contract_type: source.contract_type,
+      counterparty: source.counterparty,
+      amount: source.amount ?? "",
+      currency: source.currency || "CNY",
+      start_date: newStart,
+      signed_date: fmtIso(new Date()),
+      end_date: newEnd,
+      department: source.department || "",
+      group_name: source.group_name || "",
+      signer: source.signer || "",
+      remark: source.remark || "",
+      tags: [...(data.tags || data.waste_types || [])],
+    });
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    loading.value = false;
+  }
+}
+onMounted(() => {
+  if (props.renew && renewFromId.value) loadRenewalSource();
+});
+
 const scanFiles = ref([]);
 const attachmentFiles = ref([]);
 
@@ -90,6 +145,10 @@ function onAttachmentExceed() {
 
 async function submit() {
   if (!formRef.value) return;
+  if (!isNonNegativeAmount(form.amount)) {
+    ElMessage.warning("金额必须是数字（最多两位小数），且不能为负数。");
+    return;
+  }
   try {
     await formRef.value.validate();
   } catch (error) {
@@ -111,6 +170,7 @@ async function submit() {
     });
     scanFiles.value.forEach((file) => payload.append("sealed_scan", file));
     attachmentFiles.value.forEach((file) => payload.append("attachment", file));
+    if (renewFromId.value) payload.append("renewed_from_id", renewFromId.value);
     const response = await api.upload("/contracts/signed", payload);
     const warnings = response.data.warnings || [];
     ElMessage.success(response.message || "已签订合同已录入。");

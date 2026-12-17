@@ -233,6 +233,8 @@ def load_contract(contract_id, action="view"):
     ).fetchone()
     if contract is None:
         return None, fail("合同不存在。", 404)
+    if contract["deleted_at"] if "deleted_at" in contract.keys() else False:
+        return None, fail("合同不存在或已被删除。", 404)
     allowed = (can_view_contract(user, contract) if action == "view"
                else can_edit_contract(user, contract))
     if not allowed:

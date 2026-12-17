@@ -75,6 +75,10 @@ def can_manage_contract(user, contract):
 def can_view_contract(user, contract):
     if user is None or contract is None:
         return False
+    # Soft-deleted contracts are hidden from every view, including admin.
+    keys = contract.keys() if hasattr(contract, "keys") else contract
+    if "deleted_at" in keys and contract["deleted_at"]:
+        return False
     if user["role"] in ("admin", "legal"):
         return True
     if can_manage_contract(user, contract):
@@ -153,7 +157,7 @@ def visible_contract_where(user):
     cannot leak rows that never appear in a user's list.
     """
     if user["role"] in ("admin", "legal"):
-        return "1=1", []
+        return "c.deleted_at IS NULL", []
 
     # Every non-privileged role can see contracts they were granted to manage.
     conditions = [
@@ -175,4 +179,4 @@ def visible_contract_where(user):
             conditions.append("c.department = ?")
             params.append(user["department"])
 
-    return "(" + " OR ".join(conditions) + ")", params
+    return "c.deleted_at IS NULL AND (" + " OR ".join(conditions) + ")", params

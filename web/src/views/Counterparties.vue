@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session, loadBootstrap } from "../api";
+import { firstFieldError } from "../validators";
 
 const router = useRouter();
 const loading = ref(false);
@@ -83,6 +84,11 @@ async function openEdit(row) {
 async function save() {
   if (!form.name.trim()) {
     ElMessage.warning("请填写相对方名称");
+    return;
+  }
+  const fieldError = firstFieldError(form);
+  if (fieldError) {
+    ElMessage.warning(fieldError);
     return;
   }
   busy.value = true;

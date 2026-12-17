@@ -17,6 +17,7 @@ const uploadOpen = ref(false);
 const managerOpen = ref(false);
 const signOpen = ref(false);
 const terminateOpen = ref(false);
+const deleteOpen = ref(false);
 const busy = ref(false);
 
 const uploadForm = reactive({ file_category: "attachment", file_type: "main", remark: "" });
@@ -39,6 +40,7 @@ const attachmentExtText = computed(() =>
 const managerForm = reactive({ username: "" });
 const signForm = reactive({ signed_date: "", signer: "" });
 const terminateForm = reactive({ reason: "" });
+const deleteForm = reactive({ reason: "" });
 
 const payments = ref([]);
 const paymentSummary = ref(null);
@@ -526,6 +528,21 @@ async function doTerminate() {
   }
 }
 
+async function doDelete() {
+  busy.value = true;
+  try {
+    const response = await api.del(`/contracts/${contractId.value}`, { reason: deleteForm.reason });
+    ElMessage.success(response.message || "合同已删除。");
+    deleteOpen.value = false;
+    deleteForm.reason = "";
+    router.replace("/contracts");
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function addManager() {
   if (!managerForm.username) {
     ElMessage.warning("请选择用户");
@@ -749,6 +766,9 @@ onMounted(load);
               <el-dropdown-item divided v-if="permissions.can_terminate" @click="terminateOpen = true">
                 <span style="color: #be123c"><el-icon><CircleClose /></el-icon>终止合同</span>
               </el-dropdown-item>
+              <el-dropdown-item divided v-if="permissions.can_delete" @click="deleteOpen = true">
+                <span style="color: #be123c"><el-icon><Delete /></el-icon>删除合同</span>
+              </el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -783,9 +803,6 @@ onMounted(load);
                   <el-descriptions-item label="部门">{{ contract.department || "-" }}</el-descriptions-item>
                   <el-descriptions-item label="签署日期">{{ contract.signed_date || "-" }}</el-descriptions-item>
                   <el-descriptions-item label="签署人">{{ contract.signer || "-" }}</el-descriptions-item>
-                  <el-descriptions-item label="纸质原件位置" :span="isMobile ? 1 : 2">
-                    {{ contract.original_location || "-" }}
-                  </el-descriptions-item>
                   <el-descriptions-item label="创建时间">{{ contract.created_at }}</el-descriptions-item>
                   <el-descriptions-item label="最近更新">{{ contract.updated_at }}</el-descriptions-item>
                   <el-descriptions-item v-if="detail.renewed_from" label="续签来源" :span="isMobile ? 1 : 2">
@@ -1369,6 +1386,26 @@ onMounted(load);
       <template #footer>
         <el-button @click="terminateOpen = false">取消</el-button>
         <el-button type="danger" :loading="busy" @click="doTerminate">确认终止</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 删除合同 -->
+    <el-dialog v-model="deleteOpen" title="删除合同" width="480px">
+      <el-alert
+        type="error"
+        :closable="false"
+        show-icon
+        title="删除后该合同将从台账与统计中移除，文件内容与操作日志仍保留。此操作会记入操作日志，且不可通过界面恢复。"
+        style="margin-bottom: 14px"
+      />
+      <el-form label-position="top">
+        <el-form-item label="删除原因（记入操作日志）">
+          <el-input v-model="deleteForm.reason" placeholder="例如：误建 / 测试合同 / 重复录入" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deleteOpen = false">取消</el-button>
+        <el-button type="danger" :loading="busy" @click="doDelete">确认删除</el-button>
       </template>
     </el-dialog>
 

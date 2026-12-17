@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, fetchBlobGet, loadBootstrap, session } from "../api";
+import { firstFieldError } from "../validators";
 
 const loading = ref(false);
 const saving = ref(false);
@@ -63,6 +64,11 @@ async function load() {
 async function save() {
   if (!form.company_name?.trim()) {
     ElMessage.warning("请先填写公司名称。");
+    return;
+  }
+  const fieldError = firstFieldError(form);
+  if (fieldError) {
+    ElMessage.warning(fieldError);
     return;
   }
   saving.value = true;

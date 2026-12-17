@@ -98,7 +98,7 @@ r = client.get("/api/settings/company", headers=H)
 check("company GET 200", r.status_code == 200, str(r.status_code))
 r = client.put("/api/settings/company", headers=H, json={
     "company_name": "测试甲方有限公司",
-    "company_credit_code": "91310000TEST0000001",
+    "company_credit_code": "91310000MA1FL0XY23",
     "company_legal_person": "张三",
     "company_bank_name": "中国银行上海分行",
     "company_bank_account": "1234567890123456",
@@ -113,7 +113,7 @@ check("company persisted", co.get("company_name") == "测试甲方有限公司",
 print("\n[5] Counterparty CRUD")
 r = client.post("/api/counterparties", headers=H, json={
     "name": "测试乙方科技有限公司",
-    "tax_no": "91310000TEST0000002",
+    "tax_no": "91310000MA1FL0XY24",
     "bank_name": "工商银行北京分行",
     "bank_account": "6543210987654321",
     "contact_person": "王五", "contact_phone": "13800000000",

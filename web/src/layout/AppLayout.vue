@@ -402,14 +402,13 @@ function runTabMenuCommand(command) {
           <template #title><span class="menu-label">待办审批</span></template>
         </el-menu-item>
 
-        <template v-if="menus.groups || menus.group_summary || menus.contract_tags">
+        <template v-if="menus.groups || menus.contract_tags">
           <el-sub-menu index="group">
             <template #title>
               <el-icon><CollectionTag /></el-icon>
               <span class="menu-label">分组与标签</span>
             </template>
             <el-menu-item v-if="menus.groups" index="/groups">分组维护</el-menu-item>
-            <el-menu-item v-if="menus.group_summary" index="/groups/summary">分组汇总</el-menu-item>
             <el-menu-item v-if="menus.contract_tags" index="/tags">标签管理</el-menu-item>
           </el-sub-menu>
         </template>

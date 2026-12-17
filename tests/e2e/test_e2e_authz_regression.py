@@ -199,7 +199,7 @@ if temp_id:
     client.post(f"/api/admin/users/{temp_id}/toggle", headers=H, json={})
 
 r = client.put("/api/settings/company", headers=H, json={
-    "company_name": "测试甲方公司", "company_credit_code": "91310000TEST",
+    "company_name": "测试甲方公司", "company_credit_code": "91310000MA1FL0XY25",
     "company_address": "测试路1号", "company_legal_person": "法人",
     "company_phone": "021-12345678", "company_email": "a@example.com",
     "company_bank_name": "测试银行", "company_bank_account": "6222000011112222",
@@ -215,7 +215,7 @@ check("company seal uploaded", r.status_code == 200,
 r = client.post("/api/counterparties", headers=H, json={
     "name": "敏感相对方", "category": "客户", "contact_person": "联系人",
     "contact_phone": "13800001111", "email": "cp@example.com",
-    "address": "客户地址", "tax_no": "91310000CP", "bank_name": "客户银行",
+    "address": "客户地址", "tax_no": "91310000MA1FL0XY26", "bank_name": "客户银行",
     "bank_account": "6222888899990000",
 })
 CP_ID = (jr(r).get("data") or {}).get("id")

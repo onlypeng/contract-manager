@@ -518,9 +518,14 @@ def get_company_profile():
 @api_bp.put("/settings/company")
 @api_permission_required("company_manage")
 def save_company_profile():
+    from ..validators import validate_profile_fields
     db = get_db()
     user = resolve_user()
-    values = save_company(db, body() or {}, user["id"])
+    payload = body() or {}
+    errors = validate_profile_fields(payload)
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+    values = save_company(db, payload, user["id"])
     log_action("settings", "update", detail="更新本公司信息")
     return ok({"company": values}, message="本公司信息已保存。")
 

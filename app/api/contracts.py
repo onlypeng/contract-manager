@@ -75,6 +75,34 @@ def _int_or_none(value):
         return None
 
 
+def _validate_renewal_source(db, user, raw_id, errors):
+    """Validate a ``renewed_from_id`` for any creation flow.
+
+    Shared by the standard / external / signed create endpoints so a renewal
+    keeps its chain no matter which entry mode the user picked. Returns the
+    validated id (or None) and appends friendly errors.
+    """
+    renewed_from_id = _int_or_none(raw_id)
+    if not renewed_from_id:
+        return None
+    row = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (renewed_from_id,)
+    ).fetchone()
+    if row is None:
+        errors.append("续期来源合同不存在。")
+        return None
+    if not can_view_contract(user, row):
+        errors.append("你没有权限基于该合同创建续期合同。")
+        return None
+    if "contract_renew" not in user_permission_keys(db, user):
+        errors.append("你没有续期合同的权限。")
+        return None
+    if row["status"] not in ("approved", "signed", "archived"):
+        errors.append("只有已通过、已签署或已归档的合同可以续期。")
+        return None
+    return renewed_from_id
+
+
 def _resolve_template_values(db, result, raw_json, contract_no=None):
     """Merge typed values with fixed variables (company / counterparty / contract).
 
@@ -428,6 +456,7 @@ def contract_detail(contract_id):
             "can_renew": (contract["status"] in ("approved", "signed", "archived")
                           and (can_manage or privileged) and can("contract_renew")),
             "can_terminate": (editable and privileged and can("contract_terminate")),
+            "can_delete": (user["role"] == "admin" and can("contract_delete")),
         },
     })
 
@@ -453,24 +482,9 @@ def _create_contract_record(db, user, payload):
 
     # Optional renewal link: the new contract copies from an existing effective
     # contract (approved / signed / archived) and then runs the normal flow.
-    renewed_from_id = _int_or_none((payload or {}).get("renewed_from_id"))
-    renewed_from_row = None
-    if renewed_from_id:
-        renewed_from_row = db.execute(
-            "SELECT * FROM contract WHERE id = ?", (renewed_from_id,)
-        ).fetchone()
-        if renewed_from_row is None:
-            errors.append("续期来源合同不存在。")
-            renewed_from_id = None
-        elif not can_view_contract(user, renewed_from_row):
-            errors.append("你没有权限基于该合同创建续期合同。")
-            renewed_from_id = None
-        elif "contract_renew" not in user_permission_keys(db, user):
-            errors.append("你没有续期合同的权限。")
-            renewed_from_id = None
-        elif renewed_from_row["status"] not in ("approved", "signed", "archived"):
-            errors.append("只有已通过、已签署或已归档的合同可以续期。")
-            renewed_from_id = None
+    renewed_from_id = _validate_renewal_source(
+        db, user, (payload or {}).get("renewed_from_id"), errors
+    )
 
     if not errors:
         quota_error = contract_count_limit_error(db)
@@ -904,6 +918,9 @@ def create_external_contract():
     validated_dept = _validate_department(db, form["department"], user, errors)
     raw_tags = request.form.getlist("tags") or request.form.getlist("waste_types")
     tags = normalize_tags(db, raw_tags, errors)
+    renewed_from_id = _validate_renewal_source(
+        db, user, request.form.get("renewed_from_id"), errors
+    )
 
     sealed_files = [
         item for item in request.files.getlist("sealed_scan")
@@ -926,9 +943,9 @@ def create_external_contract():
              (contract_no, title, contract_type, counterparty, amount, currency,
               start_date, end_date, owner_id, department, department_id, template_id,
               source, group_name, status, signed_date, signer,
-              original_location, remark, created_at, updated_at)
+              original_location, remark, renewed_from_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
-                   'external', ?, 'draft', ?, ?, ?, ?, ?, ?)""",
+                   'external', ?, 'draft', ?, ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, form["title"], contract_type, form["counterparty"],
             amount, currency, form["start_date"] or None, end_date,
@@ -936,7 +953,7 @@ def create_external_contract():
             _department_id(db, validated_dept or user["department"]),
             form["group_name"] or None, signed_date,
             form["signer"] or user["display_name"], location,
-            form["remark"] or None, now, now,
+            form["remark"] or None, renewed_from_id, now, now,
         ),
     )
     contract_id = cursor.lastrowid
@@ -973,7 +990,8 @@ def create_external_contract():
     log_action("contract", "register_external", object_id=contract_id,
                contract_id=contract_id,
                detail=f"登记外部合同 {contract_no}（{form['counterparty']}），"
-                      f"盖章件 {len(sealed_files)} 页，状态 {status}")
+                      f"盖章件 {len(sealed_files)} 页，状态 {status}"
+                      + (f"（基于原合同 #{renewed_from_id} 续期）" if renewed_from_id else ""))
     message = (
         "外部合同已登记并提交审批。" if status == "approving" else "外部合同已登记为草稿。"
     )
@@ -1016,6 +1034,9 @@ def create_signed_contract():
     validated_dept = _validate_department(db, form["department"], user, errors)
     raw_tags = request.form.getlist("tags") or request.form.getlist("waste_types")
     tags = normalize_tags(db, raw_tags, errors)
+    renewed_from_id = _validate_renewal_source(
+        db, user, request.form.get("renewed_from_id"), errors
+    )
 
     sealed_files = [
         item for item in request.files.getlist("sealed_scan")
@@ -1038,16 +1059,16 @@ def create_signed_contract():
              (contract_no, title, contract_type, counterparty, amount, currency,
               start_date, signed_date, end_date, owner_id, department, department_id,
               template_id, source, group_name, status, signer,
-              original_location, remark, created_at, updated_at)
+              original_location, remark, renewed_from_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
-                   'signed', ?, 'signed', ?, ?, ?, ?, ?)""",
+                   'signed', ?, 'signed', ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, form["title"], contract_type, form["counterparty"],
             amount, currency, start_date, signed_date, end_date,
             user["id"], validated_dept or user["department"],
             _department_id(db, validated_dept or user["department"]),
             form["group_name"] or None, form["signer"] or user["display_name"],
-            location, form["remark"] or None, now, now,
+            location, form["remark"] or None, renewed_from_id, now, now,
         ),
     )
     contract_id = cursor.lastrowid
@@ -1072,7 +1093,8 @@ def create_signed_contract():
     log_action("contract", "register_signed", object_id=contract_id,
                contract_id=contract_id,
                detail=f"录入已签合同 {contract_no}（{form['counterparty']}），"
-                      f"签署件 {len(sealed_files)} 页")
+                      f"签署件 {len(sealed_files)} 页"
+                      + (f"（基于原合同 #{renewed_from_id} 续期）" if renewed_from_id else ""))
     return ok({
         "id": contract_id,
         "contract_no": contract_no,
@@ -1257,6 +1279,40 @@ def terminate_contract(contract_id):
     log_action("contract", "terminate", object_id=contract_id,
                contract_id=contract_id, detail=f"终止合同，原因：{reason}")
     return ok({"status": "terminated"}, message="合同已终止。")
+
+
+@api_bp.delete("/contracts/<int:contract_id>")
+@api_permission_required("contract_delete")
+def delete_contract(contract_id):
+    """Soft-delete a contract (admin only); keep files/audit rows intact."""
+    user = resolve_user()
+    if user["role"] != "admin":
+        return fail("只有系统管理员可以删除合同。", 403)
+    contract = get_db().execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        return fail("合同不存在。", 404)
+    if contract["deleted_at"]:
+        return fail("合同已被删除。", 409)
+    payload = body() or {}
+    reason = (payload.get("reason") or "").strip() or "未填写"
+    db = get_db()
+    now = now_str()
+    db.execute(
+        "UPDATE contract SET deleted_at = ?, updated_at = ? WHERE id = ?",
+        (now, now, contract_id),
+    )
+    # Drop any pending approval todos / notifications so they don't linger.
+    clear_todos_for_contract(db, contract_id)
+    db.commit()
+    log_action(
+        "contract", "delete", object_id=contract_id, contract_id=contract_id,
+        detail=(f"删除合同 {contract['contract_no']} · {contract['title']}；"
+                f"金额 {contract['amount'] or 0} {contract['currency'] or 'CNY'}；"
+                f"原因：{reason}"),
+    )
+    return ok({"id": contract_id}, message="合同已删除，操作已记入日志。")
 
 
 # ---------------------------------------------------------------------------

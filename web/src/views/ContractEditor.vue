@@ -6,6 +6,7 @@ import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
 import { setTabTitle } from "../tabs";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
+import { isNonNegativeAmount } from "../validators";
 
 const props = defineProps({
   external: { type: Boolean, default: false },
@@ -56,7 +57,8 @@ const contractId = computed(() => (route.params.id ? Number(route.params.id) : n
 const isRenew = computed(() => props.renew);
 const renewFromId = computed(() => (isRenew.value ? contractId.value : null));
 const isEdit = computed(() => Boolean(contractId.value) && !isRenew.value);
-const isExternal = computed(() => props.external && !isEdit.value && !isRenew.value);
+// External registration mode can also be used for renewals (renew + external).
+const isExternal = computed(() => props.external && !isEdit.value);
 const title = computed(() =>
   isRenew.value
     ? "合同续期"
@@ -170,8 +172,6 @@ function renewalEnd(startDate, endDate, newStart) {
   return formatIsoDate(nextEnd);
 }
 
-const originalLocation = ref("");
-const archiveLocation = computed(() => session.meta?.archive_location || "合同档案（纸质原件）");
 
 // --- Template field filling -------------------------------------------------
 const templateFields = ref([]);
@@ -691,7 +691,6 @@ async function loadRenewalSource() {
     contractNo.value = "";
     titleTouched.value = true;
     useSeal.value = source.seal_enabled !== 0 && source.seal_enabled !== false;
-    originalLocation.value = archiveLocation.value;
     pendingValues.value = data.template_values || null;
     if (form.template_id) await loadTemplateFields();
     if (pendingValues.value) restorePendingValues();
@@ -714,7 +713,6 @@ async function load() {
     form.department = memo.department || session.user?.department || "";
     form.group_name = memo.group_name || "";
     form.start_date = today();
-    originalLocation.value = archiveLocation.value;
     return;
   }
   loading.value = true;
@@ -744,7 +742,6 @@ async function load() {
     }
     titleTouched.value = true;
     useSeal.value = contract.seal_enabled !== 0 && contract.seal_enabled !== false;
-    originalLocation.value = contract.original_location || archiveLocation.value;
     pendingValues.value = data.template_values || null;
     if (form.template_id) await loadTemplateFields();
     if (pendingValues.value) {
@@ -782,6 +779,10 @@ function onSealedExceed() {
 
 async function submit(mode = "draft") {
   if (!formRef.value) return;
+  if (!isNonNegativeAmount(form.amount)) {
+    ElMessage.warning("金额必须是数字（最多两位小数），且不能为负数。");
+    return;
+  }
   if (isExternal.value && !files.sealed_scan.length) {
     ElMessage.error("请上传对方盖章的合同扫描件或照片（PDF / JPG / PNG）。");
     return;
@@ -826,6 +827,7 @@ async function submit(mode = "draft") {
       });
       files.sealed_scan.forEach((file) => payload.append("sealed_scan", file));
       files.attachment.forEach((file) => payload.append("attachment", file));
+      if (isRenew.value) payload.append("renewed_from_id", renewFromId.value);
       payload.append("submit", mode === "submit" ? "1" : "0");
       const response = await api.upload("/contracts/external", payload);
       const warnings = response.data.warnings || [];
@@ -1363,18 +1365,7 @@ onMounted(async () => {
         <div class="panel-head"><span class="panel-title"><el-icon><Box /></el-icon>05 · 归档信息</span></div>
         <div class="panel-body">
           <el-row :gutter="16">
-            <el-col :xs="24" :md="12">
-              <el-form-item label="纸质原件存放位置（统一目录）">
-                <div class="auto-location">
-                  <el-icon><Files /></el-icon>
-                  <div>
-                    <div class="auto-location-value">{{ originalLocation }}</div>
-                    <div class="tool-hint">统一归档目录 <HintTip content="所有合同统一存放于公司合同档案目录，不按用户区分，不可手动修改；如需调整请管理员修改部署配置。" /></div>
-                  </div>
-                </div>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :md="12">
+            <el-col :xs="24">
               <el-form-item label="备注">
                 <el-input v-model="form.remark" placeholder="可选" />
               </el-form-item>

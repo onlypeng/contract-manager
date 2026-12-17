@@ -1039,6 +1039,8 @@ def init_db(app=None):
             )
         if "renewed_from_id" not in columns:
             conn.execute("ALTER TABLE contract ADD COLUMN renewed_from_id INTEGER")
+        if "deleted_at" not in columns:
+            conn.execute("ALTER TABLE contract ADD COLUMN deleted_at TEXT")
         for table in ("user", "contract"):
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "department_id" not in cols:

@@ -53,9 +53,8 @@ const routes = [
       {
         path: "contracts/:id/renew",
         name: "contract-renew",
-        component: () => import("./views/ContractEditor.vue"),
+        component: () => import("./views/ContractRenew.vue"),
         meta: { title: "合同续期", layer: "sub", owner: "/contracts" },
-        props: { renew: true },
       },
       {
         path: "contracts/:id",
