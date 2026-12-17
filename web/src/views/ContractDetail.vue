@@ -20,7 +20,8 @@ const terminateOpen = ref(false);
 const busy = ref(false);
 
 const uploadForm = reactive({ file_category: "attachment", file_type: "main", remark: "" });
-const uploadFile = ref(null);
+const uploadFiles = ref([]);
+const uploadRef = ref(null);
 const managerForm = reactive({ username: "" });
 const signForm = reactive({ signed_date: "", signer: "" });
 const terminateForm = reactive({ reason: "" });
@@ -533,32 +534,54 @@ async function removeManager(row) {
   }
 }
 
-function onPickFile(file) {
-  uploadFile.value = file.raw || null;
-  return false;
+function syncUploadFiles(_file, fileList) {
+  uploadFiles.value = (fileList || [])
+    .map((item) => item.raw)
+    .filter(Boolean);
+}
+
+function clearUploadSelection() {
+  uploadFiles.value = [];
+  uploadRef.value?.clearFiles?.();
+}
+
+function onUploadCategoryChange() {
+  clearUploadSelection();
+}
+
+function onUploadExceed() {
+  ElMessage.warning(
+    uploadForm.file_category === "attachment"
+      ? "一次最多选择 20 个附件，请分批上传。"
+      : "已盖章扫描件每次只能上传 1 个文件。"
+  );
 }
 
 async function doUpload() {
-  if (!uploadFile.value) {
+  if (!uploadFiles.value.length) {
     ElMessage.warning("请选择要上传的文件");
+    return;
+  }
+  if (uploadForm.file_category === "sealed_scan" && uploadFiles.value.length > 1) {
+    ElMessage.warning("已盖章扫描件每次只能上传 1 个文件");
     return;
   }
   busy.value = true;
   try {
     const payload = new FormData();
-    payload.append("file", uploadFile.value);
+    uploadFiles.value.forEach((file) => payload.append("file", file));
     payload.append("file_category", uploadForm.file_category);
     if (uploadForm.file_category === "sealed_scan") payload.append("file_type", uploadForm.file_type);
     if (uploadForm.remark) payload.append("remark", uploadForm.remark);
     const response = await api.upload(`/contracts/${contractId.value}/files`, payload);
     ElMessage.success(response.message || "文件已上传。");
     uploadOpen.value = false;
-    uploadFile.value = null;
+    clearUploadSelection();
     uploadForm.remark = "";
     await load();
     activeTab.value = "files";
   } catch (error) {
-    ElMessage.error(error.message);
+    ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
     busy.value = false;
   }
@@ -1035,13 +1058,19 @@ onMounted(load);
             </el-table-column>
             <el-table-column label="版本" width="92">
               <template #default="{ row }">
-                <span class="num-strong">v{{ row.version_no }}</span>
-                <div v-if="row.frozen_at" class="tool-hint">{{ row.frozen_at }}</div>
+                <template v-if="row.file_category === 'attachment'">
+                  <span class="tool-hint">-</span>
+                </template>
+                <template v-else>
+                  <span class="num-strong">v{{ row.version_no }}</span>
+                  <div v-if="row.frozen_at" class="tool-hint">{{ row.frozen_at }}</div>
+                </template>
               </template>
             </el-table-column>
             <el-table-column label="状态" width="96">
               <template #default="{ row }">
-                <el-tag v-if="row.frozen_at" type="warning" size="small" effect="dark">已定版</el-tag>
+                <el-tag v-if="row.file_category === 'attachment'" type="success" size="small">有效</el-tag>
+                <el-tag v-else-if="row.frozen_at" type="warning" size="small" effect="dark">已定版</el-tag>
                 <el-tag v-else-if="row.is_current" type="success" size="small">当前</el-tag>
                 <span v-else class="tool-hint">历史</span>
               </template>
@@ -1196,7 +1225,7 @@ onMounted(load);
         <el-row :gutter="14">
           <el-col :xs="24" :sm="12">
             <el-form-item label="文件分类">
-              <el-select v-model="uploadForm.file_category">
+              <el-select v-model="uploadForm.file_category" @change="onUploadCategoryChange">
                 <el-option label="普通附件" value="attachment" />
                 <el-option label="已盖章扫描件" value="sealed_scan" />
               </el-select>
@@ -1215,10 +1244,26 @@ onMounted(load);
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="选择文件">
-          <el-upload :auto-upload="false" :limit="1" accept=".pdf,.jpg,.jpeg,.png" :on-change="onPickFile">
+        <el-form-item :label="uploadForm.file_category === 'attachment' ? '选择文件（可多选）' : '选择文件'">
+          <el-upload
+            ref="uploadRef"
+            :auto-upload="false"
+            :multiple="uploadForm.file_category === 'attachment'"
+            :limit="uploadForm.file_category === 'attachment' ? 20 : 1"
+            accept=".pdf,.jpg,.jpeg,.png"
+            :on-change="syncUploadFiles"
+            :on-remove="syncUploadFiles"
+            :on-exceed="onUploadExceed"
+          >
             <el-button><el-icon><FolderOpened /></el-icon>选择文件</el-button>
-            <template #tip><div class="tool-hint">支持 PDF / JPG / PNG，单文件 ≤ 20MB；同名文件自动递增版本号。</div></template>
+            <template #tip>
+              <div class="tool-hint" v-if="uploadForm.file_category === 'attachment'">
+                支持 PDF / JPG / PNG，单文件 ≤ 20MB；可一次选择多个附件，每个附件独立保存，互不覆盖（最多 20 个）。
+              </div>
+              <div class="tool-hint" v-else>
+                支持 PDF / JPG / PNG，单文件 ≤ 20MB；扫描件请逐页单选上传，同类型会保留版本历史。
+              </div>
+            </template>
           </el-upload>
         </el-form-item>
         <el-form-item label="备注">

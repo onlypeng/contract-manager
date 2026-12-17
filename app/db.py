@@ -928,6 +928,13 @@ def init_db(app=None):
         if "department_id" not in pos_cols:
             conn.execute("ALTER TABLE position ADD COLUMN department_id INTEGER")
 
+        # Attachments used to share the version chain with sealed scans; now
+        # every attachment is independent, so restore them as current v1.
+        conn.execute(
+            "UPDATE contract_file SET is_current = 1, version_no = 1 "
+            "WHERE file_category = 'attachment' AND deleted_at IS NULL"
+        )
+
         # Tags can be organised into groups (e.g. 固废种类 / 业务分类).
         tag_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(contract_tag_master)")

@@ -49,12 +49,8 @@ def _type_clause(file_type):
     return "COALESCE(file_type, '') = COALESCE(?, '')", value
 
 
-def save_contract_file(contract_id, storage, category, file_type=None, remark=None):
-    """Persist one uploaded file and return ``(file_id, error_message)``.
-
-    Handles UUID renaming, magic-number validation, SHA-256, version numbering
-    and demoting older versions of the same category/type to ``is_current=0``.
-    """
+def validate_contract_upload(storage):
+    """Validate one upload (name + extension + magic bytes) -> (ext, error)."""
     if storage is None or not storage.filename:
         return None, "未选择文件。"
     if not allowed_file(storage.filename):
@@ -65,23 +61,40 @@ def save_contract_file(contract_id, storage, category, file_type=None, remark=No
     storage.stream.seek(0)
     if ext not in MAGIC or not MAGIC[ext](head):
         return None, "文件内容与扩展名不符，请上传有效的图片或 PDF 文件。"
+    return ext, None
+
+
+def save_contract_file(contract_id, storage, category, file_type=None, remark=None):
+    """Persist one uploaded file and return ``(file_id, error_message)``.
+
+    Handles UUID renaming, magic-number validation, SHA-256 and version
+    numbering. ``sealed_scan`` / ``draft`` files are versioned per
+    category+type (newer uploads demote older ones); ``attachment`` files are
+    independent attachments, so uploading a new one never hides previous
+    attachments as "history".
+    """
+    ext, error = validate_contract_upload(storage)
+    if error:
+        return None, error
 
     db = get_db()
     type_sql, type_value = _type_clause(file_type)
-    version_row = db.execute(
-        f"""SELECT MAX(version_no) AS max_version FROM contract_file
-             WHERE contract_id = ? AND file_category = ? AND {type_sql}""",
-        (contract_id, category, type_value),
-    ).fetchone()
-    version_no = (version_row["max_version"] or 0) + 1
-
-    # Demote every previous version of this category/type.
-    db.execute(
-        f"""UPDATE contract_file SET is_current = 0
-             WHERE contract_id = ? AND file_category = ? AND {type_sql}
-               AND deleted_at IS NULL""",
-        (contract_id, category, type_value),
-    )
+    if category == "attachment":
+        version_no = 1
+    else:
+        version_row = db.execute(
+            f"""SELECT MAX(version_no) AS max_version FROM contract_file
+                 WHERE contract_id = ? AND file_category = ? AND {type_sql}""",
+            (contract_id, category, type_value),
+        ).fetchone()
+        version_no = (version_row["max_version"] or 0) + 1
+        # Demote every previous version of this category/type.
+        db.execute(
+            f"""UPDATE contract_file SET is_current = 0
+                 WHERE contract_id = ? AND file_category = ? AND {type_sql}
+                   AND deleted_at IS NULL""",
+            (contract_id, category, type_value),
+        )
 
     relative_path = make_stored_path(contract_id, storage.filename)
     abs_path = safe_upload_path(relative_path)

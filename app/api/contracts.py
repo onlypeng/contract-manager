@@ -925,13 +925,19 @@ def create_external_contract():
     save_contract_tags(db, contract_id, tags)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "外部合同盖章件", warnings)
-    attachment = request.files.get("attachment")
-    if attachment and attachment.filename:
+    attachments = [
+        item for item in request.files.getlist("attachment")
+        if item is not None and item.filename
+    ]
+    if len(attachments) > 20:
+        warnings.append("其他附件最多 20 个，超出部分未保存。")
+        attachments = attachments[:20]
+    for attachment in attachments:
         _fid, upload_error = save_contract_file(
             contract_id, attachment, "attachment", None, None
         )
         if upload_error:
-            warnings.append(f"附件上传失败：{upload_error}")
+            warnings.append(f"附件「{attachment.filename}」上传失败：{upload_error}")
 
     db.commit()
     status = "draft"
@@ -1026,13 +1032,19 @@ def create_signed_contract():
     save_contract_tags(db, contract_id, tags)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "已签合同扫描件", warnings)
-    attachment = request.files.get("attachment")
-    if attachment and attachment.filename:
+    attachments = [
+        item for item in request.files.getlist("attachment")
+        if item is not None and item.filename
+    ]
+    if len(attachments) > 20:
+        warnings.append("其他附件最多 20 个，超出部分未保存。")
+        attachments = attachments[:20]
+    for attachment in attachments:
         _fid, upload_error = save_contract_file(
             contract_id, attachment, "attachment", None, None
         )
         if upload_error:
-            warnings.append(f"附件上传失败：{upload_error}")
+            warnings.append(f"附件「{attachment.filename}」上传失败：{upload_error}")
     db.commit()
     log_action("contract", "register_signed", object_id=contract_id,
                contract_id=contract_id,

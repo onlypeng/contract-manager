@@ -44,7 +44,7 @@ const form = reactive({
 });
 
 const scanFiles = ref([]);
-const attachment = ref(null);
+const attachmentFiles = ref([]);
 
 const rules = {
   title: [{ required: true, message: "请填写合同标题", trigger: "blur" }],
@@ -66,8 +66,12 @@ function onScanExceed() {
   ElMessage.warning("扫描件最多上传 9 个文件，请合并或分批上传。");
 }
 
-function onAttachmentChange(file) {
-  attachment.value = file.raw || null;
+function onAttachmentChange(_file, fileList) {
+  attachmentFiles.value = (fileList || []).map((item) => item.raw).filter(Boolean);
+}
+
+function onAttachmentExceed() {
+  ElMessage.warning("其他附件最多上传 20 个文件，请分批上传。");
 }
 
 async function submit() {
@@ -92,7 +96,7 @@ async function submit() {
       }
     });
     scanFiles.value.forEach((file) => payload.append("sealed_scan", file));
-    if (attachment.value) payload.append("attachment", attachment.value);
+    attachmentFiles.value.forEach((file) => payload.append("attachment", file));
     const response = await api.upload("/contracts/signed", payload);
     const warnings = response.data.warnings || [];
     ElMessage.success(response.message || "已签订合同已录入。");
@@ -286,8 +290,19 @@ async function submit() {
             </el-col>
             <el-col :xs="24" :md="10">
               <el-form-item label="其他附件">
-                <el-upload :auto-upload="false" :limit="1" accept=".pdf,.jpg,.jpeg,.png" :on-change="onAttachmentChange">
+                <el-upload
+                  :auto-upload="false"
+                  multiple
+                  :limit="20"
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  :on-change="onAttachmentChange"
+                  :on-remove="onAttachmentChange"
+                  :on-exceed="onAttachmentExceed"
+                >
                   <el-button><el-icon><FolderOpened /></el-icon>选择附件</el-button>
+                  <template #tip>
+                    <div class="tool-hint">可一次选择多个 PDF / JPG / PNG（最多 20 个），每个附件独立保存。</div>
+                  </template>
                 </el-upload>
               </el-form-item>
             </el-col>

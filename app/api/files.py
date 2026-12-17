@@ -4,7 +4,7 @@ import os
 from flask import current_app, request, send_file
 
 from ..db import get_db
-from ..files import _type_clause, save_contract_file
+from ..files import _type_clause, save_contract_file, validate_contract_upload
 from ..permission_catalog import has_permission
 from ..permissions import can_manage_contract, can_view_contract
 from ..utils import log_action, now_str, safe_upload_path
@@ -78,12 +78,43 @@ def upload_file(contract_id):
         file_type = None
     remark = (request.form.get("remark") or "").strip() or None
 
+    if category == "attachment":
+        uploads = [
+            item for item in request.files.getlist("file")
+            if item is not None and item.filename
+        ]
+        if not uploads:
+            return fail("未选择文件。", 422)
+        if len(uploads) > 20:
+            return fail("一次最多上传 20 个附件，请分批上传。", 422)
+        # Validate the whole batch before persisting anything so a bad file
+        # never leaves a half-uploaded selection behind.
+        for index, item in enumerate(uploads, start=1):
+            _ext, error = validate_contract_upload(item)
+            if error:
+                prefix = f"第 {index} 个文件（{item.filename}）：" if len(uploads) > 1 else ""
+                return fail(prefix + error, 422)
+        file_ids = []
+        for item in uploads:
+            file_id, error = save_contract_file(
+                contract_id, item, category, None, remark
+            )
+            if error:
+                return fail(f"{item.filename}：{error}", 422)
+            file_ids.append(file_id)
+        message = (
+            f"已上传 {len(file_ids)} 个附件。"
+            if len(file_ids) > 1 else "文件已上传。"
+        )
+        return ok({"id": file_ids[0], "ids": file_ids, "count": len(file_ids)},
+                  message=message)
+
     file_id, error = save_contract_file(
         contract_id, request.files.get("file"), category, file_type, remark
     )
     if error:
         return fail(error, 422)
-    return ok({"id": file_id}, message="文件已上传。")
+    return ok({"id": file_id, "ids": [file_id], "count": 1}, message="文件已上传。")
 
 
 @api_bp.get("/contracts/<int:contract_id>/files/<int:file_id>")
