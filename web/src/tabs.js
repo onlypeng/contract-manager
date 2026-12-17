@@ -145,6 +145,50 @@ export function closeTab(key) {
   return state.tabs[Math.min(index, state.tabs.length - 1)] || state.tabs[0] || null;
 }
 
+/** Close every closable tab to the left of ``key``. */
+export function closeLeftTabs(key) {
+  const index = state.tabs.findIndex((tab) => tab.key === key);
+  if (index < 0) return { removed: [], target: null };
+  const removed = [];
+  const kept = state.tabs.filter((tab, i) => {
+    if (i < index && !tab.pinned) {
+      removed.push(tab.key);
+      return false;
+    }
+    return true;
+  });
+  if (removed.length) {
+    state.tabs.splice(0, state.tabs.length, ...kept);
+    persist();
+  }
+  return {
+    removed,
+    target: state.tabs.find((tab) => tab.key === key) || state.tabs[0] || null,
+  };
+}
+
+/** Close every closable tab to the right of ``key``. */
+export function closeRightTabs(key) {
+  const index = state.tabs.findIndex((tab) => tab.key === key);
+  if (index < 0) return { removed: [], target: null };
+  const removed = [];
+  const kept = state.tabs.filter((tab, i) => {
+    if (i > index && !tab.pinned) {
+      removed.push(tab.key);
+      return false;
+    }
+    return true;
+  });
+  if (removed.length) {
+    state.tabs.splice(0, state.tabs.length, ...kept);
+    persist();
+  }
+  return {
+    removed,
+    target: state.tabs.find((tab) => tab.key === key) || state.tabs[0] || null,
+  };
+}
+
 /** Keep only the pinned tab and the given tab. */
 export function closeOtherTabs(key) {
   const keep = state.tabs.filter((tab) => tab.pinned || tab.key === key);

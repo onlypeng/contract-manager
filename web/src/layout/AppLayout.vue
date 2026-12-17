@@ -6,7 +6,8 @@ import { session, unread, logout, refreshUnread } from "../api";
 import { useViewport } from "../viewport";
 import { todoBellTitle, todoPopupTitle, todoPopupMessage } from "../noticeText";
 import {
-  useTabs, openTab, closeTab, closeOtherTabs, closeAllTabs, tabOwnerPath,
+  useTabs, openTab, closeTab, closeOtherTabs, closeAllTabs,
+  closeLeftTabs, closeRightTabs, tabOwnerPath,
 } from "../tabs";
 
 const route = useRoute();
@@ -196,11 +197,28 @@ function removeTab(tab) {
   if (wasActive && next) router.push(next.fullPath || next.path);
 }
 
+function refreshTab(key) {
+  const tab = tabs.find((item) => item.key === key);
+  if (!tab) return;
+  if (activeTabKey.value === key) {
+    window.location.reload();
+    return;
+  }
+  window.location.href = router.resolve(tab.fullPath || tab.path).href;
+}
+
 function onTabCommand(command, key = activeTabKey.value || route.path) {
-  if (command === "close") {
+  const current = activeTabKey.value || route.path;
+  if (command === "refresh") {
+    refreshTab(key);
+  } else if (command === "close") {
     removeTab({ key });
+  } else if (command === "left" || command === "right") {
+    const result = command === "left" ? closeLeftTabs(key) : closeRightTabs(key);
+    if (result.removed.includes(current) && result.target) {
+      router.push(result.target.fullPath || result.target.path);
+    }
   } else if (command === "others") {
-    const current = activeTabKey.value;
     const kept = closeOtherTabs(key);
     if (current !== key && kept) {
       router.push(kept.fullPath || kept.path);
@@ -213,6 +231,30 @@ function onTabCommand(command, key = activeTabKey.value || route.path) {
 
 // ---- Tab context menu -----------------------------------------------------
 const tabMenu = ref({ visible: false, x: 0, y: 0, key: "" });
+const tabMenuIndex = computed(() =>
+  tabs.findIndex((tab) => tab.key === tabMenu.value.key)
+);
+const canCloseLeft = computed(() =>
+  tabMenuIndex.value > 0
+  && tabs.slice(0, tabMenuIndex.value).some((tab) => !tab.pinned)
+);
+const canCloseRight = computed(() =>
+  tabMenuIndex.value >= 0
+  && tabs.slice(tabMenuIndex.value + 1).some((tab) => !tab.pinned)
+);
+const canCloseOthers = computed(() =>
+  tabs.some((tab) => !tab.pinned && tab.key !== tabMenu.value.key)
+);
+
+function canCloseLeftOf(key) {
+  const index = tabs.findIndex((tab) => tab.key === key);
+  return index > 0 && tabs.slice(0, index).some((tab) => !tab.pinned);
+}
+
+function canCloseRightOf(key) {
+  const index = tabs.findIndex((tab) => tab.key === key);
+  return index >= 0 && tabs.slice(index + 1).some((tab) => !tab.pinned);
+}
 
 function openTabMenu(tab, event) {
   tabMenu.value = { visible: true, x: event.clientX, y: event.clientY, key: tab.key };
@@ -406,7 +448,10 @@ function runTabMenuCommand(command) {
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="close" :disabled="activeTabKey === '/'">关闭当前页签</el-dropdown-item>
+              <el-dropdown-item command="refresh">刷新当前页</el-dropdown-item>
+              <el-dropdown-item divided command="close" :disabled="!activeTabKey || activeTabKey === '/'">关闭当前页签</el-dropdown-item>
+              <el-dropdown-item command="left" :disabled="!activeTabKey || !canCloseLeftOf(activeTabKey)">关闭左侧页签</el-dropdown-item>
+              <el-dropdown-item command="right" :disabled="!activeTabKey || !canCloseRightOf(activeTabKey)">关闭右侧页签</el-dropdown-item>
               <el-dropdown-item command="others">关闭其他页签</el-dropdown-item>
               <el-dropdown-item command="all">关闭全部页签</el-dropdown-item>
             </el-dropdown-menu>
@@ -436,10 +481,20 @@ function runTabMenuCommand(command) {
       @click.stop
       @contextmenu.stop.prevent
     >
+      <button type="button" @click="runTabMenuCommand('refresh')">
+        <el-icon><Refresh /></el-icon>刷新
+      </button>
+      <div class="tab-menu-sep" />
       <button type="button" :disabled="tabMenu.key === '/'" @click="runTabMenuCommand('close')">
         <el-icon><Close /></el-icon>关闭当前
       </button>
-      <button type="button" @click="runTabMenuCommand('others')">
+      <button type="button" :disabled="!canCloseLeft" @click="runTabMenuCommand('left')">
+        <el-icon><DArrowLeft /></el-icon>关闭左侧
+      </button>
+      <button type="button" :disabled="!canCloseRight" @click="runTabMenuCommand('right')">
+        <el-icon><DArrowRight /></el-icon>关闭右侧
+      </button>
+      <button type="button" :disabled="!canCloseOthers" @click="runTabMenuCommand('others')">
         <el-icon><DocumentRemove /></el-icon>关闭其他
       </button>
       <button type="button" @click="runTabMenuCommand('all')">
@@ -476,6 +531,11 @@ function runTabMenuCommand(command) {
   border: 1px solid var(--app-line);
   border-radius: 10px;
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+}
+.tab-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--app-line);
 }
 .tab-context-menu button {
   display: flex;
