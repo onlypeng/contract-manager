@@ -1,0 +1,216 @@
+"""Contract tag master CRUD (independent from 数据字典 and 分组)."""
+from ..db import get_db
+from ..permission_catalog import user_permission_keys
+from ..permissions import visible_contract_where
+from ..tags import tag_choices
+from ..utils import log_action, now_str
+from ._helpers import (
+    api_bp, api_login_required, api_permission_required, as_list, body, fail,
+    ok, resolve_user,
+)
+
+
+def _validate_payload(db, payload, tag_id=None):
+    name = (payload.get("name") or "").strip()
+    errors = []
+    if not name:
+        errors.append("标签名称不能为空。")
+    elif len(name) > 50:
+        errors.append("标签名称不能超过 50 个字符。")
+    elif db.execute(
+        "SELECT 1 FROM contract_tag_master WHERE name = ? AND id IS NOT ?",
+        (name, tag_id),
+    ).fetchone():
+        errors.append("标签名称已存在，请换一个名称。")
+    return name, errors
+
+
+@api_bp.get("/tags")
+@api_login_required
+def list_tags():
+    db = get_db()
+    user = resolve_user()
+    scope_sql, scope_params = visible_contract_where(user)
+    rows = db.execute(
+        f"""SELECT t.*,
+                   COUNT(DISTINCT c.id) AS contract_count
+              FROM contract_tag_master t
+              LEFT JOIN contract_tag ct ON ct.tag = t.name
+              LEFT JOIN contract c ON c.id = ct.contract_id AND ({scope_sql})
+             GROUP BY t.id
+             ORDER BY t.is_active DESC, t.sort_order, t.name""",
+        scope_params,
+    ).fetchall()
+    total_links = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_tag"
+    ).fetchone()["c"]
+    return ok({
+        "items": as_list(rows),
+        "total_links": total_links,
+        "can_manage": "tag_manage" in user_permission_keys(db, user),
+    })
+
+
+@api_bp.post("/tags")
+@api_permission_required("tag_manage")
+def create_tag():
+    db = get_db()
+    payload = body()
+    name, errors = _validate_payload(db, payload)
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+    now = now_str()
+    cursor = db.execute(
+        """INSERT INTO contract_tag_master
+             (name, description, sort_order, is_active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (
+            name,
+            (payload.get("description") or "").strip() or None,
+            int(payload.get("sort_order") or 0),
+            1 if payload.get("is_active", True) else 0,
+            now, now,
+        ),
+    )
+    db.commit()
+    log_action("tag", "create", object_id=cursor.lastrowid, detail=f"新建标签 {name}")
+    return ok({"id": cursor.lastrowid}, message=f"标签「{name}」已创建。")
+
+
+@api_bp.get("/tags/<int:tag_id>")
+@api_login_required
+def tag_detail(tag_id):
+    db = get_db()
+    row = db.execute(
+        "SELECT * FROM contract_tag_master WHERE id = ?", (tag_id,)
+    ).fetchone()
+    if row is None:
+        return fail("标签不存在。", 404)
+    linked = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_tag WHERE tag = ?", (row["name"],)
+    ).fetchone()["c"]
+    return ok({"tag": dict(row), "linked": linked})
+
+
+@api_bp.put("/tags/<int:tag_id>")
+@api_permission_required("tag_manage")
+def update_tag(tag_id):
+    db = get_db()
+    row = db.execute(
+        "SELECT * FROM contract_tag_master WHERE id = ?", (tag_id,)
+    ).fetchone()
+    if row is None:
+        return fail("标签不存在。", 404)
+
+    payload = body()
+    name, errors = _validate_payload(db, payload, tag_id)
+    linked = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_tag WHERE tag = ?", (row["name"],)
+    ).fetchone()["c"]
+    renamed = name != row["name"]
+    if renamed and linked and not payload.get("sync_contracts"):
+        errors.append(
+            f"该标签已被 {linked} 份合同使用，请勾选「同步更新已关联合同的标签」后再改名。"
+        )
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+
+    if renamed and linked:
+        db.execute(
+            """INSERT OR IGNORE INTO contract_tag (contract_id, tag, created_at)
+               SELECT contract_id, ?, created_at FROM contract_tag WHERE tag = ?""",
+            (name, row["name"]),
+        )
+        db.execute("DELETE FROM contract_tag WHERE tag = ?", (row["name"],))
+
+    db.execute(
+        """UPDATE contract_tag_master SET
+             name = ?, description = ?, sort_order = ?, is_active = ?, updated_at = ?
+           WHERE id = ?""",
+        (
+            name,
+            (payload.get("description") or "").strip() or None,
+            int(payload.get("sort_order") or 0),
+            1 if payload.get("is_active", True) else 0,
+            now_str(), tag_id,
+        ),
+    )
+    db.commit()
+    log_action(
+        "tag", "update", object_id=tag_id,
+        detail=f"编辑标签 {row['name']} → {name}"
+               + (f"，同步 {linked} 份合同" if renamed and linked else ""),
+    )
+    return ok({"id": tag_id}, message=f"标签「{name}」已更新。")
+
+
+@api_bp.post("/tags/<int:tag_id>/toggle")
+@api_permission_required("tag_manage")
+def toggle_tag(tag_id):
+    db = get_db()
+    row = db.execute(
+        "SELECT id, name, is_active FROM contract_tag_master WHERE id = ?",
+        (tag_id,),
+    ).fetchone()
+    if row is None:
+        return fail("标签不存在。", 404)
+    new_value = 0 if row["is_active"] else 1
+    db.execute(
+        "UPDATE contract_tag_master SET is_active = ?, updated_at = ? WHERE id = ?",
+        (new_value, now_str(), tag_id),
+    )
+    db.commit()
+    log_action(
+        "tag", "toggle", object_id=tag_id,
+        detail=f"标签 {row['name']} 设为{'启用' if new_value else '停用'}",
+    )
+    return ok(
+        {"is_active": bool(new_value)},
+        message=f"标签「{row['name']}」已{'启用' if new_value else '停用'}。",
+    )
+
+
+@api_bp.delete("/tags/<int:tag_id>")
+@api_permission_required("tag_manage")
+def delete_tag(tag_id):
+    db = get_db()
+    row = db.execute(
+        "SELECT id, name FROM contract_tag_master WHERE id = ?", (tag_id,)
+    ).fetchone()
+    if row is None:
+        return fail("标签不存在。", 404)
+
+    linked = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_tag WHERE tag = ?", (row["name"],)
+    ).fetchone()["c"]
+    payload = body() or {}
+    if linked and not payload.get("force"):
+        return fail(
+            f"该标签已被 {linked} 份合同使用，请确认同时从这些合同移除标签后再删除。",
+            422,
+        )
+    if linked:
+        db.execute("DELETE FROM contract_tag WHERE tag = ?", (row["name"],))
+    db.execute("DELETE FROM contract_tag_master WHERE id = ?", (tag_id,))
+    db.commit()
+    log_action(
+        "tag", "delete", object_id=tag_id,
+        detail=f"删除标签 {row['name']}"
+               + (f"，并从 {linked} 份合同移除" if linked else ""),
+    )
+    return ok(
+        {"removed_links": linked},
+        message=f"标签「{row['name']}」已删除" + (
+            f"，已从 {linked} 份合同中移除。" if linked else "。"
+        ),
+    )
+
+
+@api_bp.get("/tags/options")
+@api_login_required
+def tag_options_api():
+    db = get_db()
+    return ok([
+        {"id": row["id"], "name": row["name"], "is_active": bool(row["is_active"])}
+        for row in tag_choices(db, include_inactive=False)
+    ])

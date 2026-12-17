@@ -329,6 +329,10 @@ function runTabMenuCommand(command) {
             <el-menu-item v-if="menus.group_summary" index="/groups/summary">分组汇总</el-menu-item>
           </el-sub-menu>
         </template>
+        <el-menu-item v-if="menus.contract_tags" index="/tags" data-rail-label="标签管理">
+          <el-icon><PriceTag /></el-icon>
+          <template #title><span class="menu-label">标签管理</span></template>
+        </el-menu-item>
         <el-menu-item v-if="menus.counterparties" index="/counterparties" data-rail-label="相对方管理">
           <el-icon><OfficeBuilding /></el-icon>
           <template #title><span class="menu-label">相对方管理</span></template>

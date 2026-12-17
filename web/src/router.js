@@ -94,6 +94,12 @@ const routes = [
         meta: { title: "分组汇总" },
       },
       {
+        path: "tags",
+        name: "contract-tags",
+        component: () => import("./views/Tags.vue"),
+        meta: { title: "标签管理" },
+      },
+      {
         path: "counterparties",
         name: "counterparties",
         component: () => import("./views/Counterparties.vue"),

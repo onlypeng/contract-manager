@@ -29,6 +29,7 @@ from ..db import get_db
 from ..dictionaries import dict_default, dict_label, dict_options
 from ..files import MAGIC, has_current_sealed_scan, save_contract_file
 from ..groups import active_group_names, group_choices
+from ..tags import tag_options
 from ..templates import read_required_fields
 from ..notifications import (
     clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids,
@@ -247,7 +248,7 @@ def list_contracts():
             if value and not (key == "sort" and value == "updated_desc")
         },
         "types": dict_options(db, "contract_type", include_inactive=True),
-        "tags": dict_options(db, "contract_tag", include_inactive=True),
+        "tags": tag_options(db, include_inactive=True),
         "groups": [
             {"id": row["id"], "name": row["name"], "is_active": bool(row["is_active"])}
             for row in group_choices(db, current=filters["group_name"],

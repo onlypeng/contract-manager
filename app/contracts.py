@@ -11,6 +11,7 @@ from openpyxl import Workbook
 from .approvals import create_approval_instance
 from .db import get_db
 from .dictionaries import active_dict_values, dict_default, dict_label, dict_options
+from .tags import active_tag_names
 from .files import has_current_sealed_scan, save_contract_file
 from .groups import active_group_names, group_choices
 from .permissions import (
@@ -59,9 +60,6 @@ def _check_group(name, allowed, errors):
         errors.append(f"分组「{name}」不在有效分组中，请从下拉框选择或在分组管理中创建。")
 
 
-CONTRACT_TAG_DICT_TYPE = "contract_tag"
-
-
 def _split_tag_values(raw):
     """Normalise JSON arrays / form lists / comma-or-顿号 separated strings."""
     if raw is None:
@@ -87,21 +85,20 @@ def _split_tag_values(raw):
 
 
 def normalize_tags(db, raw, errors, allowed_legacy=None):
-    """Validate & de-duplicate contract tags against the contract_tag dict.
+    """Validate & de-duplicate contract tags against the tag master.
 
-    Empty is valid. Values must be active dictionary entries, except values
-    the contract already stores so historical rows stay editable after a
-    dictionary entry is disabled.
+    Empty is valid. Values must be active tags, except values the contract
+    already stores so historical rows stay editable after a tag is disabled.
     """
     values = _split_tag_values(raw)
-    allowed = active_dict_values(db, CONTRACT_TAG_DICT_TYPE)
+    allowed = active_tag_names(db)
     if allowed_legacy:
         allowed |= set(allowed_legacy)
     cleaned = []
     seen = set()
     for value in values:
         if value not in allowed:
-            errors.append(f"标签「{value}」不在启用字典中，请从下拉框选择。")
+            errors.append(f"标签「{value}」不在启用的标签列表中，请从标签管理中添加或启用。")
             continue
         if value not in seen:
             seen.add(value)
@@ -140,18 +137,15 @@ def contract_tag_map(db, contract_ids):
         return result
     placeholders = ",".join("?" for _ in ids)
     rows = db.execute(
-        f"""SELECT ct.contract_id, ct.tag,
-                   COALESCE(e.label, ct.tag) AS label
-              FROM contract_tag ct
-              LEFT JOIN dict_entry e
-                ON e.type_code = ? AND e.value = ct.tag
-             WHERE ct.contract_id IN ({placeholders})
-             ORDER BY ct.id""",
-        [CONTRACT_TAG_DICT_TYPE] + ids,
+        f"""SELECT contract_id, tag
+              FROM contract_tag
+             WHERE contract_id IN ({placeholders})
+             ORDER BY id""",
+        ids,
     ).fetchall()
     for row in rows:
         result[row["contract_id"]].append(
-            {"value": row["tag"], "label": row["label"]}
+            {"value": row["tag"], "label": row["tag"]}
         )
     return result
 

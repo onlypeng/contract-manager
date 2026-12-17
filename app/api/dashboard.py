@@ -47,13 +47,11 @@ def dashboard():
     tag_expiring = [
         dict(row) for row in db.execute(
             f"""SELECT ct.tag AS value,
-                      COALESCE(e.label, ct.tag) AS label,
+                      ct.tag AS label,
                       COUNT(DISTINCT c.id) AS count,
                       MIN(c.end_date) AS nearest_end_date
                  FROM contract c
                  JOIN contract_tag ct ON ct.contract_id = c.id
-                 LEFT JOIN dict_entry e
-                   ON e.type_code = 'contract_tag' AND e.value = ct.tag
                 WHERE ({scope_sql})
                   AND c.end_date IS NOT NULL
                   AND c.end_date >= ? AND c.end_date <= ?

@@ -20,6 +20,7 @@ const NAV_PATHS = new Set([
   "/approvals",
   "/groups",
   "/groups/summary",
+  "/tags",
   "/counterparties",
   "/templates",
   "/admin/users",

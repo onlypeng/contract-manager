@@ -21,7 +21,7 @@ const saving = ref(false);
 const meta = computed(() => session.meta || {});
 const types = computed(() => meta.value.dicts?.contract_type || []);
 const currencies = computed(() => meta.value.dicts?.currency || []);
-const tagOptions = computed(() => meta.value.dicts?.contract_tag || []);
+const tagOptions = computed(() => meta.value.tags || []);
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
 const departments = computed(() => meta.value.departments || []);

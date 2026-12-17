@@ -169,7 +169,18 @@ CREATE TABLE IF NOT EXISTS contract_file (
 CREATE INDEX IF NOT EXISTS idx_file_contract_category
   ON contract_file(contract_id, file_category, is_current);
 
--- 合同标签（一个合同可多选，值为 contract_tag 字典 entry；如固废种类、业务分类等）
+-- 标签主数据（独立管理：名称、描述、排序、启停、引用统计）
+CREATE TABLE IF NOT EXISTS contract_tag_master (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- 合同标签关联（一个合同可多选；标签名称与 contract_tag_master.name 保持同步）
 CREATE TABLE IF NOT EXISTS contract_tag (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   contract_id INTEGER NOT NULL,
@@ -430,6 +441,15 @@ DEFAULT_USERS = (
 )
 
 
+# Built-in contract tags (示例，可在「标签管理」中自由增删改).
+DEFAULT_CONTRACT_TAGS = (
+    ("SCR催化剂", "SCR 脱硝催化剂等固废处置服务"),
+    ("废机油", "废机油回收/处置服务"),
+    ("废弃机油包装物", "废弃机油桶、包装物回收处置"),
+    ("废活性炭", "废活性炭回收处置"),
+    ("废滤芯", "废机油滤芯等回收处置"),
+)
+
 # Built-in dictionary types. ``entries`` are (value, label, is_default).
 # contract_type values intentionally equal their labels so legacy free-text
 # contract rows (e.g. "服务协议") keep rendering without a data migration.
@@ -443,13 +463,6 @@ DEFAULT_DICTIONARIES = (
         ("NDA", "NDA（保密协议）", 0),
         ("劳动合同", "劳动合同", 0),
         ("租赁合同", "租赁合同", 0),
-    )),
-    ("contract_tag", "合同标签", "合同可多选的标签，例如固废种类、业务分类等（在字典中自由增删）", 15, (
-        ("SCR催化剂", "SCR催化剂", 1),
-        ("废机油", "废机油", 0),
-        ("废弃机油包装物", "废弃机油包装物", 0),
-        ("废活性炭", "废活性炭", 0),
-        ("废滤芯", "废滤芯", 0),
     )),
     ("currency", "币种", "合同金额使用的货币币种", 20, (
         ("CNY", "人民币 (CNY)", 1),
@@ -467,8 +480,8 @@ DEFAULT_DICTIONARIES = (
 )
 
 
-def _migrate_contract_tags(conn):
-    """Move the short-lived hard-coded 固废 table/dictionary to generic tags."""
+def _migrate_contract_tags(conn, now):
+    """Migrate legacy waste links + dictionary tags into the tag master table."""
     has_old_table = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='contract_waste'"
     ).fetchone()
@@ -481,37 +494,53 @@ def _migrate_contract_tags(conn):
             )
         conn.execute("DROP TABLE contract_waste")
 
-    old_type = conn.execute(
-        "SELECT 1 FROM dict_type WHERE code = 'waste_type'"
-    ).fetchone()
-    new_type = conn.execute(
-        "SELECT 1 FROM dict_type WHERE code = 'contract_tag'"
-    ).fetchone()
-    if old_type and not new_type:
+    # Tags were briefly stored as dictionary entries; move them to the
+    # dedicated master table and remove them from 数据字典.
+    for code in ("contract_tag", "waste_type"):
+        rows = conn.execute(
+            """SELECT value, label, remark, sort_order, is_active
+                 FROM dict_entry WHERE type_code = ? ORDER BY sort_order, id""",
+            (code,),
+        ).fetchall()
+        for row in rows:
+            name = (row["value"] or row["label"] or "").strip()
+            if not name:
+                continue
+            description = row["remark"] or (
+                row["label"] if row["label"] and row["label"] != name else None
+            )
+            conn.execute(
+                """INSERT OR IGNORE INTO contract_tag_master
+                     (name, description, sort_order, is_active, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (name, description, row["sort_order"] or 0,
+                 1 if row["is_active"] else 0, now, now),
+            )
+        conn.execute("DELETE FROM dict_entry WHERE type_code = ?", (code,))
+        conn.execute("DELETE FROM dict_type WHERE code = ?", (code,))
+
+    # Safety net: any tag already attached to a contract must exist in master.
+    for row in conn.execute(
+        "SELECT DISTINCT TRIM(tag) AS name FROM contract_tag "
+        "WHERE tag IS NOT NULL AND TRIM(tag) != ''"
+    ).fetchall():
         conn.execute(
-            """INSERT OR IGNORE INTO dict_type
-                 (code, name, description, is_system, sort_order, created_at, updated_at)
-               SELECT 'contract_tag', '合同标签', ?, is_system, sort_order,
-                      created_at, updated_at
-                 FROM dict_type WHERE code = 'waste_type'""",
-            ("合同可多选的标签，例如固废种类、业务分类等（在字典中自由增删）",),
+            """INSERT OR IGNORE INTO contract_tag_master
+                 (name, description, sort_order, is_active, created_at, updated_at)
+               VALUES (?, NULL, 100, 1, ?, ?)""",
+            (row["name"], now, now),
         )
+
+
+def _seed_contract_tags(conn, now):
+    """Seed example tags on a fresh database without overwriting user edits."""
+    for index, (name, description) in enumerate(DEFAULT_CONTRACT_TAGS):
         conn.execute(
-            "UPDATE dict_entry SET type_code = 'contract_tag' WHERE type_code = 'waste_type'"
+            """INSERT OR IGNORE INTO contract_tag_master
+                 (name, description, sort_order, is_active, created_at, updated_at)
+               VALUES (?, ?, ?, 1, ?, ?)""",
+            (name, description, index, now, now),
         )
-        conn.execute("DELETE FROM dict_type WHERE code = 'waste_type'")
-    elif old_type and new_type:
-        # Both exist (should be rare): fold any custom labels across, then drop.
-        conn.execute(
-            """INSERT OR IGNORE INTO dict_entry
-                 (type_code, value, label, sort_order, is_active, is_default,
-                  remark, created_at, updated_at)
-               SELECT 'contract_tag', value, label, sort_order, is_active, is_default,
-                      remark, created_at, updated_at
-                 FROM dict_entry WHERE type_code = 'waste_type'"""
-        )
-        conn.execute("DELETE FROM dict_entry WHERE type_code = 'waste_type'")
-        conn.execute("DELETE FROM dict_type WHERE code = 'waste_type'")
 
 
 def _seed_dictionaries(conn, now):
@@ -728,6 +757,7 @@ SYSTEM_ADMIN_POSITION_KEYS = (
     "menu_dashboard", "menu_notifications",
     "menu_users", "menu_departments", "menu_positions", "menu_flows",
     "menu_dictionaries", "menu_company", "menu_email", "menu_logs",
+    "menu_contract_tags", "tag_manage",
     "user_manage", "department_manage", "position_manage", "flow_manage",
     "dict_manage", "company_manage", "email_manage", "logs_view",
 )
@@ -1020,8 +1050,9 @@ def init_db(app=None):
             conn, imported_at, config.get("APPROVAL_CHAINS_PATH")
         )
         _seed_external_flow(conn, imported_at)
-        _migrate_contract_tags(conn)
+        _migrate_contract_tags(conn, imported_at)
         _seed_dictionaries(conn, imported_at)
+        _seed_contract_tags(conn, imported_at)
         _seed_system_admin_position(conn, imported_at)
         conn.commit()
     finally:

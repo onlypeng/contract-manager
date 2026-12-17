@@ -6,6 +6,7 @@ from ..db import get_db
 from ..departments import department_choices
 from ..dictionaries import dict_options
 from ..groups import group_choices
+from ..tags import tag_options
 from ..notifications import notify_count, todo_unread_count
 from ..permission_catalog import PERMISSION_GROUPS, user_permission_keys
 from ._helpers import api_bp, api_login_required, ok, resolve_user
@@ -146,9 +147,9 @@ def bootstrap():
         "dicts": {
             "contract_type": dict_options(db, "contract_type", include_inactive=True),
             "currency": dict_options(db, "currency", include_inactive=True),
-            "contract_tag": dict_options(db, "contract_tag", include_inactive=True),
             "gender": dict_options(db, "gender"),
         },
+        "tags": tag_options(db, include_inactive=True),
         "groups": [
             {
                 "id": row["id"],
@@ -208,8 +209,10 @@ def bootstrap():
                 "company": can("menu_company"),
                 "email": can("menu_email"),
                 "logs": can("menu_logs"),
+                "contract_tags": can("menu_contract_tags"),
             },
             "can_manage_groups": can("group_manage"),
+            "can_manage_tags": can("tag_manage"),
             "can_manage_counterparties": can("counterparty_manage"),
             "can_manage_templates": can("template_manage"),
             "can_create_contract": can("contract_create"),

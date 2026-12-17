@@ -39,6 +39,7 @@ PERMISSION_GROUPS = [
             {"key": "menu_notifications", "label": "通知中心"},
             {"key": "menu_groups", "label": "分组管理"},
             {"key": "menu_group_summary", "label": "分组汇总"},
+            {"key": "menu_contract_tags", "label": "标签管理"},
             {"key": "menu_counterparties", "label": "相对方管理"},
             {"key": "menu_templates", "label": "模板管理"},
             {"key": "menu_template_guide", "label": "模板制作说明"},
@@ -81,6 +82,7 @@ PERMISSION_GROUPS = [
         "hint": "控制主数据维护与系统设置操作",
         "items": [
             {"key": "group_manage", "label": "分组维护"},
+            {"key": "tag_manage", "label": "标签维护"},
             {"key": "counterparty_manage", "label": "相对方维护"},
             {"key": "template_manage", "label": "模板维护"},
             {"key": "dict_manage", "label": "数据字典维护"},
@@ -112,7 +114,7 @@ _LEGAL_KEYS = _MENU_KEYS - {
     "contract_sign", "contract_renew", "contract_archive", "contract_terminate",
     "contract_manage_files", "contract_grant", "contract_approve",
     "payment_manage", "supplement_manage",
-    "group_manage", "counterparty_manage", "template_manage",
+    "group_manage", "tag_manage", "counterparty_manage", "template_manage",
 }
 _BUSINESS_KEYS = {
     "menu_dashboard", "menu_contracts", "menu_signed_contracts",

@@ -10,6 +10,7 @@ from . import (  # noqa: E402,F401  (imported for route registration)
     admin,
     approvals,
     auth,
+    contract_tags,
     contracts,
     counterparties,
     dashboard,
