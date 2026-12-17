@@ -46,6 +46,12 @@ docker compose -f docker-compose.prod.yml up -d
 
 `docker-compose.gotenberg.yml` 提供独立转换服务的示例；设置 `GOTENBERG_URL` 后，Word → PDF 会优先交给 Gotenberg（要求 8.32.0 以上）。
 
+镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
+
+```bash
+docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
+```
+
 ### 1.3 关键环境变量
 
 | 变量 | 默认值 | 说明 |
