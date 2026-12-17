@@ -443,13 +443,19 @@ DEFAULT_USERS = (
 
 
 # Built-in contract tags (示例，可在「标签管理」中自由增删改).
+# Tags ship ungrouped: tag groups come only from 分组维护 (contract_group),
+# never a hardcoded per-tag group. Users assign groups in the tag manager.
 DEFAULT_CONTRACT_TAGS = (
-    ("SCR催化剂", "SCR 脱硝催化剂等固废处置服务", "固废种类"),
-    ("废机油", "废机油回收/处置服务", "固废种类"),
-    ("废弃机油包装物", "废弃机油桶、包装物回收处置", "固废种类"),
-    ("废活性炭", "废活性炭回收处置", "固废种类"),
-    ("废滤芯", "废机油滤芯等回收处置", "固废种类"),
+    ("SCR催化剂", "SCR 脱硝催化剂等固废处置服务", ""),
+    ("废机油", "废机油回收/处置服务", ""),
+    ("废弃机油包装物", "废弃机油桶、包装物回收处置", ""),
+    ("废活性炭", "废活性炭回收处置", ""),
+    ("废滤芯", "废机油滤芯等回收处置", ""),
 )
+
+# Legacy group name that an older build auto-promoted from the seeded tags.
+# Kept only to clean that one-time mistake; not used anywhere else.
+LEGACY_PROMOTED_TAG_GROUP = "固废种类"
 
 # Built-in dictionary types. ``entries`` are (value, label, is_default).
 # contract_type values intentionally equal their labels so legacy free-text
@@ -584,29 +590,49 @@ def _seed_contract_tags(conn, now):
                  (name, group_name, description, sort_order, is_active,
                   created_at, updated_at)
                VALUES (?, ?, ?, ?, 1, ?, ?)""",
-            (name, group_name, description, index, now, now),
+            (name, group_name or None, description, index, now, now),
         )
 
 
-def _sync_tag_groups(conn, now):
-    """Promote every tag group name into the group master.
+# user_version guard so this one-time cleanup never re-runs (a user may
+# legitimately re-create a group named 固废种类 later).
+TAG_GROUP_CLEANUP_VERSION = 1
 
-    Tag groups and contract groups share one list so a contract's selected
-    group can drive its tag selector. Historical free-text tag groups are
-    imported once (INSERT OR IGNORE) and then become selectable everywhere.
+
+def _cleanup_promoted_tag_group(conn, now):
+    """Undo the old build that copied a hardcoded group into the group master.
+
+    Groups must come only from 分组维护 (contract_group). A previous release
+    auto-created a "固废种类" group from seeded tags; clear that legacy group
+    from tags and drop the group master row when nothing really uses it. Runs
+    once via PRAGMA user_version, so re-created groups stay untouched.
     """
-    for row in conn.execute(
-        """SELECT DISTINCT TRIM(group_name) AS name
-             FROM contract_tag_master
-            WHERE group_name IS NOT NULL AND TRIM(group_name) != ''
-              AND TRIM(group_name) != '未分组'"""
-    ).fetchall():
-        conn.execute(
-            """INSERT OR IGNORE INTO contract_group
-                 (name, description, is_active, sort_order, created_at, updated_at)
-               VALUES (?, NULL, 1, 0, ?, ?)""",
-            (row["name"], now, now),
-        )
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= TAG_GROUP_CLEANUP_VERSION:
+        return
+
+    legacy = LEGACY_PROMOTED_TAG_GROUP
+    default_names = [name for name, _d, _g in DEFAULT_CONTRACT_TAGS]
+    placeholders = ",".join("?" for _ in default_names)
+
+    # Clear the legacy group only from the built-in example tags.
+    conn.execute(
+        f"""UPDATE contract_tag_master
+               SET group_name = NULL, updated_at = ?
+             WHERE group_name = ? AND name IN ({placeholders})""",
+        [now, legacy] + default_names,
+    )
+
+    # Drop the auto-created group row only if no contract or custom tag uses it.
+    in_contracts = conn.execute(
+        "SELECT 1 FROM contract WHERE group_name = ? LIMIT 1", (legacy,)
+    ).fetchone()
+    in_tags = conn.execute(
+        "SELECT 1 FROM contract_tag_master WHERE group_name = ? LIMIT 1", (legacy,)
+    ).fetchone()
+    if not in_contracts and not in_tags:
+        conn.execute("DELETE FROM contract_group WHERE name = ?", (legacy,))
+
+    conn.execute(f"PRAGMA user_version = {TAG_GROUP_CLEANUP_VERSION}")
 
 
 def _migrate_system_config(conn, now):
@@ -1048,19 +1074,15 @@ def init_db(app=None):
             "WHERE file_category = 'attachment' AND deleted_at IS NULL"
         )
 
-        # Tags can be organised into groups (e.g. 固废种类 / 业务分类).
+        # Tag groups come only from 分组维护 (contract_group); when adding the
+        # column to legacy databases, leave tags ungrouped — do not seed a
+        # hardcoded group name.
         tag_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(contract_tag_master)")
         }
         if "group_name" not in tag_cols:
             conn.execute(
                 "ALTER TABLE contract_tag_master ADD COLUMN group_name TEXT"
-            )
-            # Existing default example tags belong to the 固废种类 group.
-            conn.executemany(
-                "UPDATE contract_tag_master SET group_name = ? "
-                "WHERE name = ? AND group_name IS NULL",
-                [("固废种类", name) for name, _d, _g in DEFAULT_CONTRACT_TAGS],
             )
         dept_cols = {row[1] for row in conn.execute("PRAGMA table_info(department)")}
         if "permissions" not in dept_cols:
@@ -1200,7 +1222,7 @@ def init_db(app=None):
         _seed_dictionaries(conn, imported_at)
         _migrate_system_config(conn, imported_at)
         _seed_contract_tags(conn, imported_at)
-        _sync_tag_groups(conn, imported_at)
+        _cleanup_promoted_tag_group(conn, imported_at)
         _seed_system_admin_position(conn, imported_at)
         conn.commit()
     finally:

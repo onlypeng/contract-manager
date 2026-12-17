@@ -76,6 +76,10 @@ check("bootstrap tag menu/permission", boot["permissions"]["menus"].get("contrac
       and boot["permissions"].get("can_manage_tags") is True)
 check("tags removed from data dictionary", "contract_tag" not in boot["dicts"]
       and "waste_type" not in boot["dicts"])
+check("default tags are ungrouped",
+      all(not (t.get("group") or "") for t in boot.get("tags", [])))
+check("no auto-promoted group in master",
+      "固废种类" not in {g["name"] for g in boot.get("groups", [])})
 
 # --- tag CRUD + validation ---
 # Tag groups must come from the group master (分组管理).
@@ -86,9 +90,6 @@ r = client.post("/api/tags", headers=H, json={
 })
 check("tag group outside master rejected", r.status_code == 422
       and "分组管理" in str(jr(r)))
-boot2 = jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {}
-check("seeded tag group promoted to group master",
-      "固废种类" in {g["name"] for g in boot2.get("groups", [])})
 r = client.post("/api/tags", headers=H, json={
     "name": "年度框架", "group_name": "业务分类", "description": "年度框架合同",
     "sort_order": 30, "is_active": True,
@@ -99,11 +100,10 @@ detail_tag = jr(client.get(f"/api/tags/{tid}", headers=H)).get("data", {}).get("
 check("tag stores group", detail_tag.get("group_name") == "业务分类")
 tags_payload = jr(client.get("/api/tags", headers=H)).get("data") or {}
 check("tag list exposes groups",
-      "业务分类" in {g["name"] for g in tags_payload.get("groups", [])}
-      and "固废种类" in {g["name"] for g in tags_payload.get("groups", [])})
+      "业务分类" in {g["name"] for g in tags_payload.get("groups", [])})
 boot_tags = {x["value"]: x for x in boot.get("tags", [])}
-check("seeded tags carry 固废种类 group",
-      boot_tags.get("SCR催化剂", {}).get("group") == "固废种类")
+check("seeded tags stay ungrouped",
+      not (boot_tags.get("SCR催化剂", {}).get("group") or ""))
 r = client.post("/api/tags", headers=H, json={"name": "年度框架"})
 check("duplicate tag rejected", r.status_code == 422 and "已存在" in str(jr(r)))
 r = client.post("/api/tags", headers=H, json={"name": " "})
