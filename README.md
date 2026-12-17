@@ -74,9 +74,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.5.3`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.5.3`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.5.3 && git push origin v2.5.3`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.5.3`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.5.3` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.5.4`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.5.4`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.5.4 && git push origin v2.5.4`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.5.4`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.5.4` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -175,7 +175,7 @@ Flask app (app/create_app)
         └── app/reminders.py       到期/待盖章扫描与邮件提醒
 ```
 
-- **前端**：Vue 3 `<script setup>`、vue-router、Element Plus；主题变量集中在 `web/src/styles.css`；顶部多开页签导航（`web/src/tabs.js`，会话级持久化，首页固定，可同时打开多个合同详情并支持关闭当前/其他/全部）。
+- **前端**：Vue 3 `<script setup>`、vue-router、Element Plus；主题变量集中在 `web/src/styles.css`；顶部多开页签导航（`web/src/tabs.js`，会话级持久化，首页固定，按导航页开签并为子页面保留所属主页面状态）。
 - **后端**：Flask Blueprint + JWT；无 ORM，直接使用 `sqlite3`，WAL 模式。
 - **鉴权吊销**：JWT 携带 `ver`，与 `user.token_version` 比对；退出登录、修改/重置密码、禁用或编辑用户时递增版本，旧令牌立即失效。
 - **文档引擎**：DOCX 原样替换 + 真实排版引擎转 PDF；内置 PDF 渲染器作为无 WPS/LibreOffice 时的保底。
@@ -338,7 +338,8 @@ backup.sh / restore.sh   在线备份与校验恢复脚本
 **多开页签导航**
 
 - 位置：固定吸附在顶部栏（`.app-header`）正下方，独立一行，横向滚动，移动端自适应。
-- 行为：访问新路由自动打开页签（同路径复用，多份合同详情各自独立成签）；点击切换、点 × 关闭；右上角菜单支持「关闭其他页签 / 关闭全部页签」；工作台为固定页签不可关闭。页签标题使用路由标题，合同详情/编辑页加载后更新为「合同编号 · 标题」；打开状态保存在 `sessionStorage`，刷新后恢复。
+- 行为：只有侧边导航中的页面会打开页签；合同详情/编辑、流程设计、模板说明等子页面映射回所属导航页签，不单独占签。点击切换、点 × 关闭；右键菜单与右上角菜单支持刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部；工作台为固定页签不可关闭。打开状态保存在 `sessionStorage`，刷新后恢复。
+- 页面分层：路由用 `meta.layer`（`main` / `sub`）和 `meta.owner` 显式声明层级，`AppLayout.vue` 为主页面与子页面分别渲染独立层并各自保活。右键「刷新」只重建当前层：在子页面刷新仅重新加载子页面，所属主页面的筛选条件、滚动位置与局部状态保持不变；刷新非当前页签也只重建该页签当前显示的页面，不会整页跳转或重载应用。
 
 新增页面或组件时请复用上述变量，避免写死主题色；只有语义色（成功绿、危险红、警告橙）可按 Element Plus 语义使用。
 

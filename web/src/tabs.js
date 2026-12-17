@@ -48,6 +48,74 @@ export function tabOwnerPath(path) {
   return "";
 }
 
+/**
+ * Page layers: every tab owns a main (navigation) page and, optionally, one
+ * sub-page opened from it (contract detail / editor, flow designer…).
+ *
+ * Both layers are kept mounted by AppLayout, so refreshing a sub-page only
+ * remounts that component; the main page behind it keeps its scroll position,
+ * filters and local state. Each layer has its own version counter used as the
+ * component key for refresh.
+ */
+const contexts = reactive({});
+
+function contextFor(key) {
+  const id = key || "/";
+  if (!contexts[id]) {
+    contexts[id] = { main: null, sub: null, mainVersion: 0, subVersion: 0 };
+  }
+  return contexts[id];
+}
+
+export function pageContext(key) {
+  return contextFor(key);
+}
+
+/** "sub" pages are declared in router meta; path heuristics are the fallback. */
+export function pageLayer(route) {
+  if (!route?.path) return "main";
+  if (route.meta?.layer) return route.meta.layer === "sub" ? "sub" : "main";
+  return !isNavPath(route.path) && !!tabOwnerPath(route.path) ? "sub" : "main";
+}
+
+/** Key of the tab/page context that owns this route. */
+export function pageOwnerKey(route) {
+  if (!route?.path) return "/";
+  return route.meta?.owner || tabOwnerPath(route.path) || route.path;
+}
+
+function snapshot(route) {
+  return {
+    path: route.path,
+    fullPath: route.fullPath || route.path,
+    title: route.meta?.title || "",
+  };
+}
+
+/** Remember which main/sub page each tab is currently showing. */
+export function recordPageRoute(route) {
+  if (!route?.path) return;
+  const ctx = contextFor(pageOwnerKey(route));
+  if (pageLayer(route) === "sub" && isNavPath(pageOwnerKey(route))) {
+    if (!ctx.main) ctx.main = { path: pageOwnerKey(route), fullPath: pageOwnerKey(route), title: "" };
+    ctx.sub = snapshot(route);
+  } else {
+    ctx.main = snapshot(route);
+    ctx.sub = null;
+  }
+}
+
+/** Bump the refresh key of the layer currently shown in this tab. */
+export function refreshTabPage(key) {
+  const ctx = contextFor(key);
+  if (ctx.sub) ctx.subVersion += 1;
+  else ctx.mainVersion += 1;
+}
+
+export function dropPageContext(key) {
+  if (key && contexts[key]) delete contexts[key];
+}
+
 const state = reactive({ tabs: [{ ...HOME }] });
 let restored = false;
 
@@ -141,6 +209,7 @@ export function closeTab(key) {
   const index = state.tabs.findIndex((tab) => tab.key === key);
   if (index < 0 || state.tabs[index].pinned) return null;
   state.tabs.splice(index, 1);
+  dropPageContext(key);
   persist();
   return state.tabs[Math.min(index, state.tabs.length - 1)] || state.tabs[0] || null;
 }
@@ -159,6 +228,7 @@ export function closeLeftTabs(key) {
   });
   if (removed.length) {
     state.tabs.splice(0, state.tabs.length, ...kept);
+    removed.forEach(dropPageContext);
     persist();
   }
   return {
@@ -181,6 +251,7 @@ export function closeRightTabs(key) {
   });
   if (removed.length) {
     state.tabs.splice(0, state.tabs.length, ...kept);
+    removed.forEach(dropPageContext);
     persist();
   }
   return {
@@ -192,8 +263,10 @@ export function closeRightTabs(key) {
 /** Keep only the pinned tab and the given tab. */
 export function closeOtherTabs(key) {
   const keep = state.tabs.filter((tab) => tab.pinned || tab.key === key);
+  const removed = state.tabs.filter((tab) => !tab.pinned && tab.key !== key).map((tab) => tab.key);
   const list = keep.length ? keep : [{ ...HOME }];
   state.tabs.splice(0, state.tabs.length, ...list);
+  removed.forEach(dropPageContext);
   persist();
   return state.tabs.find((tab) => tab.key === key) || state.tabs[0];
 }
@@ -201,6 +274,7 @@ export function closeOtherTabs(key) {
 /** Close every tab except the pinned home tab. */
 export function closeAllTabs() {
   const home = state.tabs.find((tab) => tab.pinned) || { ...HOME };
+  state.tabs.filter((tab) => !tab.pinned).forEach((tab) => dropPageContext(tab.key));
   state.tabs.splice(0, state.tabs.length, home);
   persist();
   return home;

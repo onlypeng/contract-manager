@@ -7,7 +7,8 @@ import { useViewport } from "../viewport";
 import { todoBellTitle, todoPopupTitle, todoPopupMessage } from "../noticeText";
 import {
   useTabs, openTab, closeTab, closeOtherTabs, closeAllTabs,
-  closeLeftTabs, closeRightTabs, tabOwnerPath,
+  closeLeftTabs, closeRightTabs, tabOwnerPath, isNavPath, pageOwnerKey,
+  pageContext, recordPageRoute, refreshTabPage,
 } from "../tabs";
 
 const route = useRoute();
@@ -175,13 +176,45 @@ watch(() => route.fullPath, () => loadUnread());
 // Sub-pages (new contract, detail, edit…) keep the owning nav tab highlighted
 // instead of spawning a tab of their own.
 const activeTabKey = computed(() => {
-  const owner = tabOwnerPath(route.path);
-  if (owner && tabs.some((t) => t.key === owner)) return owner;
-  return "";
+  const owner = pageOwnerKey(route);
+  if (owner && isNavPath(owner)) return owner;
+  const fallback = tabOwnerPath(route.path);
+  return fallback && isNavPath(fallback) ? fallback : "";
 });
 
+// ---- Layered page rendering ----------------------------------------------
+// Each tab keeps a main navigation page mounted and, when the user drills
+// into a sub-page, renders that sub-page in its own layer. Refresh keys are
+// per layer, so reloading a sub-page never remounts the main page behind it.
+const activeContext = computed(() =>
+  pageContext(activeTabKey.value || route.path || "/")
+);
+const mainLocation = computed(() => {
+  const main = activeContext.value.main;
+  return main ? router.resolve(main.fullPath) : null;
+});
+const subLocation = computed(() => {
+  const sub = activeContext.value.sub;
+  return sub ? router.resolve(sub.fullPath) : null;
+});
+const mainKey = computed(() =>
+  `${activeContext.value.main?.fullPath || ""}#${activeContext.value.mainVersion}`
+);
+const subKey = computed(() =>
+  `${activeContext.value.sub?.fullPath || ""}#${activeContext.value.subVersion}`
+);
+
 function syncTab() {
-  if (route.path && route.path !== "/login") openTab(route);
+  if (route.path && route.path !== "/login") {
+    if (isNavPath(route.path)) {
+      openTab(route);
+    } else {
+      // A sub-page opened directly by URL still belongs to a nav tab.
+      const owner = pageOwnerKey(route);
+      if (owner && isNavPath(owner)) openTab(router.resolve(owner));
+    }
+    recordPageRoute(route);
+  }
 }
 
 watch(() => route.fullPath, syncTab, { immediate: true });
@@ -197,14 +230,21 @@ function removeTab(tab) {
   if (wasActive && next) router.push(next.fullPath || next.path);
 }
 
-function refreshTab(key) {
+async function refreshTab(key) {
   const tab = tabs.find((item) => item.key === key);
   if (!tab) return;
   if (activeTabKey.value === key) {
-    window.location.reload();
+    // Only the visible layer is remounted; the router-view keys carry the
+    // per-layer version so a sub-page refresh never touches its main page.
+    refreshTabPage(key);
     return;
   }
-  window.location.href = router.resolve(tab.fullPath || tab.path).href;
+  // Refreshing another tab: activate the page it was showing, then remount
+  // just that layer — no full-page navigation, no other tab is reloaded.
+  const ctx = pageContext(key);
+  const target = ctx.sub || ctx.main || tab;
+  await router.push(target.fullPath || target.path || target);
+  refreshTabPage(key);
 }
 
 function onTabCommand(command, key = activeTabKey.value || route.path) {
@@ -460,8 +500,15 @@ function runTabMenuCommand(command) {
       </div>
 
         <el-main class="app-main">
-          <div class="page">
-            <router-view />
+          <div v-if="mainLocation" class="page page-main">
+            <router-view v-slot="{ Component }" :route="mainLocation">
+              <component :is="Component" :key="mainKey" v-show="!subLocation" />
+            </router-view>
+          </div>
+          <div v-if="subLocation" class="page page-sub">
+            <router-view v-slot="{ Component }" :route="subLocation">
+              <component :is="Component" :key="subKey" />
+            </router-view>
           </div>
         </el-main>
       </el-container>
