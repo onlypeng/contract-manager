@@ -7,6 +7,7 @@ import { useViewport } from "../viewport";
 import { setTabTitle } from "../tabs";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 import { isNonNegativeAmount } from "../validators";
+import { amountToChinese } from "../moneyText";
 import DataTable from "../components/DataTable.vue";
 
 const props = defineProps({
@@ -244,6 +245,8 @@ function systemAutoValue(field) {
   }
   if (scope === "contract") {
     if (key === "contract_no") return contractNo.value || "";
+    // 合同金额大写：由输入的合同金额实时推导，无需手工填写
+    if (key === "amount_upper") return amountToChinese(form.amount);
     return form[key] || "";
   }
   return "";
@@ -282,10 +285,13 @@ function isOverridden(field) {
   return Boolean(field && autoOverrides[field.name] !== undefined);
 }
 
-// The contract number only exists after saving, so an empty value is expected
-// rather than a configuration gap.
+// Empty values that are expected rather than a configuration gap:
+// the contract number exists only after saving, and 合同金额大写 appears as
+// soon as an amount is entered.
 function isDeferred(field) {
-  return field.auto_source === "contract.contract_no" && !contractNo.value;
+  if (field.auto_source === "contract.contract_no") return !contractNo.value;
+  if (field.auto_source === "contract.amount_upper") return !String(form.amount ?? "").trim();
+  return false;
 }
 
 function tagType(field) {
@@ -295,7 +301,9 @@ function tagType(field) {
 
 function tagText(field) {
   if (!field.empty) return field.value;
-  return isDeferred(field) ? "保存后生成" : "（未配置）";
+  if (field.auto_source === "contract.contract_no") return "保存后生成";
+  if (field.auto_source === "contract.amount_upper") return "填写金额后生成";
+  return "（未配置）";
 }
 
 // Fields the program fills automatically (never typed) vs fields only the
@@ -1152,7 +1160,7 @@ onMounted(async () => {
                           :model-value="item.value"
                           size="small"
                           clearable
-                          :placeholder="isDeferred(item) ? '保存后生成' : (item.empty ? '自动值为空，可手动填写' : '自动填充')"
+                          :placeholder="isDeferred(item) ? (item.auto_source === 'contract.amount_upper' ? '填写金额后生成' : '保存后生成') : (item.empty ? '自动值为空，可手动填写' : '自动填充')"
                           @update:model-value="(val) => setAutoOverride(item, val)"
                         >
                           <template v-if="item.overridden" #suffix>

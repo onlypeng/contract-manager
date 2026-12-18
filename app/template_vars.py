@@ -12,6 +12,7 @@ end resolves values locally (for the live "auto-filled" panel) while the back
 end injects the same values when a contract is saved or rendered.
 """
 from .company import COMPANY_FIELDS
+from .money_text import amount_to_chinese
 
 # (scope, field, variable name, group, label shown in the UI)
 _VARIABLE_TABLE = [
@@ -38,6 +39,7 @@ _VARIABLE_TABLE = [
     ("contract", "title", "合同标题", "合同", "合同标题"),
     ("contract", "contract_type", "合同类型", "合同", "合同类型"),
     ("contract", "amount", "合同金额", "合同", "合同金额"),
+    ("contract", "amount_upper", "合同金额大写", "合同", "合同金额（中文大写）"),
     ("contract", "currency", "币种", "合同", "币种"),
     ("contract", "start_date", "开始日期", "合同", "开始日期"),
     ("contract", "signed_date", "签订日期", "合同", "签订日期"),
@@ -104,6 +106,9 @@ def _scope_value(scope, field, company, counterparty, contract):
             value = (contract or {}).get("counterparty", "")
         return value
     if scope == "contract":
+        if field == "amount_upper":
+            # Derived variable: Chinese uppercase text of the entered amount.
+            return amount_to_chinese((contract or {}).get("amount"))
         return (contract or {}).get(field, "")
     return ""
 

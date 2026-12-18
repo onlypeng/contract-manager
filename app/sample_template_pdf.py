@@ -50,7 +50,7 @@ def _content(builder):
 
     builder.text("第二条  合同金额与付款", size=12.5, color=PRIMARY, space_after=4)
     builder.text(
-        "2.1 合同总金额为人民币（大写）{{金额大写}}（¥{{合同金额}}）。\n"
+        "2.1 合同总金额为人民币（大写）{{合同金额大写}}（¥{{合同金额}}）。\n"
         "2.2 付款方式：{{付款方式}}。\n"
         "2.3 收款账户：开户行 {{本公司开户行}}  账号 {{本公司银行账号}}。",
         size=11, color=BODY, space_after=10,

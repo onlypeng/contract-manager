@@ -74,9 +74,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.7.3`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.7.3`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.7.3 && git push origin v2.7.3`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.7.3`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.7.3` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.8.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.8.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.8.0 && git push origin v2.8.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.8.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.8.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -280,7 +280,7 @@ backup.sh / restore.sh   在线备份与校验恢复脚本
 - 同一字段出现多次只需填一次
 - 字段名不要包含大括号；建议中文、简洁、见名知意
 - 字段名含「日期/时间」→日期选择器；含「金额/数量/天数」→数字框；含「内容/说明/条款」→多行文本
-- 固定变量由系统自动填充：`本公司名称`、`相对方名称`、`合同编号`、`合同金额`、`签订日期` 等 26 个，完整清单见「模板制作说明」页面
+- 固定变量由系统自动填充：`本公司名称`、`相对方名称`、`合同编号`、`合同金额`、`合同金额大写`、`签订日期` 等 27 个，完整清单见「模板制作说明」页面；其中 `合同金额大写` 根据填写的合同金额自动换算为中文大写金额（如 1234.56 → 壹仟贰佰叁拾肆元伍角陆分），无需手工填写，前端实时预览与后端保存/渲染共用同一套换算规则；旧模板中的 `金额大写` 在上传 DOCX 时自动改写为 `合同金额大写`
 - 自动填充值可手动覆盖，覆盖后不再随档案自动更新，点「还原」恢复
 
 ### 5.2 动态表格（DOCX）
