@@ -58,11 +58,20 @@ export function tabOwnerPath(path) {
  * component key for refresh.
  */
 const contexts = reactive({});
+// Unique id per tab context; changes whenever a tab is closed and reopened,
+// so KeepAlive never restores a stale page instance after reopening a tab.
+let contextSeq = 0;
 
 function contextFor(key) {
   const id = key || "/";
   if (!contexts[id]) {
-    contexts[id] = { main: null, sub: null, mainVersion: 0, subVersion: 0 };
+    contexts[id] = {
+      id: ++contextSeq,
+      main: null,
+      sub: null,
+      mainVersion: 0,
+      subVersion: 0,
+    };
   }
   return contexts[id];
 }

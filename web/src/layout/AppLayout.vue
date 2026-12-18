@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessageBox, ElNotification } from "element-plus";
 import { session, unread, logout, refreshUnread } from "../api";
@@ -197,11 +197,58 @@ const subLocation = computed(() => {
   const sub = activeContext.value.sub;
   return sub ? router.resolve(sub.fullPath) : null;
 });
+// Cache keys include the tab context id + path (not fullPath, so query-only
+// changes like filters do not remount the page) + the refresh version.
 const mainKey = computed(() =>
-  `${activeContext.value.main?.fullPath || ""}#${activeContext.value.mainVersion}`
+  `${activeContext.value.id || 0}:${activeContext.value.main?.path || ""}#${activeContext.value.mainVersion}`
 );
 const subKey = computed(() =>
-  `${activeContext.value.sub?.fullPath || ""}#${activeContext.value.subVersion}`
+  `${activeContext.value.id || 0}:${activeContext.value.sub?.fullPath || ""}#${activeContext.value.subVersion}`
+);
+
+// ---- Per-tab scroll memory ------------------------------------------------
+// Page tabs keep their component instances alive; also remember where the
+// user was scrolled in each tab so returning restores the same viewport.
+const scrollByTab = new Map();
+let scrollRaf = 0;
+
+function rememberScroll() {
+  if (scrollRaf) return;
+  scrollRaf = window.requestAnimationFrame(() => {
+    scrollRaf = 0;
+    if (!subLocation.value && activeTabKey.value) {
+      scrollByTab.set(activeTabKey.value, window.scrollY || 0);
+    }
+  });
+}
+
+onMounted(() => {
+  window.addEventListener("scroll", rememberScroll, { passive: true });
+});
+onUnmounted(() => {
+  window.removeEventListener("scroll", rememberScroll);
+  if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+});
+
+watch(activeTabKey, async (next) => {
+  if (!next) return;
+  await nextTick();
+  if (subLocation.value) return;
+  const top = scrollByTab.get(next) || 0;
+  if (Math.abs((window.scrollY || 0) - top) > 1) {
+    window.scrollTo({ top, left: 0 });
+  }
+});
+
+// Drop remembered scroll positions of closed tabs (reopening starts at top).
+watch(
+  () => tabs.map((tab) => tab.key).join("|"),
+  () => {
+    const open = new Set(tabs.map((tab) => tab.key));
+    for (const key of scrollByTab.keys()) {
+      if (!open.has(key)) scrollByTab.delete(key);
+    }
+  }
 );
 
 function syncTab() {
@@ -501,7 +548,11 @@ function runTabMenuCommand(command) {
         <el-main class="app-main">
           <div v-if="mainLocation" class="page page-main">
             <router-view v-slot="{ Component }" :route="mainLocation">
-              <component :is="Component" :key="mainKey" v-show="!subLocation" />
+              <!-- Keep each tab's main page instance alive so filters, pagination,
+                   scroll and in-page selection survive switching between tabs. -->
+              <keep-alive :max="24">
+                <component :is="Component" :key="mainKey" v-show="!subLocation" />
+              </keep-alive>
             </router-view>
           </div>
           <div v-if="subLocation" class="page page-sub">
