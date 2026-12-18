@@ -35,18 +35,6 @@ DEFAULT_SYSTEM_CONFIG = (
         "0",
         "系统中合同总数上限；0 表示不限制",
     ),
-    (
-        "table_page_size_options",
-        "表格每页条数选项",
-        "10,20,50,100",
-        "各列表表格分页的「每页条数」可选项，英文逗号分隔的正整数（如 10,20,50,100）",
-    ),
-    (
-        "table_default_page_size",
-        "表格默认每页条数",
-        "20",
-        "各列表表格分页默认每页显示的条数；需为「表格每页条数选项」中的值，否则回退到第一个选项",
-    ),
 )
 SYSTEM_CONFIG_DEFAULTS = {key: default for key, _label, default, _desc in DEFAULT_SYSTEM_CONFIG}
 
@@ -87,26 +75,40 @@ def system_config_options(db):
     return dict_options(db, SYSTEM_CONFIG_TYPE, include_inactive=True)
 
 
-def table_page_size_config(db):
-    """Read table pagination sizes from 系统配置 with safe fallbacks.
+TABLE_PAGE_SIZE_TYPE = "table_page_size"
+DEFAULT_PAGE_SIZE_OPTIONS = (10, 20, 50, 100)
+DEFAULT_PAGE_SIZE = 20
 
-    Returns ``{"page_sizes": [sorted ints], "default_page_size": int}``.
-    Malformed/empty options fall back to 10/20/50/100; a default not present
-    in the option list falls back to the smallest option.
+
+def table_page_size_config(db):
+    """Read table pagination sizes from the 表格每页条数 dictionary.
+
+    The dictionary type ``table_page_size`` works like 性别 / 币种: every
+    active entry's ``value`` is a selectable per-page count, and the entry
+    flagged ``is_default`` is the initial per-page size. Malformed or
+    out-of-range values are ignored; with no usable entries the built-in
+    defaults (10/20/50/100, default 20) are returned.
     """
-    raw = get_config(db, "table_page_size_options")
+    rows = dict_options(db, TABLE_PAGE_SIZE_TYPE)
     sizes = []
-    for part in str(raw).replace("，", ",").split(","):
-        part = part.strip()
-        if not part.isdigit():
+    default = None
+    for row in rows:
+        raw = str(row.get("value") or "").strip()
+        if not raw.isdigit():
             continue
-        number = int(part)
-        if 1 <= number <= 200 and number not in sizes:
+        number = int(raw)
+        if not (1 <= number <= 200):
+            continue
+        if number not in sizes:
             sizes.append(number)
+        if row.get("is_default") and default is None:
+            default = number
     if not sizes:
-        sizes = [10, 20, 50, 100]
+        return {
+            "page_sizes": list(DEFAULT_PAGE_SIZE_OPTIONS),
+            "default_page_size": DEFAULT_PAGE_SIZE,
+        }
     sizes.sort()
-    default = get_int_config(db, "table_default_page_size", minimum=1, maximum=200)
     if default not in sizes:
         default = sizes[0]
     return {"page_sizes": sizes, "default_page_size": default}

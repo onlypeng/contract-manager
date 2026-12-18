@@ -228,7 +228,7 @@ async function saveEntry() {
     ElMessage.success(response.message);
     entryOpen.value = false;
     refresh();
-    if (entryForm.type_code === "system_config") loadBootstrap(true);
+    loadBootstrap(true);
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -243,7 +243,7 @@ async function toggleEntry(entry) {
       entry.is_active = response.data?.is_active ?? !entry.is_active;
       ElMessage.success(response.message);
       refresh();
-      if (entry.type_code === "system_config") loadBootstrap(true);
+      loadBootstrap(true);
     } catch (error) {
       ElMessage.error(error.message);
     }
@@ -269,7 +269,7 @@ async function deleteEntry(entry) {
         grouped.value[code] = grouped.value[code].filter((item) => item.id !== entry.id);
       }
       refresh();
-      if (entry.type_code === "system_config") loadBootstrap(true);
+      loadBootstrap(true);
     } catch (error) {
       ElMessage.error(error.message);
     }
@@ -375,7 +375,7 @@ async function deleteEntry(entry) {
             <span>共 {{ currentType.entry_count }} 个选项，{{ currentType.active_count || 0 }} 个启用</span>
           </div>
           <div v-if="isSystemConfig" class="inline-note" style="margin: 0 16px 12px">
-            系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）；「表格每页条数选项」为各列表分页的每页条数可选值（英文逗号分隔，如 10,20,50,100），「表格默认每页条数」为默认值（须为选项中的值）。
+            系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）。
           </div>
 
           <DataTable ref="tableRef" :data="currentEntries" :loading="loading" size="small" empty-text="该类型暂无选项">

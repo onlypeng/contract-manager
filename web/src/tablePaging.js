@@ -17,9 +17,9 @@ export function normalizePageSizes(raw) {
 }
 
 /**
- * 表格分页配置来自 数据字典 → 系统配置：
- *  - table_page_size_options：每页条数可选项（默认 10,20,50,100）
- *  - table_default_page_size：默认每页条数（默认 20）
+ * 表格分页配置来自独立字典类型「表格每页条数」（table_page_size）：
+ *  - 启用的选项值即每页条数可选项（默认 10 / 20 / 50 / 100）
+ *  - 设为默认的选项即默认每页条数（默认 20）
  * 后端在 /api/meta/bootstrap 的 table_paging 中下发，缺失或非法时回退默认值。
  */
 export function useTablePagingConfig() {

@@ -518,6 +518,12 @@ DEFAULT_DICTIONARIES = (
         ("jpeg", "JPEG 图片", 0),
         ("png", "PNG 图片", 0),
     )),
+    ("table_page_size", "表格每页条数", "各列表表格分页可选的每页显示条数；设为默认的选项作为表格初始每页条数", 60, (
+        ("10", "10 条/页", 0),
+        ("20", "20 条/页", 1),
+        ("50", "50 条/页", 0),
+        ("100", "100 条/页", 0),
+    )),
 )
 
 
@@ -645,7 +651,7 @@ def _migrate_system_config(conn, now):
            VALUES (?, '系统配置', ?, 1, 5, ?, ?)""",
         (
             SYSTEM_CONFIG_TYPE,
-            "系统级单项参数配置：附件数量、附件大小、合同大小、合同数量、表格分页条数等（备注即配置值）",
+            "系统级单项参数配置：附件数量、附件大小、合同大小、合同数量等（备注即配置值）",
             now, now,
         ),
     )
@@ -691,6 +697,12 @@ def _migrate_system_config(conn, now):
     # dictionary (sealed_scan_ext); remove any leftover rows.
     conn.execute("DELETE FROM dict_entry WHERE type_code = 'sealed_scan_type'")
     conn.execute("DELETE FROM dict_type WHERE code = 'sealed_scan_type'")
+    # 表格每页条数 briefly lived here as single-value settings; it is now
+    # its own list dictionary (table_page_size) like 性别/币种.
+    conn.execute(
+        "DELETE FROM dict_entry WHERE type_code = ? AND value IN (?, ?)",
+        (SYSTEM_CONFIG_TYPE, "table_page_size_options", "table_default_page_size"),
+    )
 
 
 def _seed_dictionaries(conn, now):

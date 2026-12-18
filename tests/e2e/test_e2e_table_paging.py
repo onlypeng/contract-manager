@@ -78,7 +78,7 @@ r = client.get("/api/admin/logs?page_size=9999", headers=H)
 d = jr(r).get("data") or {}
 check("logs page_size clamped", r.status_code == 200 and d.get("page_size") == 200, str(d.get("page_size")))
 
-# ---- bootstrap 表格分页条数来自系统配置字典 ----
+# ---- 表格每页条数：独立字典类型（table_page_size），与性别/币种一致 ----
 r = client.get("/api/meta/bootstrap", headers=H)
 boot = jr(r).get("data") or {}
 paging = boot.get("table_paging") or {}
@@ -88,44 +88,77 @@ check("bootstrap table_paging defaults",
 
 r = client.get("/api/dictionaries", headers=H)
 dict_data = jr(r).get("data") or {}
-entries = (dict_data.get("grouped") or {}).get("system_config", [])
-options_entry = next((e for e in entries if e.get("value") == "table_page_size_options"), None)
-default_entry = next((e for e in entries if e.get("value") == "table_default_page_size"), None)
-check("system_config has table page size entries", bool(options_entry and default_entry),
-      str([e.get("value") for e in entries]))
+type_codes = [t.get("code") for t in (dict_data.get("types") or [])]
+check("dictionary has table_page_size type", "table_page_size" in type_codes, str(type_codes))
+grouped = dict_data.get("grouped") or {}
+entries = grouped.get("table_page_size") or []
+check("table_page_size seeded entries",
+      sorted(e.get("value") for e in entries) == ["10", "100", "20", "50"],
+      str([(e.get("value"), e.get("is_default")) for e in entries]))
+default_values = [e.get("value") for e in entries if e.get("is_default")]
+check("table_page_size default is 20", default_values == ["20"], str(default_values))
 
-if options_entry and default_entry:
-    def update_entry(entry_id, label, remark):
-        return client.put(
-            f"/api/dictionaries/entries/{entry_id}",
-            headers=H,
-            json={"label": label, "sort_order": 0, "is_active": True, "remark": remark},
-        )
+system_keys = [e.get("value") for e in (grouped.get("system_config") or [])]
+check("system_config no longer holds table page sizes",
+      "table_page_size_options" not in system_keys and "table_default_page_size" not in system_keys,
+      str(system_keys))
 
-    r1 = update_entry(options_entry["id"], options_entry.get("label") or "表格每页条数选项", "5, 10, 25")
-    r2 = update_entry(default_entry["id"], default_entry.get("label") or "表格默认每页条数", "10")
-    check("dictionary entry update ok", r1.status_code == 200 and r2.status_code == 200,
-          f"{r1.status_code}/{r2.status_code}")
+by_value = {e["value"]: e for e in entries}
 
-    r = client.get("/api/meta/bootstrap", headers=H)
-    paging = (jr(r).get("data") or {}).get("table_paging") or {}
-    check("bootstrap follows dictionary page sizes",
-          paging.get("page_sizes") == [5, 10, 25] and paging.get("default_page_size") == 10,
-          str(paging))
 
-    # 默认值不在选项内时回退到最小选项
-    update_entry(default_entry["id"], default_entry.get("label") or "表格默认每页条数", "30")
-    r = client.get("/api/meta/bootstrap", headers=H)
-    paging = (jr(r).get("data") or {}).get("table_paging") or {}
-    check("default page size not in options falls back to smallest",
-          paging.get("default_page_size") == 5, str(paging))
+def update_entry(entry_id, **fields):
+    payload = {
+        "label": fields.get("label", "条目"),
+        "sort_order": 0,
+        "is_active": True,
+        "is_default": False,
+        "remark": "",
+    }
+    payload.update(fields)
+    return client.put(f"/api/dictionaries/entries/{entry_id}", headers=H, json=payload)
 
-    # 非法选项回退内置默认
-    update_entry(options_entry["id"], options_entry.get("label") or "表格每页条数选项", "abc,0,-3")
-    r = client.get("/api/meta/bootstrap", headers=H)
-    paging = (jr(r).get("data") or {}).get("table_paging") or {}
-    check("malformed options fall back to defaults",
-          paging.get("page_sizes") == [10, 20, 50, 100], str(paging))
+
+def bootstrap_paging():
+    resp = client.get("/api/meta/bootstrap", headers=H)
+    return (jr(resp).get("data") or {}).get("table_paging") or {}
+
+
+# 设为默认：50 条/页
+r = update_entry(by_value["50"]["id"], label=by_value["50"].get("label") or "50 条/页", is_default=True)
+check("set default page size entry ok", r.status_code == 200, str(r.status_code))
+paging = bootstrap_paging()
+check("bootstrap default follows dictionary default flag",
+      paging.get("default_page_size") == 50 and paging.get("page_sizes") == [10, 20, 50, 100],
+      str(paging))
+
+# 停用 100 条/页
+r = update_entry(by_value["100"]["id"], label=by_value["100"].get("label") or "100 条/页", is_active=False)
+check("disable page size entry ok", r.status_code == 200, str(r.status_code))
+paging = bootstrap_paging()
+check("disabled entry removed from page sizes", paging.get("page_sizes") == [10, 20, 50], str(paging))
+
+# 新增 25 条/页 与非法值 abc
+r25 = client.post("/api/dictionaries/entries", headers=H, json={
+    "type_code": "table_page_size", "value": "25", "label": "25 条/页",
+    "sort_order": 2, "is_active": True,
+})
+rbad = client.post("/api/dictionaries/entries", headers=H, json={
+    "type_code": "table_page_size", "value": "abc", "label": "非法值",
+    "sort_order": 9, "is_active": True,
+})
+check("create page size entries ok", r25.status_code < 300 and rbad.status_code < 300,
+      f"{r25.status_code}/{rbad.status_code}")
+paging = bootstrap_paging()
+check("new numeric entry joins page sizes and invalid value ignored",
+      paging.get("page_sizes") == [10, 20, 25, 50] and paging.get("default_page_size") == 50,
+      str(paging))
+
+# 默认项停用后回退到最小有效选项
+r = update_entry(by_value["50"]["id"], label=by_value["50"].get("label") or "50 条/页", is_active=False)
+paging = bootstrap_paging()
+check("missing default falls back to smallest option",
+      paging.get("page_sizes") == [10, 20, 25] and paging.get("default_page_size") == 10,
+      str(paging))
 
 print("=" * 70)
 print(f"RESULT: {len(PASS)} passed, {len(FAIL)} failed")
