@@ -112,6 +112,9 @@ CREATE TABLE IF NOT EXISTS contract (
   contract_type TEXT NOT NULL,
   counterparty TEXT NOT NULL,
   amount REAL,
+  pricing_type TEXT NOT NULL DEFAULT 'fixed_total',  -- 计价方式：fixed_total 固定总价 / unit_price 按单价计费（字典）
+  unit_price REAL,                                   -- 单价（按单价计费时填写）
+  price_unit TEXT,                                   -- 计价单位，如 吨 / 立方米
   currency TEXT DEFAULT 'CNY',
   start_date TEXT,
   end_date TEXT,
@@ -469,6 +472,10 @@ DEFAULT_DICTIONARIES = (
         ("HKD", "港币 (HKD)", 0),
         ("JPY", "日元 (JPY)", 0),
         ("GBP", "英镑 (GBP)", 0),
+    )),
+    ("pricing_type", "计价方式", "合同金额的计价方式：固定总价 / 按单价计费（按量结算）", 25, (
+        ("fixed_total", "固定总价", 1),
+        ("unit_price", "按单价计费", 0),
     )),
     ("gender", "性别", "用户档案中的性别选项", 30, (
         ("male", "男", 1),
@@ -980,6 +987,15 @@ def init_db(app=None):
             conn.execute("ALTER TABLE contract ADD COLUMN renewed_from_id INTEGER")
         if "deleted_at" not in columns:
             conn.execute("ALTER TABLE contract ADD COLUMN deleted_at TEXT")
+        if "pricing_type" not in columns:
+            conn.execute(
+                "ALTER TABLE contract ADD COLUMN pricing_type "
+                "TEXT NOT NULL DEFAULT 'fixed_total'"
+            )
+        if "unit_price" not in columns:
+            conn.execute("ALTER TABLE contract ADD COLUMN unit_price REAL")
+        if "price_unit" not in columns:
+            conn.execute("ALTER TABLE contract ADD COLUMN price_unit TEXT")
         for table in ("user", "contract"):
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "department_id" not in cols:

@@ -93,6 +93,10 @@ const counterpartyProfile = computed(() => detail.value?.counterparty_profile ||
 const statusMap = computed(() =>
   Object.fromEntries((session.meta?.statuses || []).map((item) => [item.value, item.label]))
 );
+const pricingLabel = computed(() => {
+  const code = contract.value?.pricing_type || "fixed_total";
+  return (session.meta?.dicts?.pricing_type || []).find((p) => p.value === code)?.label || "固定总价";
+});
 const statusTag = {
   draft: "info",
   approving: "warning",
@@ -766,6 +770,12 @@ useDataRefresh(() => {
           <span class="meta-chip">
             <el-icon><Money /></el-icon>
             {{ contract.amount != null ? Number(contract.amount).toFixed(2) + " " + contract.currency : "未填写金额" }}
+            <template v-if="contract.pricing_type === 'unit_price' && contract.unit_price != null">
+              （{{ pricingLabel }}：¥{{ Number(contract.unit_price).toFixed(2) }}/{{ contract.price_unit || '单位' }}）
+            </template>
+            <template v-else-if="contract.pricing_type && contract.pricing_type !== 'fixed_total'">
+              （{{ pricingLabel }}）
+            </template>
           </span>
           <span class="meta-chip"><el-icon><Calendar /></el-icon>{{ contract.start_date || "—" }} 至 {{ contract.end_date || "—" }}</span>
           <span v-if="detail.days_left != null && detail.days_left < 0" class="meta-chip is-danger">

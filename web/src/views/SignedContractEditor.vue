@@ -19,6 +19,9 @@ const renewFromId = computed(() => (props.renew && route.params.id ? Number(rout
 const meta = computed(() => session.meta || {});
 const types = computed(() => (meta.value.dicts?.contract_type || []).filter((t) => t.is_active !== false));
 const currencies = computed(() => meta.value.dicts?.currency || []);
+const pricingTypes = computed(() =>
+  (meta.value.dicts?.pricing_type || []).filter((p) => p.is_active !== false)
+);
 const tagOptions = computed(() => meta.value.tags || []);
 const attachmentRules = computed(() => ({
   extensions: ["pdf", "jpg", "jpeg", "png"],
@@ -49,6 +52,9 @@ const form = reactive({
   contract_type: "",
   counterparty: "",
   amount: "",
+  pricing_type: "fixed_total",
+  unit_price: "",
+  price_unit: "",
   currency: "CNY",
   start_date: "",
   signed_date: "",
@@ -92,6 +98,9 @@ async function loadRenewalSource() {
       contract_type: source.contract_type,
       counterparty: source.counterparty,
       amount: source.amount ?? "",
+      pricing_type: source.pricing_type || "fixed_total",
+      unit_price: source.unit_price ?? "",
+      price_unit: source.price_unit || "",
       currency: source.currency || "CNY",
       start_date: newStart,
       signed_date: fmtIso(new Date()),
@@ -109,6 +118,7 @@ async function loadRenewalSource() {
   }
 }
 onMounted(() => {
+  form.pricing_type = pricingTypes.value.find((p) => p.is_default)?.value || "fixed_total";
   if (props.renew && renewFromId.value) loadRenewalSource();
 });
 
@@ -151,6 +161,14 @@ async function submit() {
   if (!formRef.value) return;
   if (!isNonNegativeAmount(form.amount)) {
     ElMessage.warning("金额必须是数字（最多两位小数），且不能为负数。");
+    return;
+  }
+  if (!isNonNegativeAmount(form.unit_price)) {
+    ElMessage.warning("单价必须是数字（最多两位小数），且不能为负数。");
+    return;
+  }
+  if (form.pricing_type === "unit_price" && !(Number(form.unit_price) > 0)) {
+    ElMessage.warning("按单价计费时，单价必须大于 0。");
     return;
   }
   try {
@@ -227,7 +245,7 @@ async function submit() {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :md="8">
-              <el-form-item label="合同金额">
+              <el-form-item label="暂定金额">
                 <el-input v-model="form.amount" placeholder="0.00">
                   <template #prefix>¥</template>
                 </el-input>
@@ -238,6 +256,32 @@ async function submit() {
                 <el-select v-model="form.currency" style="width: 100%">
                   <el-option v-for="c in currencies" :key="c.value" :label="c.label" :value="c.value" />
                 </el-select>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="计价方式">
+                <el-select v-model="form.pricing_type" placeholder="请选择" style="width: 100%">
+                  <el-option
+                    v-for="p in pricingTypes"
+                    :key="p.value"
+                    :label="p.label"
+                    :value="p.value"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item :label="form.pricing_type === 'unit_price' ? '单价（必填）' : '单价'">
+                <el-input v-model="form.unit_price" placeholder="0.00">
+                  <template #prefix>¥</template>
+                </el-input>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="8">
+              <el-form-item label="计价单位">
+                <el-input v-model="form.price_unit" placeholder="如：吨 / 立方米" maxlength="20" />
               </el-form-item>
             </el-col>
           </el-row>

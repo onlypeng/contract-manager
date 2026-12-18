@@ -30,7 +30,8 @@ from ..table_fields import parse_table_fields
 from ..company import read_company
 from ..legacy_vars import normalize_file
 from ..template_vars import (
-    apply_system_values, contract_context, field_meta, variable_descriptors,
+    apply_system_values, contract_context, field_meta, resolve_pricing_label,
+    variable_descriptors,
 )
 from ..templates import (
     TEMPLATE_MIME,
@@ -255,8 +256,11 @@ def _resolve_values(payload):
     company and counterparty details can be resolved server-side; the alias
     table then lives in exactly one place.
     """
-    contract = contract_context(
-        payload.get("contract") if isinstance(payload, dict) else None
+    contract = resolve_pricing_label(
+        get_db(),
+        contract_context(
+            payload.get("contract") if isinstance(payload, dict) else None
+        ),
     )
     counterparty = None
     name = contract.get("counterparty")

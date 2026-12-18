@@ -24,6 +24,9 @@ const saving = ref(false);
 const meta = computed(() => session.meta || {});
 const types = computed(() => meta.value.dicts?.contract_type || []);
 const currencies = computed(() => meta.value.dicts?.currency || []);
+const pricingTypes = computed(() =>
+  (meta.value.dicts?.pricing_type || []).filter((p) => p.is_active !== false)
+);
 const tagOptions = computed(() => meta.value.tags || []);
 const attachmentRules = computed(() => ({
   extensions: ["pdf", "jpg", "jpeg", "png"],
@@ -75,6 +78,9 @@ const form = reactive({
   contract_type: "",
   counterparty: "",
   amount: "",
+  pricing_type: "fixed_total",
+  unit_price: "",
+  price_unit: "",
   currency: "CNY",
   start_date: "",
   signed_date: "",
@@ -244,8 +250,14 @@ function systemAutoValue(field) {
   }
   if (scope === "contract") {
     if (key === "contract_no") return contractNo.value || "";
-    // 合同金额大写：由输入的合同金额实时推导，无需手工填写
+    // 合同金额大写 / 单价大写：由输入实时推导，无需手工填写
     if (key === "amount_upper") return amountToChinese(form.amount);
+    if (key === "unit_price_upper") return amountToChinese(form.unit_price);
+    // 计价方式在正文里显示字典标签，而非机器码
+    if (key === "pricing_type") {
+      return pricingTypes.value.find((p) => p.value === form.pricing_type)?.label
+        || form.pricing_type || "";
+    }
     return form[key] || "";
   }
   return "";
@@ -290,6 +302,7 @@ function isOverridden(field) {
 function isDeferred(field) {
   if (field.auto_source === "contract.contract_no") return !contractNo.value;
   if (field.auto_source === "contract.amount_upper") return !String(form.amount ?? "").trim();
+  if (field.auto_source === "contract.unit_price_upper") return !String(form.unit_price ?? "").trim();
   return false;
 }
 
@@ -302,6 +315,7 @@ function tagText(field) {
   if (!field.empty) return field.value;
   if (field.auto_source === "contract.contract_no") return "保存后生成";
   if (field.auto_source === "contract.amount_upper") return "填写金额后生成";
+  if (field.auto_source === "contract.unit_price_upper") return "填写单价后生成";
   return "（未配置）";
 }
 
@@ -433,6 +447,9 @@ function contractContext() {
     title: form.title,
     counterparty: form.counterparty,
     amount: form.amount,
+    pricing_type: form.pricing_type,
+    unit_price: form.unit_price,
+    price_unit: form.price_unit,
     currency: form.currency,
     start_date: form.start_date,
     signed_date: form.signed_date,
@@ -685,6 +702,9 @@ async function loadRenewalSource() {
       contract_type: source.contract_type,
       counterparty: source.counterparty,
       amount: source.amount ?? "",
+      pricing_type: source.pricing_type || "fixed_total",
+      unit_price: source.unit_price ?? "",
+      price_unit: source.price_unit || "",
       currency: source.currency || "CNY",
       start_date: newStart,
       signed_date: today(),
@@ -717,6 +737,7 @@ async function load() {
   if (!contractId.value) {
     const memo = readMemo();
     form.currency = meta.value.dicts?.currency?.find((c) => c.is_default)?.value || "CNY";
+    form.pricing_type = pricingTypes.value.find((p) => p.is_default)?.value || "fixed_total";
     form.department = memo.department || session.user?.department || "";
     form.group_name = memo.group_name || "";
     form.start_date = today();
@@ -732,6 +753,9 @@ async function load() {
       contract_type: contract.contract_type,
       counterparty: contract.counterparty,
       amount: contract.amount ?? "",
+      pricing_type: contract.pricing_type || "fixed_total",
+      unit_price: contract.unit_price ?? "",
+      price_unit: contract.price_unit || "",
       currency: contract.currency || "CNY",
       start_date: contract.start_date || "",
       signed_date: contract.signed_date || "",
@@ -789,6 +813,14 @@ async function submit(mode = "draft") {
   if (!formRef.value) return;
   if (!isNonNegativeAmount(form.amount)) {
     ElMessage.warning("金额必须是数字（最多两位小数），且不能为负数。");
+    return;
+  }
+  if (!isNonNegativeAmount(form.unit_price)) {
+    ElMessage.warning("单价必须是数字（最多两位小数），且不能为负数。");
+    return;
+  }
+  if (form.pricing_type === "unit_price" && !(Number(form.unit_price) > 0)) {
+    ElMessage.warning("按单价计费时，单价必须大于 0。");
     return;
   }
   if (isExternal.value && !files.sealed_scan.length) {
@@ -1018,7 +1050,7 @@ onMounted(async () => {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :md="6">
-              <el-form-item label="金额">
+              <el-form-item label="暂定金额">
                 <el-input v-model="form.amount" placeholder="0.00">
                   <template #prefix>¥</template>
                 </el-input>
@@ -1030,6 +1062,42 @@ onMounted(async () => {
                   <el-option v-for="c in currencies" :key="c.value" :label="c.label" :value="c.value" />
                 </el-select>
               </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :xs="24" :sm="12" :md="6">
+              <el-form-item label="计价方式">
+                <el-select v-model="form.pricing_type" placeholder="请选择">
+                  <el-option
+                    v-for="p in pricingTypes"
+                    :key="p.value"
+                    :label="p.label"
+                    :value="p.value"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="6">
+              <el-form-item :label="form.pricing_type === 'unit_price' ? '单价（必填）' : '单价'">
+                <el-input v-model="form.unit_price" placeholder="0.00">
+                  <template #prefix>¥</template>
+                </el-input>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="6">
+              <el-form-item label="计价单位">
+                <el-input v-model="form.price_unit" placeholder="如：吨 / 立方米" maxlength="20" />
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="6">
+              <div class="tool-hint" style="padding-top: 6px; line-height: 1.5">
+                <template v-if="form.pricing_type === 'unit_price'">
+                  按单价计费：金额栏填「暂定总额 / 上限」，实际结算按单价 × 实际量，走付款与补充协议。
+                </template>
+                <template v-else>
+                  固定总价：金额即合同总额，单价与单位选填（用于正文说明）。
+                </template>
+              </div>
             </el-col>
           </el-row>
         </div>

@@ -24,7 +24,9 @@ from ..approvals import create_approval_instance
 from ..company import read_company
 from ..contract_body import archive_contract_body, load_template_row
 from ..table_fields import table_value_complete
-from ..template_vars import apply_system_values, contract_context
+from ..template_vars import (
+    apply_system_values, contract_context, resolve_pricing_label,
+)
 from ..db import get_db
 from ..dictionaries import dict_default, dict_label, dict_options
 from ..files import (
@@ -54,7 +56,8 @@ from ._helpers import (
 
 PER_PAGE = 20
 FORM_FIELDS = (
-    "title", "contract_type", "counterparty", "amount", "currency",
+    "title", "contract_type", "counterparty", "amount", "pricing_type",
+    "unit_price", "price_unit", "currency",
     "start_date", "signed_date", "end_date", "department", "template_id",
     "group_name", "remark", "signer",
 )
@@ -66,6 +69,41 @@ def _form(payload):
         key: "" if payload.get(key) is None else str(payload.get(key)).strip()
         for key in FORM_FIELDS
     }
+
+
+def _validate_pricing(db, form, errors, current=None):
+    """Validate the pricing-mode fields shared by every contract form.
+
+    ``pricing_type`` must be an enabled dictionary value (default fixed_total);
+    ``unit_price`` is an optional non-negative amount; ``price_unit`` is short
+    free text such as 吨 / 立方米. When the mode is ``unit_price``, a positive
+    unit price is required so a quantity-based contract is meaningful.
+    """
+    from ..dictionaries import active_dict_values
+
+    allowed = active_dict_values(db, "pricing_type")
+    if current is not None:
+        legacy = (current["pricing_type"] if "pricing_type" in current.keys()
+                  else None)
+        if legacy:
+            allowed.add(legacy)
+    default = dict_default(db, "pricing_type", "fixed_total")
+    raw_type = (form.get("pricing_type", "") or "").strip() or default
+    if raw_type not in allowed:
+        errors.append("计价方式不在启用字典中，请从下拉框选择。")
+        raw_type = default if default in allowed else "fixed_total"
+
+    unit_price = parse_amount(
+        form.get("unit_price", ""), errors, label="单价", allow_negative=False
+    )
+    price_unit = (form.get("price_unit", "") or "").strip()
+    if len(price_unit) > 20:
+        errors.append("计价单位不能超过 20 个字符。")
+        price_unit = price_unit[:20]
+
+    if raw_type == "unit_price" and (unit_price is None or unit_price <= 0):
+        errors.append("按单价计费时，单价必须大于 0。")
+    return raw_type, unit_price, price_unit or None
 
 
 def _validate_contract_fields(form, errors):
@@ -131,7 +169,9 @@ def _resolve_template_values(db, result, raw_json, contract_no=None):
         raw = {}
     if not isinstance(raw, dict):
         raw = {}
-    context = contract_context(dict(result, contract_no=contract_no))
+    context = resolve_pricing_label(
+        db, contract_context(dict(result, contract_no=contract_no))
+    )
     counterparty = None
     name = context.get("counterparty")
     if name:
@@ -232,6 +272,7 @@ def _validate(db, form, contract=None, user=None):
 
     contract_type, currency = _check_contract_enums(db, form, errors, current=contract)
     amount = parse_amount(form["amount"], errors)
+    pricing_type, unit_price, price_unit = _validate_pricing(db, form, errors, current=contract)
     start_date = parse_form_date(form["start_date"], "开始日期", errors)
     signed_date = parse_form_date(form["signed_date"], "签订日期", errors)
     end_date = parse_form_date(form["end_date"], "结束日期", errors)
@@ -255,6 +296,9 @@ def _validate(db, form, contract=None, user=None):
         "contract_type": contract_type,
         "currency": currency,
         "amount": amount,
+        "pricing_type": pricing_type,
+        "unit_price": unit_price,
+        "price_unit": price_unit,
         "start_date": start_date,
         "signed_date": signed_date,
         "end_date": end_date,
@@ -461,6 +505,7 @@ def contract_detail(contract_id):
         "counterparty_profile": as_dict(counterparty),
         "notify_recipients": notify_recipients,
         "type_label": dict_label(db, "contract_type", contract["contract_type"]),
+        "pricing_label": dict_label(db, "pricing_type", contract["pricing_type"]),
         "days_left": days_left,
         "files": file_items,
         "instance": as_dict(instance),
@@ -546,21 +591,23 @@ def _create_contract_record(db, user, payload):
         return None, required_errors, "模板必填字段未填写。"
     cursor = db.execute(
         """INSERT INTO contract
-             (contract_no, title, contract_type, counterparty, amount, currency,
+             (contract_no, title, contract_type, counterparty, amount, pricing_type,
+              unit_price, price_unit, currency,
               start_date, signed_date, end_date, owner_id, department, department_id,
               template_id, template_values, seal_enabled, group_name, status,
               original_location, remark, renewed_from_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, result["title"], result["contract_type"],
-            result["counterparty"], result["amount"], result["currency"],
+            result["counterparty"], result["amount"], result["pricing_type"],
+            result["unit_price"], result["price_unit"], result["currency"],
             result["start_date"], result["signed_date"], result["end_date"],
             user["id"],
             result["department"] or user["department"],
             _department_id(db, result["department"] or user["department"]),
             result["template_id"], template_values, seal_enabled,
-            result["group_name"], location, result["remark"], renewed_from_id,
-            now, now,
+            result["group_name"], "draft", location, result["remark"],
+            renewed_from_id, now, now,
         ),
     )
     contract_id = cursor.lastrowid
@@ -611,6 +658,9 @@ IMPORT_HEADERS = {
     "合同类型": "contract_type", "contract_type": "contract_type",
     "相对方": "counterparty", "counterparty": "counterparty",
     "金额": "amount", "amount": "amount",
+    "计价方式": "pricing_type", "pricing_type": "pricing_type",
+    "单价": "unit_price", "unit_price": "unit_price",
+    "计价单位": "price_unit", "price_unit": "price_unit",
     "币种": "currency", "currency": "currency",
     "开始日期": "start_date", "start_date": "start_date",
     "签订日期": "signed_date", "signed_date": "signed_date",
@@ -621,7 +671,7 @@ IMPORT_HEADERS = {
     "备注": "remark", "remark": "remark",
 }
 IMPORT_TEMPLATE_HEADERS = [
-    "标题", "合同类型", "相对方", "金额", "币种",
+    "标题", "合同类型", "相对方", "金额", "计价方式", "单价", "计价单位", "币种",
     "开始日期", "签订日期", "结束日期", "分组", "部门", "签署人", "备注",
 ]
 
@@ -844,14 +894,16 @@ def update_contract(contract_id):
     db.execute(
         """UPDATE contract SET
              title = ?, contract_type = ?, counterparty = ?, amount = ?,
-             currency = ?, start_date = ?, signed_date = ?, end_date = ?,
+             pricing_type = ?, unit_price = ?, price_unit = ?, currency = ?,
+             start_date = ?, signed_date = ?, end_date = ?,
              department = ?, department_id = ?, template_id = ?, template_values = ?,
              seal_enabled = ?, group_name = ?, original_location = ?, remark = ?,
              signer = ?, updated_at = ?
            WHERE id = ?""",
         (
             result["title"], result["contract_type"], result["counterparty"],
-            result["amount"], result["currency"], result["start_date"],
+            result["amount"], result["pricing_type"], result["unit_price"],
+            result["price_unit"], result["currency"], result["start_date"],
             result["signed_date"], result["end_date"], result["department"],
             _department_id(db, result["department"]), result["template_id"],
             template_values, seal_enabled, result["group_name"], location,
@@ -950,6 +1002,7 @@ def create_external_contract():
     signed_date = parse_form_date(raw_signed, "签订日期", errors)
     end_date = parse_form_date(raw_end, "到期日期", errors)
     amount = parse_amount(form["amount"], errors)
+    pricing_type, unit_price, price_unit = _validate_pricing(db, form, errors)
     validate_date_order(None, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
     validated_dept = _validate_department(db, form["department"], user, errors)
@@ -977,18 +1030,19 @@ def create_external_contract():
     location = auto_original_location(user)
     cursor = db.execute(
         """INSERT INTO contract
-             (contract_no, title, contract_type, counterparty, amount, currency,
+             (contract_no, title, contract_type, counterparty, amount, pricing_type,
+              unit_price, price_unit, currency,
               start_date, end_date, owner_id, department, department_id, template_id,
               source, group_name, status, signed_date, signer,
               original_location, remark, renewed_from_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
-                   'external', ?, 'draft', ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, form["title"], contract_type, form["counterparty"],
-            amount, currency, form["start_date"] or None, end_date,
+            amount, pricing_type, unit_price, price_unit,
+            currency, form["start_date"] or None, end_date,
             user["id"], validated_dept or user["department"],
             _department_id(db, validated_dept or user["department"]),
-            form["group_name"] or None, signed_date,
+            None, "external", form["group_name"] or None, "draft", signed_date,
             form["signer"] or user["display_name"], location,
             form["remark"] or None, renewed_from_id, now, now,
         ),
@@ -1067,6 +1121,7 @@ def create_signed_contract():
     end_date = parse_form_date(raw_end, "到期日期", errors)
     start_date = parse_form_date(form["start_date"], "开始日期", errors)
     amount = parse_amount(form["amount"], errors)
+    pricing_type, unit_price, price_unit = _validate_pricing(db, form, errors)
     validate_date_order(start_date, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
     validated_dept = _validate_department(db, form["department"], user, errors)
@@ -1094,19 +1149,21 @@ def create_signed_contract():
     location = auto_original_location(user)
     cursor = db.execute(
         """INSERT INTO contract
-             (contract_no, title, contract_type, counterparty, amount, currency,
+             (contract_no, title, contract_type, counterparty, amount, pricing_type,
+              unit_price, price_unit, currency,
               start_date, signed_date, end_date, owner_id, department, department_id,
               template_id, source, group_name, status, signer,
               original_location, remark, renewed_from_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
-                   'signed', ?, 'signed', ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, form["title"], contract_type, form["counterparty"],
-            amount, currency, start_date, signed_date, end_date,
+            amount, pricing_type, unit_price, price_unit,
+            currency, start_date, signed_date, end_date,
             user["id"], validated_dept or user["department"],
             _department_id(db, validated_dept or user["department"]),
-            form["group_name"] or None, form["signer"] or user["display_name"],
-            location, form["remark"] or None, renewed_from_id, now, now,
+            None, "signed", form["group_name"] or None, "signed",
+            form["signer"] or user["display_name"], location,
+            form["remark"] or None, renewed_from_id, now, now,
         ),
     )
     contract_id = cursor.lastrowid
@@ -1761,6 +1818,7 @@ def export_contracts():
     if filter_errors:
         return fail("筛选条件有误，请检查。", 422, filter_errors)
     user = resolve_user()
+    db = get_db()
     where, params, _filters = _build_filters(user, request.args)
     rows, _total, _pages = _query_contracts(where, params, 1, per_page=100000)
 
@@ -1768,7 +1826,8 @@ def export_contracts():
     sheet = workbook.active
     sheet.title = "合同台账"
     sheet.append([
-        "合同编号", "标题", "来源", "分组", "合同类型", "相对方", "金额", "币种",
+        "合同编号", "标题", "来源", "分组", "合同类型", "相对方", "金额",
+        "计价方式", "单价", "计价单位", "币种",
         "开始日期", "签订日期", "结束日期", "负责人", "部门", "状态",
         "签署人", "原件位置", "备注", "创建时间",
     ])
@@ -1779,7 +1838,9 @@ def export_contracts():
                 row["source"], "系统内创建"
             ),
             row["group_name"], row["contract_type"], row["counterparty"],
-            row["amount"], row["currency"], row["start_date"], row["signed_date"],
+            row["amount"], dict_label(db, "pricing_type", row["pricing_type"]),
+            row["unit_price"], row["price_unit"], row["currency"],
+            row["start_date"], row["signed_date"],
             row["end_date"], row["owner_name"], row["department"],
             STATUS_LABELS.get(row["status"], row["status"]),
             row["signer"], row["original_location"], row["remark"], row["created_at"],
