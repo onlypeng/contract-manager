@@ -71,14 +71,13 @@ HB, HV, HL = login("tag_biz"), login("tag_view"), login("tag_legal")
 
 boot = jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {}
 names = [t["value"] for t in boot.get("tags", [])]
-check("bootstrap exposes tag options", "SCR催化剂" in names and "废机油" in names)
+check("bootstrap has no built-in tags (user-managed)", not names)
 check("bootstrap tag menu/permission", boot["permissions"]["menus"].get("contract_tags") is True
       and boot["permissions"].get("can_manage_tags") is True)
 check("tags removed from data dictionary", "contract_tag" not in boot["dicts"]
       and "waste_type" not in boot["dicts"])
-check("default tags are ungrouped",
-      all(not (t.get("group") or "") for t in boot.get("tags", [])))
-check("no auto-promoted group in master",
+check("no built-in tags on fresh database", not boot.get("tags", []))
+check("tag groups come only from 分组维护",
       "固废种类" not in {g["name"] for g in boot.get("groups", [])})
 
 # --- tag CRUD + validation ---
@@ -101,9 +100,6 @@ check("tag stores group", detail_tag.get("group_name") == "业务分类")
 tags_payload = jr(client.get("/api/tags", headers=H)).get("data") or {}
 check("tag list exposes groups",
       "业务分类" in {g["name"] for g in tags_payload.get("groups", [])})
-boot_tags = {x["value"]: x for x in boot.get("tags", [])}
-check("seeded tags stay ungrouped",
-      not (boot_tags.get("SCR催化剂", {}).get("group") or ""))
 r = client.post("/api/tags", headers=H, json={"name": "年度框架"})
 check("duplicate tag rejected", r.status_code == 422 and "已存在" in str(jr(r)))
 r = client.post("/api/tags", headers=H, json={"name": " "})
@@ -127,6 +123,9 @@ for label, hdr in (("business", HB), ("viewer", HV)):
     check(f"{label} sees scoped tag list", r5.status_code == 200)
 
 # --- contract tagging + filter + dashboard ---
+# Tags are user-created; seed two for the rest of the suite.
+for _name in ("SCR催化剂", "废机油"):
+    client.post("/api/tags", headers=H, json={"name": _name})
 today = date.today()
 payload = {
     "title": "标签回归合同", "contract_type": "服务协议", "counterparty": "标签测试相对方",
@@ -205,22 +204,6 @@ check("delete in-use tag without force rejected", r.status_code == 422)
 r = client.delete(f"/api/tags/{tid}", headers=H, json={"force": True})
 detail = jr(client.get(f"/api/contracts/{cid}", headers=H)).get("data") or {}
 check("force delete tag removes links", r.status_code == 200 and detail.get("tags") == [])
-
-# --- deleted default tags do not resurrect after restart seed ---
-with app.app_context():
-    db = get_db()
-    row = db.execute("SELECT id, name FROM contract_tag_master WHERE name='废滤芯'").fetchone()
-    if row:
-        db.execute("DELETE FROM contract_tag_master WHERE id=?", (row["id"],))
-        db.commit()
-conn = sqlite3.connect(os.environ["DATABASE_PATH"])
-conn.row_factory = sqlite3.Row
-from app.db import _seed_contract_tags  # noqa: E402
-_seed_contract_tags(conn, now_str())
-conn.commit()
-row = conn.execute("SELECT 1 FROM contract_tag_master WHERE name='废滤芯'").fetchone()
-conn.close()
-check("deleted tag is not re-seeded on restart", row is None)
 
 print("=" * 72)
 print(f"RESULT: {len(PASS)} passed, {len(FAIL)} failed")

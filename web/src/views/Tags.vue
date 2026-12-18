@@ -267,7 +267,7 @@ async function confirmDelete() {
     <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建标签' : '编辑标签'" width="520px">
       <el-form label-position="top">
         <el-form-item label="标签名称" required>
-          <el-input v-model="form.name" maxlength="50" show-word-limit placeholder="例如：SCR催化剂 / 年度框架" />
+          <el-input v-model="form.name" maxlength="50" show-word-limit placeholder="例如：年度框架 / 客户专用" />
         </el-form-item>
         <el-form-item label="分组">
           <el-select

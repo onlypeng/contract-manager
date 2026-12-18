@@ -1101,7 +1101,7 @@ onMounted(async () => {
                   collapse-tags
                   collapse-tags-tooltip
                   clearable
-                  placeholder="可多选，如 SCR催化剂、废机油"
+                  placeholder="可多选，请先到「标签管理」创建标签"
                   style="width: 100%"
                 >
                   <el-option-group

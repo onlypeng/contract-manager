@@ -76,9 +76,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.15.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.15.0`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.15.0 && git push origin v2.15.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.15.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.15.0` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.16.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.16.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.16.0 && git push origin v2.16.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.16.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.16.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -135,7 +135,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 
 合同详情内还包含收付款计划、补充协议、正文版本历史（独立「正文版本」页签，可查看/下载每个草稿，审批通过的版本标记为「已定版」）、附件与盖章件管理。
 
-「分组与标签」中，合同与标签共用同一份分组——即「分组维护」里的分组，分组只在分组维护中创建。标签的分组只能从中选择，不支持手动输入；默认示例标签不带分组，由用户自行归类。合同编辑/外部登记/已签录入中选择分组后，合同标签只显示该分组的标签与未分组通用标签，切换分组会自动移除不属于新分组的已选标签。
+「分组与标签」中，合同与标签共用同一份分组——即「分组维护」里的分组，分组只在分组维护中创建。标签的分组只能从中选择，不支持手动输入。**系统不内置任何标签**：新安装时标签列表为空，全部标签由用户在「标签管理」中自行创建并归类（可带分组或保持未分组）。合同编辑/外部登记/已签录入中选择分组后，合同标签只显示该分组的标签与未分组通用标签，切换分组会自动移除不属于新分组的已选标签。
 
 ### 2.1 角色、部门、岗位与精细权限
 
