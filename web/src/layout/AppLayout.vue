@@ -1,20 +1,16 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessageBox, ElNotification } from "element-plus";
 import { session, unread, logout, refreshUnread } from "../api";
 import { useViewport } from "../viewport";
 import { todoBellTitle, todoPopupTitle, todoPopupMessage } from "../noticeText";
-import {
-  useTabs, openTab, closeTab, closeOtherTabs, closeAllTabs,
-  closeLeftTabs, closeRightTabs, tabOwnerPath, isNavPath, pageOwnerKey,
-  pageContext, recordPageRoute, refreshTabPage, tabRestorePath,
-} from "../tabs";
+import TagsView from "./components/TagsView/index.vue";
+import AppMain from "./AppMain.vue";
 
 const route = useRoute();
 const router = useRouter();
 const { isMobile } = useViewport();
-const { tabs } = useTabs();
 // Phones start with the icon-only rail so the content keeps enough width.
 const collapsed = ref(isMobile.value);
 // The menu switches to icon mode slightly after the rail width animation:
@@ -161,216 +157,13 @@ onMounted(() => {
   // Poll so a just-approved contract surfaces on the approver's screen
   // without requiring a manual refresh.
   unreadTimer = window.setInterval(() => loadUnread(true), 15000);
-  document.addEventListener("click", closeTabMenu);
-  document.addEventListener("contextmenu", closeTabMenu);
 });
 onUnmounted(() => {
   if (unreadTimer) window.clearInterval(unreadTimer);
   if (collapseTimer) window.clearTimeout(collapseTimer);
-  document.removeEventListener("click", closeTabMenu);
-  document.removeEventListener("contextmenu", closeTabMenu);
 });
 watch(() => route.fullPath, () => loadUnread());
 
-// ---- Multi-instance page tabs ---------------------------------------------
-// Sub-pages (new contract, detail, edit…) keep the owning nav tab highlighted
-// instead of spawning a tab of their own.
-const activeTabKey = computed(() => {
-  const owner = pageOwnerKey(route);
-  if (owner && isNavPath(owner)) return owner;
-  const fallback = tabOwnerPath(route.path);
-  return fallback && isNavPath(fallback) ? fallback : "";
-});
-
-// ---- Layered page rendering ----------------------------------------------
-// Each tab keeps a main navigation page mounted and, when the user drills
-// into a sub-page, renders that sub-page in its own layer. Refresh keys are
-// per layer, so reloading a sub-page never remounts the main page behind it.
-const activeContext = computed(() =>
-  pageContext(activeTabKey.value || route.path || "/")
-);
-const mainLocation = computed(() => {
-  const main = activeContext.value.main;
-  return main ? router.resolve(main.fullPath) : null;
-});
-const subLocation = computed(() => {
-  const sub = activeContext.value.sub;
-  return sub ? router.resolve(sub.fullPath) : null;
-});
-// Cache keys include the tab context id + path (not fullPath, so query-only
-// changes like filters do not remount the page) + the refresh version.
-const mainKey = computed(() =>
-  `${activeContext.value.id || 0}:${activeContext.value.main?.path || ""}#${activeContext.value.mainVersion}`
-);
-const subKey = computed(() =>
-  `${activeContext.value.id || 0}:${activeContext.value.sub?.fullPath || ""}#${activeContext.value.subVersion}`
-);
-
-// ---- Per-tab/per-layer scroll memory --------------------------------------
-// Page tabs keep their main & sub component instances alive; also remember
-// where the user was scrolled in each tab layer so returning restores the
-// same viewport (key: tab path for main layer, "tab::sub:fullPath" for sub).
-const scrollByKey = new Map();
-let scrollRaf = 0;
-
-const scrollKey = computed(() => {
-  const tab = activeTabKey.value;
-  if (!tab) return "";
-  const sub = subLocation.value;
-  return sub ? `${tab}::sub:${sub.fullPath}` : tab;
-});
-
-function rememberScroll() {
-  if (scrollRaf) return;
-  scrollRaf = window.requestAnimationFrame(() => {
-    scrollRaf = 0;
-    const key = scrollKey.value;
-    if (key) scrollByKey.set(key, window.scrollY || 0);
-  });
-}
-
-onMounted(() => {
-  window.addEventListener("scroll", rememberScroll, { passive: true });
-});
-onUnmounted(() => {
-  window.removeEventListener("scroll", rememberScroll);
-  if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
-});
-
-watch(scrollKey, async (next) => {
-  if (!next) return;
-  await nextTick();
-  const top = scrollByKey.get(next) || 0;
-  if (Math.abs((window.scrollY || 0) - top) > 1) {
-    window.scrollTo({ top, left: 0 });
-  }
-});
-
-// Drop remembered scroll positions of closed tabs (reopening starts at top).
-watch(
-  () => tabs.map((tab) => tab.key).join("|"),
-  () => {
-    const open = new Set(tabs.map((tab) => tab.key));
-    for (const key of [...scrollByKey.keys()]) {
-      const tabKey = key.includes("::sub:") ? key.split("::sub:")[0] : key;
-      if (!open.has(tabKey)) scrollByKey.delete(key);
-    }
-  }
-);
-
-function syncTab() {
-  if (route.path && route.path !== "/login") {
-    if (isNavPath(route.path)) {
-      openTab(route);
-    } else {
-      // A sub-page opened directly by URL still belongs to a nav tab.
-      const owner = pageOwnerKey(route);
-      if (owner && isNavPath(owner)) openTab(router.resolve(owner));
-    }
-    recordPageRoute(route);
-  }
-}
-
-watch(() => route.fullPath, syncTab, { immediate: true });
-
-// Route to restore when activating a tab: the sub-page it was last showing
-// (e.g. contract detail) if any, otherwise its main page.
-function tabTarget(tab) {
-  if (!tab) return "/";
-  const subPath = tabRestorePath(tab.key);
-  return subPath || tab.fullPath || tab.path || "/";
-}
-
-function selectTab(tab) {
-  const active = activeTabKey.value === tab.key;
-  // Clicking the active tab returns to its main page (leaving a detail/editor);
-  // clicking another tab restores exactly where that tab was left.
-  const target = active ? (tab.fullPath || tab.path) : tabTarget(tab);
-  if (route.fullPath === target) return;
-  router.push(target);
-}
-
-function removeTab(tab) {
-  const wasActive = activeTabKey.value === tab.key;
-  const next = closeTab(tab.key);
-  if (wasActive && next) router.push(tabTarget(next));
-}
-
-async function refreshTab(key) {
-  const tab = tabs.find((item) => item.key === key);
-  if (!tab) return;
-  if (activeTabKey.value === key) {
-    // Only the visible layer is remounted; the router-view keys carry the
-    // per-layer version so a sub-page refresh never touches its main page.
-    refreshTabPage(key);
-    return;
-  }
-  // Refreshing another tab: activate the page it was showing, then remount
-  // just that layer — no full-page navigation, no other tab is reloaded.
-  await router.push(tabTarget(tab));
-  refreshTabPage(key);
-}
-
-function onTabCommand(command, key = activeTabKey.value || route.path) {
-  const current = activeTabKey.value || route.path;
-  if (command === "refresh") {
-    refreshTab(key);
-  } else if (command === "close") {
-    removeTab({ key });
-  } else if (command === "left" || command === "right") {
-    const result = command === "left" ? closeLeftTabs(key) : closeRightTabs(key);
-    if (result.removed.includes(current) && result.target) {
-      router.push(tabTarget(result.target));
-    }
-  } else if (command === "others") {
-    const kept = closeOtherTabs(key);
-    if (current !== key && kept) {
-      router.push(tabTarget(kept));
-    }
-  } else if (command === "all") {
-    const home = closeAllTabs();
-    router.push(tabTarget(home));
-  }
-}
-
-// ---- Tab context menu -----------------------------------------------------
-const tabMenu = ref({ visible: false, x: 0, y: 0, key: "" });
-const tabMenuIndex = computed(() =>
-  tabs.findIndex((tab) => tab.key === tabMenu.value.key)
-);
-const canCloseLeft = computed(() =>
-  tabMenuIndex.value > 0
-  && tabs.slice(0, tabMenuIndex.value).some((tab) => !tab.pinned)
-);
-const canCloseRight = computed(() =>
-  tabMenuIndex.value >= 0
-  && tabs.slice(tabMenuIndex.value + 1).some((tab) => !tab.pinned)
-);
-const canCloseOthers = computed(() =>
-  tabs.some((tab) => !tab.pinned && tab.key !== tabMenu.value.key)
-);
-
-function canCloseLeftOf(key) {
-  const index = tabs.findIndex((tab) => tab.key === key);
-  return index > 0 && tabs.slice(0, index).some((tab) => !tab.pinned);
-}
-
-function canCloseRightOf(key) {
-  const index = tabs.findIndex((tab) => tab.key === key);
-  return index >= 0 && tabs.slice(index + 1).some((tab) => !tab.pinned);
-}
-
-function openTabMenu(tab, event) {
-  tabMenu.value = { visible: true, x: event.clientX, y: event.clientY, key: tab.key };
-}
-function closeTabMenu() {
-  tabMenu.value.visible = false;
-}
-function runTabMenuCommand(command) {
-  const key = tabMenu.value.key;
-  closeTabMenu();
-  onTabCommand(command, key);
-}
 </script>
 
 <template>
@@ -524,65 +317,8 @@ function runTabMenuCommand(command) {
       </el-aside>
 
       <el-container class="app-content" direction="vertical">
-        <div class="page-tabs" role="tablist" aria-label="已打开的页面">
-        <div class="page-tabs-scroll">
-          <button
-            v-for="tab in tabs"
-            :key="tab.key"
-            type="button"
-            class="page-tab"
-            :class="{ 'is-active': tab.key === activeTabKey }"
-            :title="tab.title"
-            @click="selectTab(tab)"
-            @contextmenu.stop.prevent="openTabMenu(tab, $event)"
-          >
-            <span class="page-tab-label">{{ tab.title }}</span>
-            <el-icon
-              v-if="!tab.pinned"
-              class="page-tab-close"
-              title="关闭页签"
-              @click.stop="removeTab(tab)"
-            ><Close /></el-icon>
-          </button>
-        </div>
-        <el-dropdown trigger="click" @command="onTabCommand">
-          <button type="button" class="page-tabs-more" title="页签操作">
-            <el-icon><MoreFilled /></el-icon>
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="refresh">刷新当前页</el-dropdown-item>
-              <el-dropdown-item divided command="close" :disabled="!activeTabKey || activeTabKey === '/'">关闭当前页签</el-dropdown-item>
-              <el-dropdown-item command="left" :disabled="!activeTabKey || !canCloseLeftOf(activeTabKey)">关闭左侧页签</el-dropdown-item>
-              <el-dropdown-item command="right" :disabled="!activeTabKey || !canCloseRightOf(activeTabKey)">关闭右侧页签</el-dropdown-item>
-              <el-dropdown-item command="others">关闭其他页签</el-dropdown-item>
-              <el-dropdown-item command="all">关闭全部页签</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
-
-        <el-main class="app-main">
-          <div v-show="mainLocation" class="page page-main">
-            <router-view v-slot="{ Component }" :route="mainLocation || route">
-              <!-- Keep each tab's main page instance alive so filters, pagination,
-                   scroll and in-page selection survive switching between tabs. -->
-              <keep-alive :max="24">
-                <component v-if="mainLocation" :is="Component" :key="mainKey" v-show="!subLocation" />
-              </keep-alive>
-            </router-view>
-          </div>
-          <div v-show="subLocation" class="page page-sub">
-            <router-view v-slot="{ Component }" :route="subLocation || mainLocation || route">
-              <!-- Sub-pages (contract detail / editor …) are also cached per tab
-                   context so switching tabs and returning restores the same
-                   sub-page and its internal state. -->
-              <keep-alive :max="24">
-                <component v-if="subLocation" :is="Component" :key="subKey" />
-              </keep-alive>
-            </router-view>
-          </div>
-        </el-main>
+        <TagsView />
+        <AppMain />
       </el-container>
     </el-container>
 
@@ -593,33 +329,6 @@ function runTabMenuCommand(command) {
       role="tooltip"
     >{{ railTip.label }}</div>
 
-    <div
-      v-if="tabMenu.visible"
-      class="tab-context-menu"
-      :style="{ left: tabMenu.x + 'px', top: tabMenu.y + 'px' }"
-      @click.stop
-      @contextmenu.stop.prevent
-    >
-      <button type="button" @click="runTabMenuCommand('refresh')">
-        <el-icon><Refresh /></el-icon>刷新
-      </button>
-      <div class="tab-menu-sep" />
-      <button type="button" :disabled="tabMenu.key === '/'" @click="runTabMenuCommand('close')">
-        <el-icon><Close /></el-icon>关闭当前
-      </button>
-      <button type="button" :disabled="!canCloseLeft" @click="runTabMenuCommand('left')">
-        <el-icon><DArrowLeft /></el-icon>关闭左侧
-      </button>
-      <button type="button" :disabled="!canCloseRight" @click="runTabMenuCommand('right')">
-        <el-icon><DArrowRight /></el-icon>关闭右侧
-      </button>
-      <button type="button" :disabled="!canCloseOthers" @click="runTabMenuCommand('others')">
-        <el-icon><DocumentRemove /></el-icon>关闭其他
-      </button>
-      <button type="button" @click="runTabMenuCommand('all')">
-        <el-icon><Delete /></el-icon>关闭全部
-      </button>
-    </div>
   </el-container>
 </template>
 
@@ -641,38 +350,6 @@ function runTabMenuCommand(command) {
 }
 .user-name { font-weight: 650; font-size: 13.5px; }
 .notice-bell { margin: 0 4px; }
-.tab-context-menu {
-  position: fixed;
-  z-index: 3000;
-  min-width: 148px;
-  padding: 5px;
-  background: #fff;
-  border: 1px solid var(--app-line);
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
-}
-.tab-menu-sep {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--app-line);
-}
-.tab-context-menu button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-ink);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-.tab-context-menu button:hover { background: #f4f6fb; color: var(--app-primary); }
-.tab-context-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
-.tab-context-menu button:disabled:hover { background: transparent; color: var(--app-ink); }
 
 /* Lightweight label tooltip for the collapsed icon rail. */
 .rail-tip {

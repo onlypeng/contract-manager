@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
-import { setTabTitle } from "../tabs";
+import { setTabTitle } from "../store/tagsView";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 import { isNonNegativeAmount } from "../validators";
 import { amountToChinese } from "../moneyText";

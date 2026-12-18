@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, openBlob, session } from "../api";
 import { useViewport } from "../viewport";
-import { setTabTitle } from "../tabs";
+import { setTabTitle } from "../store/tagsView";
 import { useRowBusy } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
