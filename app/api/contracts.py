@@ -1528,6 +1528,75 @@ def tag_summary():
         [today, soon] + scope_params,
     ).fetchone()
 
+    # ---- 续签状态：按标签下「最近到期」的未终止合同判断是否需要续签/换公司签订 ----
+    today_date = date.today()
+    renewal_rows = db.execute(
+        f"""SELECT TRIM(ct.tag) AS tag, c.id, c.contract_no, c.title,
+                   c.counterparty, c.start_date, c.end_date, c.status,
+                   c.source, c.renewed_from_id
+              FROM contract c
+              JOIN contract_tag ct ON ct.contract_id = c.id
+             WHERE ({scope_sql}) AND TRIM(ct.tag) != ''
+               AND c.status != 'terminated'
+               AND c.end_date IS NOT NULL AND TRIM(c.end_date) != ''
+             ORDER BY c.end_date ASC, c.id ASC""",
+        scope_params,
+    ).fetchall()
+    contracts_by_tag = {}
+    for row in renewal_rows:
+        contracts_by_tag.setdefault(row["tag"], []).append(row)
+
+    pending_labels = {"draft": "草稿", "approving": "审批中"}
+    renewal = {}
+    for tag_name, tag_rows in contracts_by_tag.items():
+        latest = tag_rows[-1]
+        previous = tag_rows[-2] if len(tag_rows) > 1 else None
+        raw_end = str(latest["end_date"] or "").strip()[:10]
+        try:
+            end_day = date.fromisoformat(raw_end)
+        except ValueError:
+            end_day = None
+        linked = bool(latest["renewed_from_id"])
+        switched = bool(
+            not linked and previous is not None
+            and (previous["counterparty"] or "").strip() != (latest["counterparty"] or "").strip()
+        )
+        days_left = None
+        if end_day is None:
+            state, label, hint = "no_end_date", "未设到期日", "合同到期日期格式无效"
+        else:
+            days_left = (end_day - today_date).days
+            if latest["status"] in ("draft", "approving"):
+                state = "pending"
+                label = "续签办理中" if linked else "办理中"
+                hint = f"{pending_labels.get(latest['status'], latest['status'])} · 有效期至 {raw_end}"
+            elif days_left < 0:
+                state = "expired"
+                label = "已到期需续签"
+                hint = f"已到期 {-days_left} 天 · 需续签或更换公司签订"
+            elif days_left <= 30:
+                state = "expiring"
+                label = "即将到期"
+                hint = f"{days_left} 天后到期 · 需续签或更换公司签订"
+            else:
+                state = "active"
+                label = "已续签" if linked else ("已换公司签订" if switched else "有效")
+                hint = f"有效至 {raw_end}"
+        renewal[tag_name] = {
+            "renewal_status": state,
+            "renewal_label": label,
+            "renewal_hint": hint,
+            "latest_contract_id": latest["id"],
+            "latest_contract_no": latest["contract_no"],
+            "latest_contract_title": latest["title"],
+            "latest_counterparty": latest["counterparty"],
+            "latest_end_date": latest["end_date"],
+            "latest_status": latest["status"],
+            "latest_renewed": linked,
+            "latest_switched": switched,
+            "days_left": days_left,
+        }
+
     def summary(label, row=None, **extra):
         def val(key):
             return (row[key] if row is not None and row[key] is not None else 0)
@@ -1540,8 +1609,32 @@ def tag_summary():
             "due_count": val("due_count"),
             "external_count": val("external_count"),
             "amount_sum": val("amount_sum"),
+            "renewal_status": "none",
+            "renewal_label": "—",
+            "renewal_hint": "",
+            "latest_contract_id": None,
+            "latest_contract_no": "",
+            "latest_contract_title": "",
+            "latest_counterparty": "",
+            "latest_end_date": "",
+            "latest_status": "",
+            "latest_renewed": False,
+            "latest_switched": False,
+            "days_left": None,
         }
         item.update(extra)
+        if not item.get("untagged"):
+            info = renewal.get(item["tag"])
+            if info:
+                item.update(info)
+            elif item["active_count"] > 0:
+                item.update({
+                    "renewal_status": "no_end_date",
+                    "renewal_label": "未设到期日",
+                    "renewal_hint": "标签下合同均未设置到期日期",
+                })
+        else:
+            item["renewal_hint"] = "未打标签，不参与续签提醒"
         return item
 
     master_rows = db.execute(
@@ -1574,6 +1667,13 @@ def tag_summary():
         rows.append(summary(name, agg[name], group_name="", description="", is_active=True, untagged=False))
     rows.append(summary("", untagged, group_name="", description="", is_active=True, untagged=True))
 
+    renewal_expired_count = sum(
+        1 for item in rows if not item["untagged"] and item["renewal_status"] == "expired"
+    )
+    renewal_expiring_count = sum(
+        1 for item in rows if not item["untagged"] and item["renewal_status"] == "expiring"
+    )
+
     totals = {
         "tag_count": active_tags,
         "total_count": totals_row["total_count"] or 0,
@@ -1581,6 +1681,9 @@ def tag_summary():
         "untagged_count": untagged["total_count"] or 0,
         "active_count": totals_row["active_count"] or 0,
         "due_count": totals_row["due_count"] or 0,
+        "renewal_expired_count": renewal_expired_count,
+        "renewal_expiring_count": renewal_expiring_count,
+        "renewal_alert_count": renewal_expired_count + renewal_expiring_count,
         "amount_sum": totals_row["amount_sum"] or 0,
     }
     return ok({
