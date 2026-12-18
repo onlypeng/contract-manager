@@ -74,9 +74,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.8.3`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.8.3`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.8.3 && git push origin v2.8.3`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.8.3`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.8.3` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.8.4`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.8.4`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.8.4 && git push origin v2.8.4`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.8.4`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.8.4` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -346,7 +346,7 @@ backup.sh / restore.sh   在线备份与校验恢复脚本
 
 - 位置：固定吸附在顶部栏（`.app-header`）正下方，独立一行，横向滚动，移动端自适应。
 - 行为：只有侧边导航中的页面会打开页签；合同详情/编辑、流程设计、模板说明等子页面映射回所属导航页签，不单独占签。点击切换、点 × 关闭；右键菜单与右上角菜单支持刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部；工作台为固定页签不可关闭。打开状态保存在 `sessionStorage`，刷新后恢复。
-- 页签导航以 RuoYi-Vue3 的 `TagsView` 为蓝本：`web/src/store/tagsView.js` 维护 `visitedViews`（已打开页签）与 `cachedViews`（KeepAlive 缓存名），提供 `addView` / `delView` / `delLeftViews` / `delRightViews` / `delOthersViews` / `delAllViews` / `refreshView` / `updateVisitedView` 等动作；`web/src/layout/components/TagsView/index.vue` 负责页签栏渲染、路由同步、更多操作下拉与右键菜单（刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部，菜单自动限制在视口内，支持 Esc 与中键关闭），`ScrollPane.vue` 用 `el-scrollbar` 实现横向滚动：鼠标滚轮横向滚动页签、切换/新增页签时自动把当前页签滚入视野；`web/src/layout/AppMain.vue` 负责页面渲染。
+- 页签导航以 RuoYi-Vue3 的 `TagsView` 为蓝本：`web/src/store/tagsView.js` 维护 `visitedViews`（已打开页签）与 `cachedViews`（KeepAlive 缓存名），提供 `addView` / `delView` / `delLeftViews` / `delRightViews` / `delOthersViews` / `delAllViews` / `refreshView` 等动作；页签标题固定为导航菜单名称（如「合同台账」「分组维护」），不随详情/编辑等内部页面内容改名；`web/src/layout/components/TagsView/index.vue` 负责页签栏渲染、路由同步与右键菜单（刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部，支持 Esc 与中键关闭；菜单通过 `Teleport` 挂载到 `body`，按鼠标视口坐标定位并自动限制在视口内），`ScrollPane.vue` 用 `el-scrollbar` 实现横向滚动：鼠标滚轮横向滚动页签、切换/新增页签时自动把当前页签滚入视野；`web/src/layout/AppMain.vue` 负责页面渲染。
 - 页面分层：路由用 `meta.layer`（`main` / `sub`）和 `meta.owner` 显式声明层级，`AppMain.vue` 为主页面与子页面分别渲染独立层并各自保活。右键「刷新」只重建当前层：在子页面刷新仅重新加载子页面，所属主页面的筛选条件、滚动位置与局部状态保持不变；刷新非当前页签也只重建该页签当前显示的页面，不会整页跳转或重载应用。
 - 页签状态保持：切换页签时各主页面的组件实例保持存活（`AppMain.vue` 以 `cachedViews` 作为 `<keep-alive :include>`，每个页签层的缓存名由页签上下文实例 id、页面路径与刷新版本号组成，并通过 `web/src/layout/pageCache.js` 的命名壳组件让 KeepAlive 按缓存名精确保留 / 裁剪实例；页签关闭或刷新时对应缓存名移出 `cachedViews` 即被自动回收），返回同一页签后筛选条件、搜索关键词、分页页码/每页条数、页内选择与滚动位置均保持不变；查询参数变化不会重建页面组件。子页面（如合同详情 / 编辑、流程设计、模板说明）同样按「页签上下文 + 子页面路径 + 子页面版本」独立缓存：在合同详情中切换到其他页签再点回「合同台账」页签，会恢复到之前查看的合同详情及其内部标签/滚动位置；点击当前已激活页签则回到该页签主页面（列表筛选等状态仍保留）；相邻子页面跳转（详情 → 编辑 → 详情）或从主页面再次进入会创建全新实例避免陈旧数据。关闭页签会清理并丢弃该页签缓存，重新打开时为全新初始状态；页签右键「刷新」会通过版本号强制重建该页签当前显示的页面。
 

@@ -39,6 +39,32 @@ const NAV_PATHS = new Set([
   "/admin/upgrade",
 ]);
 
+// Tab labels are the navigation menu names and never follow page content
+// (e.g. opening a contract detail keeps the tab labelled 合同台账).
+const NAV_TITLES = {
+  "/": "工作台",
+  "/contracts": "合同台账",
+  "/approvals": "待办审批",
+  "/groups": "分组维护",
+  "/groups/summary": "分组汇总",
+  "/tags": "标签管理",
+  "/counterparties": "相对方管理",
+  "/templates": "模板管理",
+  "/admin/users": "用户管理",
+  "/admin/departments": "部门管理",
+  "/admin/positions": "职位管理",
+  "/admin/flows": "审批流程",
+  "/admin/company": "公司信息",
+  "/admin/dictionaries": "数据字典",
+  "/admin/email-settings": "邮件设置",
+  "/admin/logs": "操作日志",
+  "/admin/upgrade": "系统升级",
+};
+
+export function navTitle(path) {
+  return NAV_TITLES[path] || "";
+}
+
 export function isNavPath(path) {
   return NAV_PATHS.has(path);
 }
@@ -147,7 +173,7 @@ function restore() {
         key: item.key,
         path: item.path,
         fullPath: item.fullPath || item.path,
-        title: item.title || item.path,
+        title: NAV_TITLES[item.path] || item.title || item.path,
         pinned: item.key === "/",
       }));
     if (!list.some((item) => item.key === "/")) list.unshift({ ...HOME });
@@ -205,14 +231,12 @@ export function addVisitedView(route, ownerRoute = null) {
     target = ownerRoute;
   }
   const key = target.path;
-  const title = target.meta?.title || key;
+  const title = NAV_TITLES[key] || target.meta?.title || key;
   const fullPath = target.fullPath || target.path;
   const existing = state.visitedViews.find((tab) => tab.key === key);
   if (existing) {
     existing.fullPath = fullPath;
-    // Re-entering a tab's main page restores its default label (a sub-page
-    // such as contract detail may have renamed the tab dynamically).
-    if (isNavPath(route.path) && title) existing.title = title;
+    existing.title = title;
   } else {
     state.visitedViews.push({
       key,
@@ -316,17 +340,6 @@ export function dropPageContext(key) {
   delCachedView(cacheKeyFor(ctx, "sub"));
   delete state.contexts[key];
   if (lastOwnerKey === key) lastOwnerKey = "";
-}
-
-/** Override a tab label with a meaningful dynamic title (contract no, etc.). */
-export function setTabTitle(path, title) {
-  if (!path || !title) return;
-  const key = isNavPath(path) ? path : tabOwnerPath(path);
-  const tab = state.visitedViews.find((item) => item.key === key);
-  if (tab && tab.title !== title) {
-    tab.title = title;
-    persist();
-  }
 }
 
 function nextTabAfterRemoval(index) {
@@ -467,9 +480,8 @@ const store = {
   delOthersViews,
   delAllViews,
   refreshView: refreshTabPage,
-  updateVisitedView: setTabTitle,
   recordPageRoute,
-  setTabTitle,
+  navTitle,
   tabTarget,
   tabRestorePath,
   pageContext,

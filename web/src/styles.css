@@ -336,19 +336,6 @@ a { color: var(--app-primary); text-decoration: none; }
   color: var(--app-muted);
 }
 .page-tab-close:hover { background: rgba(79, 70, 229, 0.14); color: var(--app-primary); }
-.page-tabs-more {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  flex: none;
-  border: 1px solid var(--app-line);
-  border-radius: 8px;
-  background: #fff;
-  color: var(--app-muted);
-  cursor: pointer;
-}
-.page-tabs-more:hover { border-color: #c7d2fe; color: var(--app-primary); }
 
 /* ---------- 通用块 ---------- */
 .page-heading {

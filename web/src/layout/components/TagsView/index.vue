@@ -17,9 +17,8 @@ import {
  * Multi-instance page tabs — RuoYi-Vue3's `TagsView` blueprint.
  *
  * Keeps the store in sync with navigation (visited + cached views), renders
- * the horizontally scrollable tab strip, the right-side command dropdown and
- * the right-click context menu (refresh / close current / left / right /
- * others / all).
+ * the horizontally scrollable tab strip and the right-click context menu
+ * (refresh / close current / left / right / others / all).
  */
 const route = useRoute();
 const router = useRouter();
@@ -108,26 +107,6 @@ function runCommand(command, key = activeTabKey.value) {
   }
 }
 
-// ---- "More" dropdown (operations on the active tab) -----------------------
-const activeIndex = computed(() =>
-  visitedViews.value.findIndex((tab) => tab.key === activeTabKey.value)
-);
-const canCloseActive = computed(() => {
-  const tab = visitedViews.value[activeIndex.value];
-  return Boolean(tab && !tab.pinned);
-});
-const canCloseLeftOfActive = computed(() =>
-  activeIndex.value > 0
-  && visitedViews.value.slice(0, activeIndex.value).some((tab) => !tab.pinned)
-);
-const canCloseRightOfActive = computed(() =>
-  activeIndex.value >= 0
-  && visitedViews.value.slice(activeIndex.value + 1).some((tab) => !tab.pinned)
-);
-const canCloseOthersOfActive = computed(() =>
-  visitedViews.value.some((tab) => !tab.pinned && tab.key !== activeTabKey.value)
-);
-
 // ---- Right-click context menu ---------------------------------------------
 const menuTab = computed(() =>
   visitedViews.value.find((tab) => tab.key === contextMenu.value.key)
@@ -210,37 +189,15 @@ onUnmounted(() => {
       </button>
     </ScrollPane>
 
-    <el-dropdown trigger="click" @command="runCommand">
-      <button type="button" class="page-tabs-more" title="页签操作">
-        <el-icon><MoreFilled /></el-icon>
-      </button>
-      <template #dropdown>
-        <el-dropdown-menu>
-          <el-dropdown-item command="refresh">刷新当前页</el-dropdown-item>
-          <el-dropdown-item divided command="close" :disabled="!canCloseActive">
-            关闭当前页签
-          </el-dropdown-item>
-          <el-dropdown-item command="left" :disabled="!canCloseLeftOfActive">
-            关闭左侧页签
-          </el-dropdown-item>
-          <el-dropdown-item command="right" :disabled="!canCloseRightOfActive">
-            关闭右侧页签
-          </el-dropdown-item>
-          <el-dropdown-item command="others" :disabled="!canCloseOthersOfActive">
-            关闭其他页签
-          </el-dropdown-item>
-          <el-dropdown-item command="all">关闭全部页签</el-dropdown-item>
-        </el-dropdown-menu>
-      </template>
-    </el-dropdown>
 
-    <div
-      v-if="contextMenu.visible"
-      class="tab-context-menu"
-      :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
-      @click.stop
-      @contextmenu.stop.prevent
-    >
+    <Teleport to="body">
+      <div
+        v-if="contextMenu.visible"
+        class="tab-context-menu"
+        :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
+        @click.stop
+        @contextmenu.stop.prevent
+      >
       <button type="button" @click="onMenuCommand('refresh')">
         <el-icon><Refresh /></el-icon>刷新
       </button>
@@ -257,10 +214,11 @@ onUnmounted(() => {
       <button type="button" :disabled="!menuCanOthers" @click="onMenuCommand('others')">
         <el-icon><DocumentRemove /></el-icon>关闭其他
       </button>
-      <button type="button" @click="onMenuCommand('all')">
-        <el-icon><Delete /></el-icon>关闭全部
-      </button>
-    </div>
+        <button type="button" @click="onMenuCommand('all')">
+          <el-icon><Delete /></el-icon>关闭全部
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>
 

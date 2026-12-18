@@ -4,7 +4,6 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, openBlob, session } from "../api";
 import { useViewport } from "../viewport";
-import { setTabTitle } from "../store/tagsView";
 import { useRowBusy } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -161,11 +160,6 @@ async function load({ silent = false } = {}) {
   try {
     const response = await api.get(`/contracts/${contractId.value}`);
     detail.value = response.data;
-    const current = response.data.contract || {};
-    if (current.contract_no) {
-      const label = current.title ? `${current.contract_no} · ${current.title}` : current.contract_no;
-      setTabTitle(route.path, label);
-    }
     signForm.signed_date = response.data.contract.signed_date || "";
     signForm.signer = response.data.contract.signer || session.user?.display_name || "";
     await Promise.all([loadPayments(), loadSupplements(), loadBodyVersions()]);

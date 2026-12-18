@@ -4,7 +4,6 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
-import { setTabTitle } from "../store/tagsView";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 import { isNonNegativeAmount } from "../validators";
 import { amountToChinese } from "../moneyText";
@@ -703,7 +702,6 @@ async function loadRenewalSource() {
     pendingValues.value = data.template_values || null;
     if (form.template_id) await loadTemplateFields();
     if (pendingValues.value) restorePendingValues();
-    setTabTitle(route.path, `合同续期 · ${source.contract_no}`);
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -746,9 +744,6 @@ async function load() {
       tags: [...(data.tags || data.waste_types || [])],
     });
     contractNo.value = contract.contract_no || "";
-    if (isEdit.value && contractNo.value) {
-      setTabTitle(route.path, `编辑合同 · ${contractNo.value}`);
-    }
     titleTouched.value = true;
     useSeal.value = contract.seal_enabled !== 0 && contract.seal_enabled !== false;
     pendingValues.value = data.template_values || null;
