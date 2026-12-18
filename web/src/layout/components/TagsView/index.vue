@@ -130,15 +130,11 @@ const menuCanOthers = computed(() =>
 function openMenu(tab, event) {
   const width = 164;
   const height = 236;
-  // Drop the menu just below the tab strip so it never covers neighbouring
-  // tabs; keep it inside the viewport horizontally and vertically.
-  const bar = event.currentTarget?.closest?.(".page-tabs");
-  const barBottom = bar ? bar.getBoundingClientRect().bottom : 0;
-  const preferredTop = Math.max(8, Math.floor(barBottom) + 6);
+  // Follow the pointer (viewport coordinates) and keep the menu in view.
   contextMenu.value = {
     visible: true,
     x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
-    y: Math.min(preferredTop, Math.max(8, window.innerHeight - height - 8)),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
     key: tab.key,
   };
 }
