@@ -40,6 +40,11 @@ def create_type():
     code = (payload.get("code") or "").strip().lower()
     name = (payload.get("name") or "").strip()
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, labels={
+        "code": "类型编码", "name": "类型名称", "description": "类型说明",
+        "sort_order": "排序号",
+    })
     if not code or not name:
         errors.append("类型编码和名称均为必填项。")
     elif not all(ch.isalnum() or ch == "_" for ch in code):
@@ -120,6 +125,10 @@ def create_entry():
     value = (payload.get("value") or "").strip()
     label = (payload.get("label") or "").strip()
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, labels={
+        "label": "显示名称", "remark": "备注", "sort_order": "排序号",
+    })
     if not code or not value or not label:
         errors.append("字典类型、选项值和显示名称均为必填项。")
     elif not db.execute("SELECT 1 FROM dict_type WHERE code = ?", (code,)).fetchone():

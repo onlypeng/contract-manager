@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, loadBootstrap, session } from "../api";
@@ -137,6 +138,8 @@ function openTypeEdit(type) {
 }
 
 async function saveType() {
+  const fieldError = firstFieldError(typeForm, { code: "类型编码", name: "类型名称" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   busy.value = true;
   try {
     const payload = {
@@ -215,6 +218,8 @@ function openEntryEdit(type, entry) {
 }
 
 async function saveEntry() {
+  const fieldError = firstFieldError(entryForm, { label: "显示名称" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   busy.value = true;
   try {
     const payload = {

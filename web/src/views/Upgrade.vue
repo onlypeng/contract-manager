@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, logout, session } from "../api";
@@ -210,6 +211,8 @@ async function load({ silent = false } = {}) {
 }
 
 async function saveSettings() {
+  const fieldError = firstFieldError(settingsForm);
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   settingsBusy.value = true;
   try {
     const response = await api.put("/system/upgrade/settings", {

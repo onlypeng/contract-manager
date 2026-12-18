@@ -51,10 +51,12 @@ def create_group():
     payload = body()
     name = (payload.get("name") or "").strip()
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, limits={"name": 50}, labels={
+        "name": "分组名称", "description": "分组说明", "sort_order": "排序号",
+    })
     if not name:
         errors.append("分组名称不能为空。")
-    elif len(name) > 50:
-        errors.append("分组名称不能超过 50 个字符。")
     elif name == "未分组":
         errors.append("「未分组」是系统保留名称，不能用作分组名。")
     elif db.execute("SELECT 1 FROM contract_group WHERE name = ?", (name,)).fetchone():
@@ -90,10 +92,12 @@ def update_group(group_id):
     payload = body()
     name = (payload.get("name") or "").strip()
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, limits={"name": 50}, labels={
+        "name": "分组名称", "description": "分组说明", "sort_order": "排序号",
+    })
     if not name:
         errors.append("分组名称不能为空。")
-    elif len(name) > 50:
-        errors.append("分组名称不能超过 50 个字符。")
     elif name == "未分组":
         errors.append("「未分组」是系统保留名称，不能用作分组名。")
     elif db.execute(

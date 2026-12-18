@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -107,6 +108,8 @@ function openEdit(row) {
 }
 
 async function save() {
+  const fieldError = firstFieldError(form, { name: "职位名称", code: "职位编码" }, { name: 50 });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!form.name.trim()) {
     ElMessage.warning("请填写职位名称");
     return;

@@ -63,3 +63,55 @@ def test_validate_profile_fields():
         "bank_account": "6222021234567890123",
     }) == []
 
+
+
+def test_strict_amount_rules():
+    assert v.is_non_negative_amount("100.50")
+    assert v.is_non_negative_amount("0")
+    assert not v.is_non_negative_amount("-1")
+    assert v.is_amount_delta("-3.5")
+    assert not v.is_amount_delta("1e3")
+    assert not v.is_amount("nan")
+    assert not v.is_amount("0.001")
+    assert v.is_positive_amount("0.01")
+    assert not v.is_positive_amount("0")
+
+
+def test_date_and_code_rules():
+    assert v.is_date("2026-12-31")
+    assert not v.is_date("2026-02-30")
+    assert not v.is_date("2026/12/31")
+    assert v.is_code("T_1")
+    assert not v.is_code("bad code!")
+    assert v.is_username("only_peng")
+    assert not v.is_username("a b")
+    assert v.is_password("Pass@123")
+    assert not v.is_password("short")
+
+
+def test_host_port_and_url_rules():
+    assert v.is_host("smtp.qq.com")
+    assert v.is_host("127.0.0.1")
+    assert not v.is_host("bad host!")
+    assert v.is_port("25")
+    assert not v.is_port("99999")
+    assert v.is_http_url("http://127.0.0.1:8080")
+    assert not v.is_http_url("ftp://127.0.0.1")
+
+
+def test_validate_fields_shared_rules():
+    errors = v.validate_fields({
+        "smtp_port": "99999", "smtp_host": "bad host!", "smtp_from": "nope",
+        "reminder_recipients": "a@b.com;oops", "amount": "1e3",
+        "due_date": "2026-02-30",
+    })
+    assert len(errors) == 6, errors
+    # Human labels and per-scenario limits are overridable.
+    errors = v.validate_fields({"name": "x" * 51},
+                               labels={"name": "标签名称"}, limits={"name": 50})
+    assert errors == ["标签名称内容过长或含有非法字符（上限 50 字符）。"], errors
+    # JSON arrays (approval notification recipients) are supported.
+    assert v.validate_fields({"notify_emails": ["a@b.com"]}) == []
+    assert len(v.validate_fields({"notify_emails": ["bad@"]})) == 1
+    # Empty values never fail; errors are de-duplicated.
+    assert v.validate_fields({"email": "", "amount": None}) == []

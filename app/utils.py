@@ -31,20 +31,33 @@ def parse_form_date(value, label, errors):
         return None
 
 
-def parse_amount(raw, errors):
-    """Parse a non-negative amount, appending a friendly error on failure."""
-    value = (raw or "").strip()
+def parse_amount(raw, errors, *, label="金额", allow_negative=False,
+                 positive=False, maximum=None):
+    """Parse a strict decimal amount, appending a friendly error on failure.
+
+    Shared by every endpoint that accepts money. Uses the same rule as the
+    front end (``app/validators.py::is_amount``): plain decimal digits, at
+    most two decimal places, no scientific notation / NaN / Infinity.
+    """
+    from .validators import is_amount
+
+    value = str(raw if raw is not None else "").strip().replace(",", "")
     if not value:
         return None
-    try:
-        amount = float(value)
-    except (ValueError, TypeError):
-        errors.append("金额必须是数字。")
+    if not is_amount(value):
+        errors.append(f"{label}必须是数字，最多两位小数。")
         return None
-    if amount < 0:
-        errors.append("金额不能为负数。")
+    amount = float(value)
+    if not allow_negative and amount < 0:
+        errors.append(f"{label}不能为负数。")
         return None
-    return amount
+    if positive and amount <= 0:
+        errors.append(f"{label}必须大于 0。")
+        return None
+    if maximum is not None and amount > maximum:
+        errors.append(f"{label}超出允许范围。")
+        return None
+    return round(amount, 2)
 
 
 def validate_date_order(start_date, signed_date, end_date, errors):

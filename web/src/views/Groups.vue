@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -62,6 +63,8 @@ async function openEdit(row) {
 }
 
 async function save() {
+  const fieldError = firstFieldError(form, { name: "分组名称" }, { name: 50 });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!form.name.trim()) {
     ElMessage.warning("请填写分组名称");
     return;

@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
@@ -46,6 +47,8 @@ async function load() {
 }
 
 async function save() {
+  const fieldError = firstFieldError(form);
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   saving.value = true;
   try {
     const response = await api.put("/admin/email-settings", { ...form });
@@ -59,6 +62,8 @@ async function save() {
 }
 
 async function sendTest() {
+  const fieldError = firstFieldError({ ...form, test_recipient: testRecipient.value });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   testing.value = true;
   try {
     const response = await api.post("/admin/email-settings/test", {

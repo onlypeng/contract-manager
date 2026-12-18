@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -61,6 +62,8 @@ function openBatch() {
 }
 
 async function submitBatch() {
+  const fieldError = firstFieldError({ comment: batchComment.value }, { comment: "批量审批意见" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   batchBusy.value = true;
   const titleById = new Map(todos.value.map((node) => [node.id, node.title]));
   try {
@@ -115,6 +118,8 @@ function open(node, action) {
 }
 
 async function submit() {
+  const fieldError = firstFieldError(form, { comment: "意见" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!current.value) return;
   if (mode.value === "reject" && !form.comment.trim()) {
     ElMessage.warning("退回时必须填写原因");

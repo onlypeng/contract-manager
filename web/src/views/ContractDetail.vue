@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -231,6 +232,15 @@ function openSupplementEdit(row) {
 }
 
 async function saveSupplement() {
+  const fieldError = firstFieldError(supplementForm, {
+    supplement_no: "补充协议编号", title: "补充协议名称",
+    amount_delta: "金额变动", reason: "变更原因", note: "备注",
+  });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
+  if (supplementForm.effective_date && supplementForm.new_end_date
+      && supplementForm.new_end_date < supplementForm.effective_date) {
+    ElMessage.warning("变更后到期日不能早于生效日期。"); return;
+  }
   if (!supplementForm.supplement_no || !supplementForm.title) {
     ElMessage.warning("请填写补充协议编号和名称。");
     return;
@@ -383,6 +393,11 @@ function openPaymentEdit(row) {
 }
 
 async function savePayment() {
+  const fieldError = firstFieldError(paymentForm, {
+    amount: "计划金额", stage: "阶段", method: "收付方式",
+    note: "备注", due_date: "计划日期",
+  });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!paymentForm.amount || Number(paymentForm.amount) <= 0) {
     ElMessage.warning("请填写大于 0 的计划金额");
     return;
@@ -441,6 +456,10 @@ function openSettle(row) {
 }
 
 async function doSettle() {
+  const fieldError = firstFieldError(settleForm, {
+    amount: "本次收付金额", paid_date: "收付日期",
+  });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!settleForm.amount || Number(settleForm.amount) <= 0) {
     ElMessage.warning("请填写大于 0 的本次金额");
     return;
@@ -528,11 +547,15 @@ async function archive() {
 }
 
 async function doSign() {
+  const fieldError = firstFieldError(signForm, { signer: "签署人" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   const ok = await runAction(`/contracts/${contractId.value}/sign`, { ...signForm }, "合同已标记为已签署。");
   if (ok) signOpen.value = false;
 }
 
 async function doTerminate() {
+  const fieldError = firstFieldError(terminateForm, { reason: "终止原因" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   const ok = await runAction(`/contracts/${contractId.value}/terminate`, { ...terminateForm }, "合同已终止。");
   if (ok) {
     terminateOpen.value = false;
@@ -541,6 +564,8 @@ async function doTerminate() {
 }
 
 async function doDelete() {
+  const fieldError = firstFieldError(deleteForm, { reason: "删除原因" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   busy.value = true;
   try {
     const response = await api.del(`/contracts/${contractId.value}`, { reason: deleteForm.reason });
@@ -556,6 +581,8 @@ async function doDelete() {
 }
 
 async function addManager() {
+  const fieldError = firstFieldError({ username: managerForm.username }, { username: "管理人名" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!managerForm.username) {
     ElMessage.warning("请选择用户");
     return;
@@ -612,6 +639,8 @@ function onUploadExceed() {
 }
 
 async function doUpload() {
+  const fieldError = firstFieldError(uploadForm, { remark: "文件备注" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!uploadFiles.value.length) {
     ElMessage.warning("请选择要上传的文件");
     return;

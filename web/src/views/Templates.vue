@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -139,6 +140,8 @@ function useTemplate() {
 }
 
 async function save() {
+  const fieldError = firstFieldError(form, { name: "模板名称" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!form.name.trim() || !form.contract_type) {
     ElMessage.warning("请填写模板名称并选择合同类型");
     return;

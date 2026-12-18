@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -28,6 +29,8 @@ const rules = {
 };
 
 async function submit() {
+  const fieldError = firstFieldError(form);
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!formRef.value) return;
   try {
     await formRef.value.validate();

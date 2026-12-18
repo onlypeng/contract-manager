@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
@@ -180,6 +181,10 @@ function openEdit(row) {
 }
 
 async function save() {
+  const fieldError = firstFieldError(form, {
+    username: "用户名", display_name: "姓名", email: "邮箱", password: "密码",
+  });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   busy.value = true;
   try {
     const payload = {

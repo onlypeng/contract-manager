@@ -14,10 +14,12 @@ def _validate_payload(db, payload, tag_id=None):
     name = (payload.get("name") or "").strip()
     group_name = (payload.get("group_name") or "").strip()
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, limits={"name": 50}, labels={
+        "name": "标签名称", "description": "标签说明", "sort_order": "排序号",
+    })
     if not name:
         errors.append("标签名称不能为空。")
-    elif len(name) > 50:
-        errors.append("标签名称不能超过 50 个字符。")
     elif db.execute(
         "SELECT 1 FROM contract_tag_master WHERE name = ? AND id IS NOT ?",
         (name, tag_id),

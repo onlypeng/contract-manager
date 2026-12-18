@@ -41,20 +41,28 @@ def _as_text(value):
 
 def _validate_payment(payload):
     """Return ``(values, errors)`` for a create/update payload."""
+    from ..validators import validate_fields
+
     errors = []
     direction = _as_text(payload.get("direction") or "receivable").strip()
     if direction not in DIRECTIONS:
         errors.append("收付方向无效，应为应收或应付。")
 
+    # amount / due_date have dedicated parsers below; other fields go through
+    # the shared rule set so stage/method/note limits match the browser.
+    validate_fields(
+        {k: v for k, v in payload.items() if k not in ("amount", "due_date")},
+        errors=errors,
+        labels={"stage": "阶段", "method": "收付方式", "note": "备注"},
+    )
     due_date = parse_form_date(_as_text(payload.get("due_date")), "计划日期", errors)
 
-    amount = parse_amount(_as_text(payload.get("amount")), errors)
-    if amount is None:
+    raw_amount = _as_text(payload.get("amount"))
+    if not raw_amount.strip():
         errors.append("请填写计划金额。")
-    elif amount <= 0:
-        errors.append("计划金额必须大于 0。")
-    elif amount > MAX_AMOUNT:
-        errors.append("计划金额超出允许范围。")
+    amount = parse_amount(
+        raw_amount, errors, label="计划金额", positive=True, maximum=MAX_AMOUNT
+    )
 
     values = {
         "direction": direction,
@@ -230,11 +238,10 @@ def settle_contract_payment(payment_id):
 
     payload = body()
     errors = []
-    amount = parse_amount(_as_text(payload.get("amount")), errors)
-    if amount is None:
+    raw_amount = _as_text(payload.get("amount"))
+    if not raw_amount.strip():
         errors.append("请填写本次收付金额。")
-    elif amount <= 0:
-        errors.append("本次收付金额必须大于 0。")
+    amount = parse_amount(raw_amount, errors, label="本次收付金额", positive=True)
 
     paid_date = parse_form_date(_as_text(payload.get("paid_date")), "收付日期", errors)
     paid_date = paid_date or date.today().isoformat()

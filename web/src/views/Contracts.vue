@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -159,6 +160,13 @@ function onKeywordInput() {
 }
 
 function applyFilters() {
+  const fieldError = firstFieldError({
+    keyword: filters.keyword, date_from: filters.date_from, date_to: filters.date_to,
+  });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
+  if (filters.date_from && filters.date_to && filters.date_from > filters.date_to) {
+    ElMessage.warning("开始日期不能晚于结束日期。"); return;
+  }
   debouncedSearch.cancel();
   page.value = 1;
   filterOpen.value = false;
@@ -268,6 +276,8 @@ function onImportFileRemove() {
 }
 
 async function submitImport() {
+  const fieldError = firstFieldError({ importCsv: importCsv.value });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!importFile.value && !importCsv.value.trim()) {
     ElMessage.warning("请选择 .xlsx/.csv 文件，或在下方粘贴 CSV 内容。");
     return;

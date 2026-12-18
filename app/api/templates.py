@@ -782,6 +782,8 @@ def preview_template_source_pdf(template_id):
 def _validate_payload(db, template=None, replacing=False):
     """Return (name, contract_type, upload, ext, errors)."""
     errors = []
+    from ..validators import validate_fields
+    validate_fields(dict(request.form), errors=errors, labels={"name": "模板名称"})
     name = (request.form.get("name") or "").strip()
     if not name:
         errors.append("模板名称必填。")

@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -101,6 +102,8 @@ async function openEdit(row) {
 }
 
 async function save() {
+  const fieldError = firstFieldError(form, { name: "标签名称" }, { name: 50 });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!form.name.trim()) {
     ElMessage.warning("请填写标签名称");
     return;

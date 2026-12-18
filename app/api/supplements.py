@@ -17,7 +17,7 @@ from ..supplements import (
     decorate_supplement,
     summarize,
 )
-from ..utils import log_action, now_str, parse_form_date
+from ..utils import log_action, now_str, parse_amount, parse_form_date
 from ._helpers import (
     api_bp,
     api_login_required,
@@ -43,24 +43,30 @@ def _as_text(value):
 
 
 def _parse_delta(value, errors):
-    """金额变动可为负，与 parse_amount 分离。"""
+    """金额变动可为负；复用统一严格金额解析（最多两位小数）。"""
     raw = _as_text(value).strip()
     if not raw:
         return 0.0
-    try:
-        delta = float(raw)
-    except (ValueError, TypeError):
-        errors.append("金额变动必须是数字（可为负数，表示减少）。")
-        return None
-    if abs(delta) > MAX_ABS_DELTA:
-        errors.append("金额变动超出允许范围。")
-        return None
-    return round(delta, 2)
+    return parse_amount(
+        raw, errors, label="金额变动", allow_negative=True,
+        maximum=MAX_ABS_DELTA,
+    )
 
 
 def _validate(payload):
     """Return ``(values, errors)`` for a create/update payload."""
+    from ..validators import validate_fields
+
     errors = []
+    # Dates and amount_delta have dedicated parsers; the remaining fields
+    # (number / title / reason / note) use the shared format + length rules.
+    parsed_fields = {"amount_delta", "signed_date", "effective_date", "new_end_date"}
+    validate_fields(
+        {k: v for k, v in payload.items() if k not in parsed_fields},
+        errors=errors,
+        labels={"supplement_no": "补充协议编号", "title": "补充协议名称",
+                "reason": "变更原因", "note": "备注"},
+    )
     supplement_no = _clean_text(payload.get("supplement_no"), 60)
     if not supplement_no:
         errors.append("请填写补充协议编号。")
@@ -81,6 +87,8 @@ def _validate(payload):
         _as_text(payload.get("effective_date")), "生效日期", errors
     )
     new_end_date = parse_form_date(_as_text(payload.get("new_end_date")), "变更后到期日", errors)
+    if effective_date and new_end_date and new_end_date < effective_date:
+        errors.append("变更后到期日不能早于生效日期。")
 
     delta = _parse_delta(payload.get("amount_delta"), errors)
 

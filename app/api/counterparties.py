@@ -1,6 +1,4 @@
 """Counterparty (customer/supplier) master data API."""
-import re
-
 from flask import request
 
 from ..counterparties import counterparty_choices, counterparty_references
@@ -15,7 +13,6 @@ from ._helpers import (
 )
 
 MANAGERS = ("admin", "legal")
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 FIELDS = (
     "name", "category", "contact_person", "contact_phone", "email",
@@ -31,12 +28,13 @@ def _payload_fields(db, payload, current_category=None):
     errors = []
     if not cleaned["name"]:
         errors.append("相对方名称不能为空。")
-    elif len(cleaned["name"]) > 100:
-        errors.append("相对方名称不能超过 100 个字符。")
-    if cleaned["email"] and not EMAIL_RE.match(cleaned["email"]):
-        errors.append("联系邮箱格式不正确。")
-    from ..validators import validate_profile_fields
-    validate_profile_fields(cleaned, errors=errors)
+    # One shared rule set for phone / email / credit code / bank account and
+    # text length; no per-endpoint regex duplicates.
+    from ..validators import validate_fields
+    validate_fields(
+        cleaned, errors=errors,
+        labels={"email": "联系邮箱", "name": "相对方名称"},
+    )
     category = cleaned["category"]
     if category and category != (current_category or ""):
         allowed = active_dict_values(db, "counterparty_category")

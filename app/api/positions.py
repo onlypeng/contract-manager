@@ -10,7 +10,13 @@ from ._helpers import (
 
 
 def _validate(db, payload, position_id=None):
+    from ..validators import validate_fields
+
     errors = []
+    validate_fields(payload, errors=errors, limits={"name": 50}, labels={
+        "name": "岗位名称", "code": "岗位编码", "description": "岗位说明",
+        "sort_order": "排序号",
+    })
     name = (payload.get("name") or "").strip()
     code = (payload.get("code") or "").strip() or None
     raw_department = payload.get("department_id")
@@ -29,8 +35,6 @@ def _validate(db, payload, position_id=None):
         department_id = None
     if not name:
         errors.append("岗位名称不能为空。")
-    elif len(name) > 50:
-        errors.append("岗位名称不能超过 50 个字符。")
     elif db.execute(
         "SELECT 1 FROM position WHERE name = ? AND id IS NOT ?", (name, position_id)
     ).fetchone():

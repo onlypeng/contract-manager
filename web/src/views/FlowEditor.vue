@@ -1,4 +1,5 @@
 <script setup>
+import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -102,6 +103,9 @@ function move(index, delta) {
 }
 
 async function save() {
+  const fieldError = firstFieldError(form, { name: "流程名称" })
+    || nodes.value.map((node) => firstFieldError(node, { node_name: "节点名称" })).find(Boolean);
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!form.name.trim() || !form.contract_type) {
     ElMessage.warning("请填写流程名称与适用合同类型");
     return;

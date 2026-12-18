@@ -5,7 +5,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
-import { isNonNegativeAmount } from "../validators";
+import { isNonNegativeAmount, firstFieldError } from "../validators";
 import { amountToChinese } from "../moneyText";
 import DataTable from "../components/DataTable.vue";
 
@@ -782,6 +782,10 @@ function onSealedExceed() {
 }
 
 async function submit(mode = "draft") {
+  const fieldError = firstFieldError(form, {
+    title: "合同标题", counterparty: "相对方", signer: "签署人", remark: "备注",
+  });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!formRef.value) return;
   if (!isNonNegativeAmount(form.amount)) {
     ElMessage.warning("金额必须是数字（最多两位小数），且不能为负数。");

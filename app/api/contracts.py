@@ -38,7 +38,7 @@ from ..templates import read_required_fields
 from ..notifications import (
     clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids,
 )
-from ..permission_catalog import user_permission_keys
+from ..permission_catalog import has_permission, user_permission_keys
 from ..permissions import (
     can_edit_contract, can_manage_contract, can_view_contract,
     visible_contract_where,
@@ -66,6 +66,22 @@ def _form(payload):
         key: "" if payload.get(key) is None else str(payload.get(key)).strip()
         for key in FORM_FIELDS
     }
+
+
+def _validate_contract_fields(form, errors):
+    """Apply the shared field rules to contract forms.
+
+    ``amount`` is parsed by ``parse_amount`` (which also enforces the range),
+    dates by ``parse_form_date``; both are excluded here so a bad value never
+    produces two competing error messages.
+    """
+    from ..validators import validate_fields
+
+    payload = {key: value for key, value in form.items() if key != "amount"}
+    validate_fields(payload, errors=errors, labels={
+        "title": "合同标题", "counterparty": "相对方",
+        "signer": "签署人", "remark": "备注",
+    })
 
 
 def _int_or_none(value):
@@ -208,6 +224,7 @@ def _validate_department(db, raw_department, user, errors, current=None):
 
 def _validate(db, form, contract=None, user=None):
     errors = []
+    _validate_contract_fields(form, errors)
     title = form["title"]
     counterparty = form["counterparty"]
     if not (title and counterparty):
@@ -251,9 +268,26 @@ def _validate(db, form, contract=None, user=None):
 # ---------------------------------------------------------------------------
 # List / detail
 # ---------------------------------------------------------------------------
+def _validate_filter_args():
+    """Shared checks for the ledger's keyword / date-range query params."""
+    from ..validators import validate_fields
+
+    args = {
+        key: (request.args.get(key) or "").strip()
+        for key in ("keyword", "date_from", "date_to")
+    }
+    errors = validate_fields(args, labels={"keyword": "关键词"})
+    if args["date_from"] and args["date_to"] and args["date_from"] > args["date_to"]:
+        errors.append("开始日期不能晚于结束日期。")
+    return errors
+
+
 @api_bp.get("/contracts")
 @api_login_required
 def list_contracts():
+    filter_errors = _validate_filter_args()
+    if filter_errors:
+        return fail("筛选条件有误，请检查。", 422, filter_errors)
     user = resolve_user()
     page = max(1, arg_int("page", 1) or 1)
     page_size = max(1, min(arg_int("page_size", PER_PAGE) or PER_PAGE, 200))
@@ -907,6 +941,7 @@ def create_external_contract():
     user = resolve_user()
     form = _form(request.form)
     errors = []
+    _validate_contract_fields(form, errors)
     raw_signed = form["signed_date"]
     raw_end = form["end_date"]
     if not (form["title"] and form["counterparty"] and raw_signed and raw_end):
@@ -1022,6 +1057,7 @@ def create_signed_contract():
     user = resolve_user()
     form = _form(request.form)
     errors = []
+    _validate_contract_fields(form, errors)
     raw_signed = form["signed_date"]
     raw_end = form["end_date"]
     if not (form["title"] and form["counterparty"] and raw_signed and raw_end):
@@ -1212,6 +1248,8 @@ def sign_contract(contract_id):
 
     payload = body()
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, labels={"signer": "签署人"})
     signed_date = parse_form_date(
         payload.get("signed_date"), "签署日期", errors
     ) or date.today().isoformat()
@@ -1268,7 +1306,12 @@ def terminate_contract(contract_id):
         return fail("你没有权限终止这份合同。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("该合同已归档或已终止，不能重复操作。", 409)
-    reason = (body().get("reason") or "").strip() or "无"
+    payload = body()
+    from ..validators import validate_fields
+    errors = validate_fields(payload, labels={"reason": "终止原因"})
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
+    reason = (payload.get("reason") or "").strip() or "无"
     db = get_db()
     db.execute(
         "UPDATE contract SET status = 'terminated', updated_at = ? WHERE id = ?",
@@ -1298,6 +1341,10 @@ def delete_contract(contract_id):
     if contract["deleted_at"]:
         return fail("合同已被删除。", 409)
     payload = body() or {}
+    from ..validators import validate_fields
+    errors = validate_fields(payload, labels={"reason": "删除原因"})
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
     reason = (payload.get("reason") or "").strip() or "未填写"
     db = get_db()
     now = now_str()
@@ -1340,7 +1387,12 @@ def add_manager(contract_id):
     if contract["status"] in ("archived", "terminated"):
         return fail("合同已归档或终止，不能修改管理人。", 409)
 
-    username = (body().get("username") or "").strip()
+    payload = body()
+    from ..validators import validate_fields
+    errors = validate_fields(payload, labels={"username": "管理人名"})
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
+    username = (payload.get("username") or "").strip()
     target = db.execute(
         "SELECT * FROM user WHERE username = ? AND is_active = 1", (username,)
     ).fetchone()
@@ -1456,7 +1508,7 @@ def group_summary():
         })
         rows.append(item)
     rows.append(summary("未分组", agg.get("未分组")))
-    return ok({"items": rows, "can_manage": user["role"] in ("admin", "legal")})
+    return ok({"items": rows, "can_manage": has_permission(db, user, "group_manage")})
 
 
 @api_bp.get("/contracts/tag-summary")
@@ -1537,7 +1589,7 @@ def tag_summary():
               FROM contract c
               JOIN contract_tag ct ON ct.contract_id = c.id
              WHERE ({scope_sql}) AND TRIM(ct.tag) != ''
-               AND c.status != 'terminated'
+               AND c.status NOT IN ('archived', 'terminated')
                AND c.end_date IS NOT NULL AND TRIM(c.end_date) != ''
              ORDER BY c.end_date ASC, c.id ASC""",
         scope_params,
@@ -1698,13 +1750,16 @@ def tag_summary():
     return ok({
         "items": rows,
         "totals": totals,
-        "can_manage": user["role"] in ("admin", "legal"),
+        "can_manage": has_permission(db, user, "tag_manage"),
     })
 
 
 @api_bp.get("/contracts/export")
 @api_permission_required("contract_export")
 def export_contracts():
+    filter_errors = _validate_filter_args()
+    if filter_errors:
+        return fail("筛选条件有误，请检查。", 422, filter_errors)
     user = resolve_user()
     where, params, _filters = _build_filters(user, request.args)
     rows, _total, _pages = _query_contracts(where, params, 1, per_page=100000)

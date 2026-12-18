@@ -43,12 +43,16 @@ def _form(payload):
 
 
 def _validate(db, form, department_id=None):
+    from ..validators import validate_fields
+
     errors = []
+    validate_fields(form, errors=errors, limits={"name": 50}, labels={
+        "name": "部门名称", "code": "部门编码", "description": "部门说明",
+        "sort_order": "排序号",
+    })
     name = form["name"]
     if not name:
         errors.append("部门名称不能为空。")
-    elif len(name) > 50:
-        errors.append("部门名称不能超过 50 个字符。")
     elif db.execute(
         "SELECT 1 FROM department WHERE name = ? AND id IS NOT ?",
         (name, department_id),

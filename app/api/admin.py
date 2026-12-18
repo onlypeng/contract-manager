@@ -1,6 +1,5 @@
 """User administration, audit log and e-mail settings."""
 import os
-import re
 import uuid
 
 from flask import current_app, request, send_file
@@ -197,8 +196,13 @@ def _validate_user(db, payload, user=None):
         errors.append("请选择有效的性别选项。")
 
     email = (payload.get("email") or "").strip() or None
-    if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-        errors.append("邮箱格式不正确。")
+    # Shared format rules (username / email / display_name / text length).
+    from ..validators import validate_fields
+    validate_fields(
+        {key: value for key, value in payload.items() if key != "password"},
+        errors=errors,
+        labels={"email": "邮箱", "username": "用户名"},
+    )
 
     return errors, {
         "username": username,
@@ -629,13 +633,29 @@ def get_email_settings():
     return ok({"settings": payload})
 
 
+def _validate_email_settings(payload):
+    """Shared format checks for SMTP / recipient inputs."""
+    from ..validators import validate_fields
+
+    labels = {
+        "smtp_from": "发件邮箱", "smtp_host": "SMTP 服务器地址",
+        "smtp_port": "SMTP 端口", "reminder_recipients": "提醒收件人",
+        "test_recipient": "测试收件邮箱",
+    }
+    return validate_fields(payload, labels=labels)
+
+
 @api_bp.put("/admin/email-settings")
 @api_permission_required("email_manage")
 def save_email_settings():
     from ..reminders import get_email_settings as read_settings
 
+    payload = body() or {}
+    errors = _validate_email_settings(payload)
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
     previous = read_settings(current_app)
-    values = _settings_from_form(_form_proxy(body()), previous)
+    values = _settings_from_form(_form_proxy(payload), previous)
     _save_settings(values)
     log_action("settings", "update", detail="更新邮件/SMTP 设置")
     return ok({"message": "邮件设置已保存。"})
@@ -646,7 +666,10 @@ def save_email_settings():
 def test_email_settings():
     from ..reminders import get_email_settings as read_settings, parse_recipients, send_email
 
-    payload = body()
+    payload = body() or {}
+    errors = _validate_email_settings(payload)
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
     previous = read_settings(current_app)
     values = _settings_from_form(_form_proxy(payload), previous)
     _save_settings(values)
@@ -679,4 +702,10 @@ class _form_proxy:
         value = self._payload.get(key, default)
         if isinstance(value, bool):
             return "1" if value else None
+        if value is None:
+            return "" if default is None else default
+        # el-input-number sends a JSON number (smtp_port); the legacy helper
+        # expects a string-like form value, so normalise non-text values here.
+        if not isinstance(value, str):
+            return str(value)
         return value

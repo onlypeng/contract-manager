@@ -174,6 +174,10 @@ def create_flow():
     # External contracts share one flow matched by source, not by contract type.
     is_external = payload.get("source") == "external" or contract_type == "__external__"
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, labels={
+        "name": "流程名称", "description": "流程说明",
+    })
     if not name or not contract_type:
         errors.append("流程名称与适用合同类型必填。")
     elif is_external:
@@ -224,6 +228,13 @@ def update_flow(flow_id):
     contract_type = (payload.get("contract_type") or "").strip()
     flow_source = flow["source"] if "source" in flow.keys() else "internal"
     errors = []
+    from ..validators import validate_fields
+    validate_fields(payload, errors=errors, labels={
+        "name": "流程名称", "description": "流程说明",
+    })
+    for node in as_list(payload.get("nodes")):
+        validate_fields(node, errors=errors, labels={"node_name": "节点名称"},
+                        limits={"node_name": 100})
     if flow_source == "external":
         # The external flow is always keyed by the reserved source marker.
         contract_type = "__external__"

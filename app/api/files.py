@@ -80,6 +80,10 @@ def upload_file(contract_id):
     else:
         file_type = None
     remark = (request.form.get("remark") or "").strip() or None
+    from ..validators import validate_fields
+    field_errors = validate_fields(dict(request.form), labels={"remark": "文件备注"})
+    if field_errors:
+        return fail("提交的信息有误，请检查。", 422, field_errors)
 
     if category == "attachment":
         uploads = [

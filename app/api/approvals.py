@@ -246,8 +246,13 @@ def approve(node_id):
     if message:
         return fail(message, status)
 
+    from ..validators import validate_fields
+    payload = body()
+    errors = validate_fields(payload, labels={"comment": "审批意见"})
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
     data, message, error_status = _perform_approve(
-        node, instance, contract, resolve_user(), body()
+        node, instance, contract, resolve_user(), payload
     )
     if error_status:
         return fail(message, error_status)
@@ -259,6 +264,10 @@ def approve(node_id):
 def batch_approve():
     """Approve several todo nodes at once with one shared comment."""
     payload = body() or {}
+    from ..validators import validate_fields
+    errors = validate_fields(payload, labels={"comment": "批量审批意见"})
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
     raw_ids = payload.get("node_ids")
     if not isinstance(raw_ids, list) or not raw_ids:
         return fail("请选择要审批的待办。", 422)
@@ -321,7 +330,12 @@ def reject(node_id):
         return fail(message, status)
 
     db = get_db()
-    comment = (body().get("comment") or "").strip()
+    from ..validators import validate_fields
+    payload = body()
+    errors = validate_fields(payload, labels={"comment": "退回原因"})
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
+    comment = (payload.get("comment") or "").strip()
     if not comment:
         return fail("退回时必须填写原因。", 422)
     now = now_str()
@@ -363,6 +377,10 @@ def transfer(node_id):
 
     db = get_db()
     payload = body()
+    from ..validators import validate_fields
+    errors = validate_fields(payload, labels={"to_username": "转交用户名"})
+    if errors:
+        return fail("提交的信息有误，请检查。", 422, errors)
     username = (payload.get("to_username") or "").strip()
     if not username:
         return fail("请选择转交接收人。", 422)
