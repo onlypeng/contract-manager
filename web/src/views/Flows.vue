@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const rows = ref([]);
@@ -103,7 +104,7 @@ async function remove(row) {
         <span class="panel-title"><el-icon><Share /></el-icon>流程列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个流程</span>
       </div>
-      <el-table v-loading="loading" :data="rows" empty-text="暂无流程">
+      <DataTable :loading="loading" :data="rows" empty-text="暂无流程">
         <el-table-column prop="name" label="流程名称" min-width="170">
           <template #default="{ row }"><strong>{{ row.name }}</strong></template>
         </el-table-column>
@@ -139,7 +140,7 @@ async function remove(row) {
             </template>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" title="新建审批流程" width="520px">

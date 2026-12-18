@@ -256,9 +256,10 @@ def _validate(db, form, contract=None, user=None):
 def list_contracts():
     user = resolve_user()
     page = max(1, arg_int("page", 1) or 1)
+    page_size = max(1, min(arg_int("page_size", PER_PAGE) or PER_PAGE, 200))
     where, params, filters = _build_filters(user, request.args)
     rows, total, total_pages = _query_contracts(
-        where, params, page, sort=filters["sort"]
+        where, params, page, per_page=page_size, sort=filters["sort"]
     )
     db = get_db()
     tag_map = contract_tag_map(db, [row["id"] for row in rows])
@@ -273,6 +274,7 @@ def list_contracts():
         "items": items,
         "total": total,
         "page": page,
+        "page_size": page_size,
         "total_pages": total_pages,
         "filters": filters,
         "active_filters": {

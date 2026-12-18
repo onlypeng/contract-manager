@@ -7,6 +7,7 @@ import { useViewport } from "../viewport";
 import { setTabTitle } from "../tabs";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 import { isNonNegativeAmount } from "../validators";
+import DataTable from "../components/DataTable.vue";
 
 const props = defineProps({
   external: { type: Boolean, default: false },
@@ -1213,7 +1214,7 @@ onMounted(async () => {
                     </span>
                     <span class="tool-hint">已填 {{ tableRows(field).length }} 行</span>
                   </div>
-                  <el-table v-if="!isMobile" :data="tableRows(field)" size="small" border empty-text="暂无数据行，请点击添加">
+                  <DataTable :auto-height="false" :paginated="false" v-if="!isMobile" :data="tableRows(field)" size="small" border empty-text="暂无数据行，请点击添加">
                     <el-table-column
                       v-for="column in field.columns || []"
                       :key="column"
@@ -1235,7 +1236,7 @@ onMounted(async () => {
                         </el-button>
                       </template>
                     </el-table-column>
-                  </el-table>
+                  </DataTable>
                   <div v-else class="table-mobile">
                     <div v-if="!tableRows(field).length" class="table-mobile-empty">
                       暂无数据行，请点击下方「添加一行」

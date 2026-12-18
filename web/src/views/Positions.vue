@@ -1,14 +1,16 @@
 <script setup>
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import PermissionPicker from "../components/PermissionPicker.vue";
 import { useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const route = useRoute();
 const rows = ref([]);
 const { isBusy, run: runRow } = useRowBusy();
+const tableRef = ref(null);
 const dialogOpen = ref(false);
 const dialogMode = ref("create");
 const busy = ref(false);
@@ -39,6 +41,8 @@ const filteredRows = computed(() => {
   const deptId = Number(filterDepartment.value);
   return rows.value.filter((row) => row.department_id === deptId);
 });
+
+watch(filterDepartment, () => tableRef.value?.resetPage());
 
 const rulesOpen = ref(false);
 const rulesRow = ref(null);
@@ -192,7 +196,7 @@ async function remove(row) {
           <span class="tool-hint">共 {{ filteredRows.length }} / {{ rows.length }} 个职位</span>
         </div>
       </div>
-      <el-table v-loading="loading" :data="filteredRows" empty-text="暂无职位">
+      <DataTable ref="tableRef" :data="filteredRows" :loading="loading" empty-text="暂无职位">
         <el-table-column prop="name" label="职位名称" min-width="160">
           <template #default="{ row }"><strong>{{ row.name }}</strong></template>
         </el-table-column>
@@ -236,7 +240,7 @@ async function remove(row) {
             <el-button link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'remove')" @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建职位' : '编辑职位'" width="760px">

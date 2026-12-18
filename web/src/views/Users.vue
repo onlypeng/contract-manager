@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import PermissionPicker from "../components/PermissionPicker.vue";
 import { useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const rows = ref([]);
 const { isBusy, run: runRow } = useRowBusy();
@@ -269,7 +270,7 @@ async function confirmReset() {
         <span class="panel-title"><el-icon><UserFilled /></el-icon>用户列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个账号</span>
       </div>
-      <el-table v-loading="loading" :data="rows" empty-text="暂无用户">
+      <DataTable :loading="loading" :data="rows" empty-text="暂无用户">
         <el-table-column prop="username" label="用户名" width="130">
           <template #default="{ row }"><span class="mono">{{ row.username }}</span></template>
         </el-table-column>
@@ -321,7 +322,7 @@ async function confirmReset() {
             </template>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建用户' : '编辑用户'" width="680px">

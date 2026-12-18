@@ -6,6 +6,7 @@ import { api, download, openBlob, session } from "../api";
 import { useViewport } from "../viewport";
 import { setTabTitle } from "../tabs";
 import { useRowBusy } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -879,7 +880,7 @@ onMounted(load);
                     <el-icon><Plus /></el-icon>添加
                   </el-button>
                 </div>
-                <el-table :data="managers" size="small" empty-text="暂无其他管理人">
+                <DataTable :auto-height="false" :paginated="false" :data="managers" size="small" empty-text="暂无其他管理人">
                   <el-table-column label="姓名" min-width="110">
                     <template #default="{ row }">
                       <strong>{{ row.display_name }}</strong>
@@ -895,7 +896,7 @@ onMounted(load);
                       <span v-else class="tool-hint">-</span>
                     </template>
                   </el-table-column>
-                </el-table>
+                </DataTable>
                 <div class="tool-hint" style="margin-top: 8px">发起人及 admin / legal 始终拥有管理权限。</div>
               </el-col>
             </el-row>
@@ -943,7 +944,7 @@ onMounted(load);
               </div>
             </div>
 
-            <el-table :data="payments" size="small" empty-text="还没有登记收付款计划">
+            <DataTable :auto-height="false" :paginated="false" :data="payments" size="small" empty-text="还没有登记收付款计划">
               <el-table-column label="方向" width="76">
                 <template #default="{ row }">
                   <el-tag size="small" effect="plain" :type="row.direction === 'receivable' ? 'success' : 'warning'">
@@ -994,7 +995,7 @@ onMounted(load);
                   <span v-else class="tool-hint">-</span>
                 </template>
               </el-table-column>
-            </el-table>
+            </DataTable>
           </div>
         </el-tab-pane>
 
@@ -1037,7 +1038,7 @@ onMounted(load);
               </el-button>
             </div>
 
-            <el-table :data="supplements" size="small" empty-text="还没有登记补充协议">
+            <DataTable :auto-height="false" :paginated="false" :data="supplements" size="small" empty-text="还没有登记补充协议">
               <el-table-column label="编号 / 名称" min-width="180">
                 <template #default="{ row }">
                   <strong>{{ row.title }}</strong>
@@ -1094,7 +1095,7 @@ onMounted(load);
                   <span v-else class="tool-hint">-</span>
                 </template>
               </el-table-column>
-            </el-table>
+            </DataTable>
             <input
               ref="supplementFileInput"
               type="file"
@@ -1119,7 +1120,7 @@ onMounted(load);
             </el-button>
             <span v-else class="tool-hint">合同已归档或终止，文件为只读</span>
           </div>
-          <el-table :data="files" size="small" empty-text="还没有上传任何文件">
+          <DataTable :auto-height="false" :paginated="false" :data="files" size="small" empty-text="还没有上传任何文件">
             <el-table-column label="文件名" min-width="200">
               <template #default="{ row }">
                 <strong>{{ row.original_name }}</strong>
@@ -1176,7 +1177,7 @@ onMounted(load);
                 >删除</el-button>
               </template>
             </el-table-column>
-          </el-table>
+          </DataTable>
         </el-tab-pane>
 
         <el-tab-pane name="body-versions">
@@ -1189,7 +1190,7 @@ onMounted(load);
               <span class="tool-hint">草稿与定版 <HintTip content="保存合同生成草稿；审批通过的版本为已定版，之后重新生成会产生新版本。" /></span>
             </span>
           </div>
-          <el-table :data="bodyVersions" size="small" empty-text="还没有归档的正文版本">
+          <DataTable :auto-height="false" :paginated="false" :data="bodyVersions" size="small" empty-text="还没有归档的正文版本">
             <el-table-column label="版本" width="90">
               <template #default="{ row }"><span class="num-strong">v{{ row.version_no }}</span></template>
             </el-table-column>
@@ -1212,7 +1213,7 @@ onMounted(load);
                 <el-button link size="small" @click="downloadBodyVersion(row)">下载</el-button>
               </template>
             </el-table-column>
-          </el-table>
+          </DataTable>
           <div v-if="bodyFrozenId" class="tool-hint" style="margin-top: 10px">
             <el-icon><InfoFilled /></el-icon> 已定版版本为审批通过后锁定的正文，以该版本为准。
           </div>
@@ -1262,7 +1263,7 @@ onMounted(load);
               </el-col>
               <el-col :xs="24" :lg="14">
                 <div class="section-title">审批记录</div>
-                <el-table :data="nodes" size="small" empty-text="尚未提交审批">
+                <DataTable :auto-height="false" :paginated="false" :data="nodes" size="small" empty-text="尚未提交审批">
                   <el-table-column prop="node_order" label="#" width="50" />
                   <el-table-column prop="node_name" label="节点" min-width="110" />
                   <el-table-column prop="approver_name" label="审批人" width="100" />
@@ -1277,7 +1278,7 @@ onMounted(load);
                   <el-table-column prop="acted_at" label="时间" width="150">
                     <template #default="{ row }">{{ row.acted_at || "-" }}</template>
                   </el-table-column>
-                </el-table>
+                </DataTable>
               </el-col>
             </el-row>
           </div>
@@ -1287,7 +1288,7 @@ onMounted(load);
           <template #label>
             <span class="tab-label"><el-icon><Clock /></el-icon>日志<el-badge :value="logs.length" type="info" class="tab-badge" /></span>
           </template>
-          <el-table :data="logs" size="small" empty-text="暂无日志">
+          <DataTable :auto-height="false" :paginated="false" :data="logs" size="small" empty-text="暂无日志">
             <el-table-column prop="created_at" label="时间" width="170" />
             <el-table-column prop="operator_name" label="操作人" width="110">
               <template #default="{ row }">{{ row.operator_name || "系统" }}</template>
@@ -1296,7 +1297,7 @@ onMounted(load);
               <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.action }}</el-tag></template>
             </el-table-column>
             <el-table-column prop="detail" label="详情" min-width="260" />
-          </el-table>
+          </DataTable>
         </el-tab-pane>
       </el-tabs>
     </div>

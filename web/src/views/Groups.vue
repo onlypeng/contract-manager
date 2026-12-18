@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const rows = ref([]);
@@ -170,7 +171,7 @@ async function confirmDelete() {
         <span class="panel-title"><el-icon><Collection /></el-icon>分组列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个分组</span>
       </div>
-      <el-table v-loading="loading" :data="rows" empty-text="暂无分组">
+      <DataTable :loading="loading" :data="rows" empty-text="暂无分组">
         <el-table-column label="分组名称" min-width="160">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
@@ -204,7 +205,7 @@ async function confirmDelete() {
             </template>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
 
       <div class="unassigned-row">
         <div><strong>未分组</strong><span class="tool-hint" style="margin-left: 8px">尚未归属任何分组的合同</span></div>

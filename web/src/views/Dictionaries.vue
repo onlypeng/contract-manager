@@ -3,9 +3,11 @@ import { computed, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const perms = computed(() => session.meta?.permissions || {});
 const { isBusy, run: runRow } = useRowBusy();
+const tableRef = ref(null);
 const typeBusy = ref("");
 const canManageDicts = computed(() => Boolean(perms.value.can_manage_dicts));
 const types = ref([]);
@@ -62,6 +64,7 @@ const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) 
 
 function selectType(code) {
   selectedCode.value = code;
+  tableRef.value?.resetPage();
 }
 
 function openTypeCreate() {
@@ -324,7 +327,7 @@ async function deleteEntry(entry) {
             系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）。
           </div>
 
-          <el-table v-loading="loading" :data="currentEntries" size="small" empty-text="该类型暂无选项">
+          <DataTable ref="tableRef" :data="currentEntries" :loading="loading" size="small" empty-text="该类型暂无选项">
             <el-table-column label="显示名称" min-width="150">
               <template #default="{ row }"><strong>{{ row.label }}</strong></template>
             </el-table-column>
@@ -358,7 +361,7 @@ async function deleteEntry(entry) {
                 </template>
               </template>
             </el-table-column>
-          </el-table>
+          </DataTable>
         </template>
 
         <div v-else class="empty-state dict-main-empty">

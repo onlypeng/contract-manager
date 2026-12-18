@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, download } from "../api";
+import DataTable from "../components/DataTable.vue";
 
 const downloading = ref("");
 const systemVars = ref([]);
@@ -203,10 +204,10 @@ async function fetchSample(sample) {
         <div class="panel" style="margin-bottom: 14px">
           <div class="panel-head"><span class="panel-title"><el-icon><Document /></el-icon>一、文件格式要求</span></div>
           <div class="panel-body guide-body">
-            <el-table :data="formatRows" size="small" border>
+            <DataTable :auto-height="false" :paginated="false" :data="formatRows" size="small" border>
               <el-table-column prop="item" label="项目" width="100" />
               <el-table-column prop="req" label="要求" />
-            </el-table>
+            </DataTable>
             <div class="note-box">
               <strong>注意：</strong>上传时会校验文件内容与扩展名是否一致。把 .exe 伪装成 .pdf 上传会被拒绝。
             </div>
@@ -252,11 +253,11 @@ async function fetchSample(sample) {
           <div class="panel-head"><span class="panel-title"><el-icon><Grid /></el-icon>四、字段名与控件类型对照</span></div>
           <div class="panel-body guide-body">
             <p class="lead">系统会根据字段名里的关键字自动选择合适的输入控件，按下面的习惯命名即可：</p>
-            <el-table :data="kindRows" size="small" border>
+            <DataTable :auto-height="false" :paginated="false" :data="kindRows" size="small" border>
               <el-table-column prop="keywords" label="字段名包含" />
               <el-table-column prop="kind" label="生成控件" width="120" />
               <el-table-column prop="example" label="示例" />
-            </el-table>
+            </DataTable>
             <div class="note-box">
               例如字段名叫「验收日期」会出现日期选择器，叫「合同份数」会出现数字框；想用多行输入就把字段名叫「服务内容」。PDF 下拉表单域的选项会自动读取，无需遵守以上命名规则。
             </div>
@@ -331,14 +332,14 @@ async function fetchSample(sample) {
             </p>
             <div v-for="group in varGroups" :key="group.name" class="var-group">
               <div class="var-group-name">{{ group.name }}</div>
-              <el-table :data="group.items" size="small" border>
+              <DataTable :auto-height="false" :paginated="false" :data="group.items" size="small" border>
                 <el-table-column label="变量名" min-width="150">
                   <template #default="{ row }">
                     <code>{{ ph(row.name) }}</code>
                   </template>
                 </el-table-column>
                 <el-table-column prop="label" label="取值来源" width="120" />
-              </el-table>
+              </DataTable>
             </div>
             <div class="note-box">
               本公司信息在「公司信息」维护；相对方信息在「相对方管理」维护。选择相对方后，相对方变量自动带出；日期、金额等变量绑定上方合同信息。

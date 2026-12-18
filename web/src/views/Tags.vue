@@ -1,13 +1,15 @@
 <script setup>
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const rows = ref([]);
 const { isBusy, run: runRow } = useRowBusy();
+const tableRef = ref(null);
 const totalLinks = ref(0);
 const groupNames = ref([]);
 const groupFilter = ref("");
@@ -38,6 +40,8 @@ const visibleRows = computed(() =>
     ? rows.value.filter((row) => (row.group_name || "") === groupFilter.value)
     : rows.value
 );
+
+watch(groupFilter, () => tableRef.value?.resetPage());
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const [tagResponse, groupResponse] = await Promise.all([
@@ -211,7 +215,7 @@ async function confirmDelete() {
           <el-option v-for="name in groupNames" :key="name" :label="name" :value="name" />
         </el-select>
       </div>
-      <el-table v-loading="loading" :data="visibleRows" empty-text="暂无标签">
+      <DataTable ref="tableRef" :data="visibleRows" :loading="loading" empty-text="暂无标签">
         <el-table-column label="分组" width="130">
           <template #default="{ row }">
             <el-tag v-if="row.group_name" size="small" type="info" effect="plain">{{ row.group_name }}</el-tag>
@@ -243,7 +247,7 @@ async function confirmDelete() {
             </template>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建标签' : '编辑标签'" width="520px">

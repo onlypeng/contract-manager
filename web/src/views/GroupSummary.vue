@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api, session } from "../api";
 import { useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const items = ref([]);
@@ -78,7 +79,7 @@ function openGroup(item) {
         <span class="panel-title"><el-icon><DataAnalysis /></el-icon>分组明细</span>
         <span class="tool-hint">点击行查看该分组的合同</span>
       </div>
-      <el-table v-loading="loading" :data="items" empty-text="暂无分组" @row-click="openGroup">
+      <DataTable :loading="loading" :data="items" empty-text="暂无分组" @row-click="openGroup">
         <el-table-column prop="group_label" label="分组" min-width="180">
           <template #default="{ row }">
             <strong>{{ row.group_label }}</strong>
@@ -109,7 +110,7 @@ function openGroup(item) {
             <el-button link type="primary">查看</el-button>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
   </div>
 </template>

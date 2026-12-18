@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, session } from "../api";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const route = useRoute();
@@ -12,6 +13,7 @@ const rows = ref([]);
 const total = ref(0);
 const totalPages = ref(1);
 const page = ref(1);
+const pageSize = ref(20);
 const filterOpen = ref(false);
 
 // Batch import state
@@ -118,7 +120,7 @@ const chips = computed(() => {
 });
 
 function params(extra = {}) {
-  const query = { page: page.value, ...extra };
+  const query = { page: page.value, page_size: pageSize.value, ...extra };
   Object.entries(filters).forEach(([key, value]) => {
     if (value && !(key === "sort" && value === "updated_desc")) query[key] = value;
   });
@@ -196,11 +198,6 @@ function removeChip(key) {
   filters[key] = key === "sort" ? "updated_desc" : "";
   page.value = 1;
   if (key === "source") syncSourceQuery();
-  reload();
-}
-
-function changePage(value) {
-  page.value = value;
   reload();
 }
 
@@ -402,7 +399,16 @@ watch(
     </div>
 
     <div class="panel">
-      <el-table v-loading="loading" :data="rows" stripe @row-dblclick="(row) => router.push(`/contracts/${row.id}`)">
+      <DataTable
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :data="rows"
+        :loading="loading"
+        :total="total"
+        stripe
+        @change="reload"
+        @row-dblclick="(row) => router.push(`/contracts/${row.id}`)"
+      >
         <el-table-column prop="contract_no" label="合同编号" width="160">
           <template #default="{ row }"><span class="mono">{{ row.contract_no }}</span></template>
         </el-table-column>
@@ -483,18 +489,7 @@ watch(
         <template #empty>
           <div class="empty-state"><el-icon><Inbox /></el-icon>没有符合条件的合同，试试调整筛选条件</div>
         </template>
-      </el-table>
-
-      <div class="table-foot">
-        <span class="tool-hint">共 {{ total }} 条 · 第 {{ page }} / {{ totalPages }} 页</span>
-        <el-pagination
-          layout="prev, pager, next"
-          :current-page="page"
-          :page-size="20"
-          :total="total"
-          @current-change="changePage"
-        />
-      </div>
+      </DataTable>
     </div>
 
     <el-dialog v-model="filterOpen" title="高级筛选" width="620px">
@@ -598,9 +593,11 @@ watch(
           <el-tag type="success">成功 {{ importResult.created }} 条</el-tag>
           <el-tag v-if="importResult.failed" type="danger">失败 {{ importResult.failed }} 条</el-tag>
         </div>
-        <el-table
+        <DataTable
           v-if="importResult.failed"
           :data="importResult.items.filter((item) => !item.ok)"
+          :auto-height="false"
+          :paginated="false"
           size="small"
           border
           max-height="260"
@@ -610,7 +607,7 @@ watch(
           <el-table-column label="失败原因" min-width="240">
             <template #default="{ row }">{{ (row.errors || []).join("；") }}</template>
           </el-table-column>
-        </el-table>
+        </DataTable>
       </div>
 
       <template #footer>

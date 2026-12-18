@@ -4,10 +4,12 @@ import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, fetchBlob, loadBootstrap, session } from "../api";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const rows = ref([]);
 const { isBusy, run: runRow } = useRowBusy();
+const tableRef = ref(null);
 const dialogOpen = ref(false);
 const editing = ref(null);
 const busy = ref(false);
@@ -24,12 +26,16 @@ const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) 
   rows.value = response.data.items;
 });
 
-const debouncedSearch = useDebounced(() => reload(), 350);
+const debouncedSearch = useDebounced(() => {
+  tableRef.value?.resetPage();
+  reload();
+}, 350);
 function onKeywordInput() {
   debouncedSearch.run();
 }
 function reloadNow() {
   debouncedSearch.cancel();
+  tableRef.value?.resetPage();
   reload();
 }
 
@@ -276,12 +282,12 @@ function downloadPreviewPdf() {
       </div>
       <div class="panel-body filter-bar">
         <el-input v-model="filters.keyword" placeholder="搜索名称或文件名" clearable style="width: 220px" @input="onKeywordInput" @keyup.enter="reloadNow" />
-        <el-select v-model="filters.contract_type" placeholder="全部合同类型" clearable style="width: 180px" @change="reload">
+        <el-select v-model="filters.contract_type" placeholder="全部合同类型" clearable style="width: 180px" @change="reloadNow">
           <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
         </el-select>
         <el-button type="primary" :loading="loading" @click="reloadNow"><el-icon><Search /></el-icon>查询</el-button>
       </div>
-      <el-table v-loading="loading" :data="rows" empty-text="暂无模板">
+      <DataTable ref="tableRef" :data="rows" :loading="loading" empty-text="暂无模板">
         <el-table-column prop="name" label="名称" min-width="170">
           <template #default="{ row }"><strong>{{ row.name }}</strong></template>
         </el-table-column>
@@ -319,7 +325,7 @@ function downloadPreviewPdf() {
             </template>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" :title="editing ? '编辑模板' : '上传模板'" width="520px">
@@ -363,7 +369,7 @@ function downloadPreviewPdf() {
             <el-button link @click="markAllRequired(false)">全部取消</el-button>
             <span class="tool-hint">已设必填 {{ fieldRequired.length }} 个</span>
           </div>
-          <el-table :data="fieldRows" size="small" border max-height="320">
+          <DataTable :data="fieldRows" :auto-height="false" :paginated="false" size="small" border max-height="320">
             <el-table-column label="必填" width="64" align="center">
               <template #default="{ row }">
                 <el-checkbox v-model="fieldRequired" :value="row.name" />
@@ -378,7 +384,7 @@ function downloadPreviewPdf() {
             <el-table-column label="控件" width="100">
               <template #default="{ row }">{{ kindLabel[row.kind] || row.kind }}</template>
             </el-table-column>
-          </el-table>
+          </DataTable>
         </template>
         <el-empty v-else-if="!fieldReason" description="未识别到占位符" />
       </div>

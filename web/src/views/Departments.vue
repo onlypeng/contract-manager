@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
 import PermissionPicker from "../components/PermissionPicker.vue";
 import { useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const rows = ref([]);
@@ -177,7 +178,7 @@ async function confirmDelete() {
         <span class="panel-title"><el-icon><OfficeBuilding /></el-icon>部门列表</span>
         <span class="tool-hint">共 {{ rows.length }} 个部门</span>
       </div>
-      <el-table v-loading="loading" :data="rows" empty-text="暂无部门">
+      <DataTable :loading="loading" :data="rows" empty-text="暂无部门">
         <el-table-column label="部门名称" min-width="180">
           <template #default="{ row }">
             <span :style="{ paddingLeft: (row.depth || 0) * 18 + 'px' }">
@@ -231,7 +232,7 @@ async function confirmDelete() {
             <el-button link type="danger" :loading="isBusy(row, 'delete')" :disabled="isBusy(row, 'toggle') || isBusy(row, 'delete')" @click="openDelete(row)">删除</el-button>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建部门' : '编辑部门'" width="760px">

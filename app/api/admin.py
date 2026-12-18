@@ -418,6 +418,7 @@ def preview_permissions():
 def logs():
     db = get_db()
     page = max(1, arg_int("page", 1) or 1)
+    page_size = max(1, min(arg_int("page_size", PER_PAGE) or PER_PAGE, 200))
     conditions, params = [], []
 
     action = arg("action")
@@ -451,13 +452,14 @@ def logs():
               LEFT JOIN user u ON u.id = l.operator_id
               {where}
              ORDER BY l.id DESC LIMIT ? OFFSET ?""",
-        params + [PER_PAGE, (page - 1) * PER_PAGE],
+        params + [page_size, (page - 1) * page_size],
     ).fetchall()
     return ok({
         "items": as_list(rows),
         "total": total,
         "page": page,
-        "total_pages": max(1, (total + PER_PAGE - 1) // PER_PAGE),
+        "page_size": page_size,
+        "total_pages": max(1, (total + page_size - 1) // page_size),
         "operators": as_list(db.execute(
             "SELECT id, display_name FROM user ORDER BY display_name"
         ).fetchall()),

@@ -5,6 +5,7 @@ import { ElMessage } from "element-plus";
 import { api, session, loadBootstrap } from "../api";
 import { firstFieldError } from "../validators";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const rows = ref([]);
@@ -204,7 +205,7 @@ async function confirmDelete() {
         <span class="panel-title"><el-icon><OfficeBuilding /></el-icon>相对方列表</span>
         <span class="tool-hint">共 {{ rows.length }} 条</span>
       </div>
-      <el-table v-loading="loading" :data="rows" empty-text="暂无相对方，可从历史合同导入或手动新建">
+      <DataTable :loading="loading" :data="rows" empty-text="暂无相对方，可从历史合同导入或手动新建">
         <el-table-column label="名称" min-width="180">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
@@ -241,7 +242,7 @@ async function confirmDelete() {
             </template>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建相对方' : '编辑相对方'" width="620px">

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
+import DataTable from "../components/DataTable.vue";
 
 const loading = ref(false);
 const status = ref(null);
@@ -319,7 +320,7 @@ onMounted(async () => {
         <span class="panel-title"><el-icon><Clock /></el-icon>升级历史</span>
         <span class="tool-hint">升级后自动重启，旧版本目录保留在数据卷供排查/回退</span>
       </div>
-      <el-table :data="history" size="small" empty-text="暂无升级记录">
+      <DataTable :data="history" :auto-height="false" :paginated="false" size="small" empty-text="暂无升级记录">
         <el-table-column prop="version" label="版本" width="120">
           <template #default="{ row }"><span class="mono">{{ row.version }}</span></template>
         </el-table-column>
@@ -344,7 +345,7 @@ onMounted(async () => {
             <span v-else class="tool-hint">-</span>
           </template>
         </el-table-column>
-      </el-table>
+      </DataTable>
     </div>
   </div>
 </template>

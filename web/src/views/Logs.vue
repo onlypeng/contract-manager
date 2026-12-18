@@ -2,10 +2,12 @@
 import { reactive, ref } from "vue";
 import { api } from "../api";
 import { useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const rows = ref([]);
 const total = ref(0);
 const page = ref(1);
+const pageSize = ref(50);
 const totalPages = ref(1);
 const operators = ref([]);
 const actions = ref([]);
@@ -23,6 +25,7 @@ const dateRange = ref([]);
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const query = new URLSearchParams();
   query.set("page", page.value);
+  query.set("page_size", pageSize.value);
   if (filters.action) query.set("action", filters.action);
   if (filters.object_type) query.set("object_type", filters.object_type);
   if (filters.operator_id) query.set("operator_id", filters.operator_id);
@@ -34,7 +37,7 @@ const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) 
   if (isStale()) return;
   rows.value = response.data.items;
   total.value = response.data.total;
-  totalPages.value = response.data.total_pages;
+  totalPages.value = response.data.total_pages || 1;
   operators.value = response.data.operators;
   actions.value = response.data.actions;
   objectTypes.value = response.data.object_types;
@@ -85,7 +88,16 @@ function changePage(value) {
     </div>
 
     <div class="panel">
-      <el-table v-loading="loading" :data="rows" size="small" empty-text="暂无日志">
+      <DataTable
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :data="rows"
+        :loading="loading"
+        :total="total"
+        size="small"
+        empty-text="暂无日志"
+        @change="reload"
+      >
         <el-table-column prop="created_at" label="时间" width="170" />
         <el-table-column label="操作人" width="110">
           <template #default="{ row }">{{ row.operator_name || "系统" }}</template>
@@ -102,17 +114,7 @@ function changePage(value) {
         <el-table-column prop="ip" label="IP" width="130">
           <template #default="{ row }"><span class="mono">{{ row.ip || "-" }}</span></template>
         </el-table-column>
-      </el-table>
-      <div class="table-foot">
-        <span class="tool-hint">共 {{ total }} 条 · 第 {{ page }} / {{ totalPages }} 页</span>
-        <el-pagination
-          layout="prev, pager, next"
-          :current-page="page"
-          :page-size="50"
-          :total="total"
-          @current-change="changePage"
-        />
-      </div>
+      </DataTable>
     </div>
   </div>
 </template>
@@ -129,14 +131,5 @@ function changePage(value) {
   border-radius: 14px;
   box-shadow: var(--app-shadow);
   margin-bottom: 12px;
-}
-.table-foot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-top: 1px solid var(--app-line-soft);
 }
 </style>

@@ -5,6 +5,7 @@ import { ElMessage } from "element-plus";
 import { api, refreshUnread, session } from "../api";
 import { TODO_LABEL, TODO_UNIT, todoBadge, todoEmpty } from "../noticeText";
 import { useTableLoader } from "../asyncTable";
+import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const data = ref({ todos: [], done: [], users: [] });
@@ -224,7 +225,7 @@ async function submit() {
         <span class="panel-title"><el-icon><Clock /></el-icon>我已审批</span>
         <span class="tool-hint">最近 100 条</span>
       </div>
-      <el-table v-loading="loading" :data="done" size="small" empty-text="暂无已审批记录">
+      <DataTable :data="done" :loading="loading" size="small" empty-text="暂无已审批记录">
         <el-table-column prop="contract_no" label="合同编号" width="160">
           <template #default="{ row }"><span class="mono">{{ row.contract_no }}</span></template>
         </el-table-column>
@@ -239,7 +240,7 @@ async function submit() {
           <template #default="{ row }">{{ row.comment || "-" }}</template>
         </el-table-column>
         <el-table-column prop="acted_at" label="时间" width="170" />
-      </el-table>
+      </DataTable>
     </div>
 
     <el-dialog v-model="dialogOpen" :title="modeMeta[mode].title" width="520px">
@@ -335,16 +336,18 @@ async function submit() {
           <el-tag type="success">成功 {{ batchResult.approved }} 条</el-tag>
           <el-tag v-if="batchResult.failed" type="danger">失败 {{ batchResult.failed }} 条</el-tag>
         </div>
-        <el-table
+        <DataTable
           v-if="batchResult.failed"
           :data="batchResult.items.filter((item) => !item.ok)"
+          :auto-height="false"
+          :paginated="false"
           size="small"
           border
           max-height="220"
         >
           <el-table-column prop="title" label="合同" min-width="160" show-overflow-tooltip />
           <el-table-column prop="message" label="失败原因" min-width="200" show-overflow-tooltip />
-        </el-table>
+        </DataTable>
       </div>
       <template #footer>
         <el-button @click="batchOpen = false">关闭</el-button>
