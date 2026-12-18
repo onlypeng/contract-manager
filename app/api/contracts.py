@@ -1459,6 +1459,137 @@ def group_summary():
     return ok({"items": rows, "can_manage": user["role"] in ("admin", "legal")})
 
 
+@api_bp.get("/contracts/tag-summary")
+@api_login_required
+def tag_summary():
+    """Per-tag summary of visible contracts (mirrors group_summary).
+
+    A contract may carry several tags, so it is counted under each of its
+    tags; the top-level ``totals`` use DISTINCT contracts so they stay exact.
+    "未打标签" covers contracts without any tag row.
+    """
+    from ..permissions import visible_contract_where
+
+    db = get_db()
+    user = resolve_user()
+    scope_sql, scope_params = visible_contract_where(user)
+    today = date.today().isoformat()
+    soon = (date.today() + timedelta(days=30)).isoformat()
+
+    agg = {
+        row["tag"]: row
+        for row in db.execute(
+            f"""SELECT TRIM(ct.tag) AS tag,
+                       COUNT(DISTINCT c.id) AS total_count,
+                       COUNT(DISTINCT CASE WHEN c.status NOT IN ('archived', 'terminated')
+                                           THEN c.id END) AS active_count,
+                       COUNT(DISTINCT CASE WHEN c.end_date >= ? AND c.end_date <= ?
+                                                 AND c.status NOT IN ('archived', 'terminated')
+                                           THEN c.id END) AS due_count,
+                       COUNT(DISTINCT CASE WHEN c.source = 'external'
+                                           THEN c.id END) AS external_count,
+                       COALESCE(SUM(COALESCE(c.amount, 0)), 0) AS amount_sum
+                  FROM contract c
+                  JOIN contract_tag ct ON ct.contract_id = c.id
+                 WHERE ({scope_sql}) AND TRIM(ct.tag) != ''
+                 GROUP BY TRIM(ct.tag)""",
+            [today, soon] + scope_params,
+        ).fetchall()
+    }
+
+    untagged = db.execute(
+        f"""SELECT COUNT(*) AS total_count,
+                   SUM(CASE WHEN c.status NOT IN ('archived', 'terminated')
+                            THEN 1 ELSE 0 END) AS active_count,
+                   SUM(CASE WHEN c.end_date >= ? AND c.end_date <= ?
+                                 AND c.status NOT IN ('archived', 'terminated')
+                            THEN 1 ELSE 0 END) AS due_count,
+                   SUM(CASE WHEN c.source = 'external' THEN 1 ELSE 0 END) AS external_count,
+                   COALESCE(SUM(COALESCE(c.amount, 0)), 0) AS amount_sum
+              FROM contract c
+             WHERE ({scope_sql})
+               AND NOT EXISTS (SELECT 1 FROM contract_tag ct WHERE ct.contract_id = c.id)""",
+        [today, soon] + scope_params,
+    ).fetchone()
+
+    totals_row = db.execute(
+        f"""SELECT COUNT(*) AS total_count,
+                   SUM(CASE WHEN EXISTS (SELECT 1 FROM contract_tag ct
+                                          WHERE ct.contract_id = c.id)
+                            THEN 1 ELSE 0 END) AS tagged_count,
+                   SUM(CASE WHEN c.status NOT IN ('archived', 'terminated')
+                            THEN 1 ELSE 0 END) AS active_count,
+                   SUM(CASE WHEN c.end_date >= ? AND c.end_date <= ?
+                                 AND c.status NOT IN ('archived', 'terminated')
+                            THEN 1 ELSE 0 END) AS due_count,
+                   COALESCE(SUM(COALESCE(c.amount, 0)), 0) AS amount_sum
+              FROM contract c
+             WHERE ({scope_sql})""",
+        [today, soon] + scope_params,
+    ).fetchone()
+
+    def summary(label, row=None, **extra):
+        def val(key):
+            return (row[key] if row is not None and row[key] is not None else 0)
+
+        item = {
+            "tag": label,
+            "tag_label": label or "未打标签",
+            "total_count": val("total_count"),
+            "active_count": val("active_count"),
+            "due_count": val("due_count"),
+            "external_count": val("external_count"),
+            "amount_sum": val("amount_sum"),
+        }
+        item.update(extra)
+        return item
+
+    master_rows = db.execute(
+        """SELECT id, name, group_name, description, is_active
+             FROM contract_tag_master
+            ORDER BY CASE WHEN group_name IS NULL OR group_name = '' THEN 1 ELSE 0 END,
+                     group_name, sort_order, name"""
+    ).fetchall()
+
+    rows = []
+    seen = set()
+    active_tags = 0
+    for tag in master_rows:
+        name = tag["name"]
+        seen.add(name)
+        if tag["is_active"]:
+            active_tags += 1
+        rows.append(summary(
+            name,
+            agg.get(name),
+            tag_id=tag["id"],
+            group_name=tag["group_name"] or "",
+            description=tag["description"] or "",
+            is_active=bool(tag["is_active"]),
+            untagged=False,
+        ))
+    # Legacy associations (not in the master list) still surface so nothing
+    # counted in contracts is silently dropped from the view.
+    for name in sorted(set(agg) - seen):
+        rows.append(summary(name, agg[name], group_name="", description="", is_active=True, untagged=False))
+    rows.append(summary("", untagged, group_name="", description="", is_active=True, untagged=True))
+
+    totals = {
+        "tag_count": active_tags,
+        "total_count": totals_row["total_count"] or 0,
+        "tagged_count": totals_row["tagged_count"] or 0,
+        "untagged_count": untagged["total_count"] or 0,
+        "active_count": totals_row["active_count"] or 0,
+        "due_count": totals_row["due_count"] or 0,
+        "amount_sum": totals_row["amount_sum"] or 0,
+    }
+    return ok({
+        "items": rows,
+        "totals": totals,
+        "can_manage": user["role"] in ("admin", "legal"),
+    })
+
+
 @api_bp.get("/contracts/export")
 @api_permission_required("contract_export")
 def export_contracts():

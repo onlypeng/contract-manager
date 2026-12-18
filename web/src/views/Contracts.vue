@@ -110,8 +110,11 @@ const chips = computed(() => {
   });
   if (filters.group_name) list.push({ key: "group_name", label: `分组：${filters.group_name === "__none__" ? "未分组" : filters.group_name}` });
   if (filters.contract_type) list.push({ key: "contract_type", label: `类型：${typeMap.value[filters.contract_type] || filters.contract_type}` });
-  if (filters.tag) list.push({ key: "tag", label: `标签：${tagMap.value[filters.tag] || filters.tag}` });
-  if (filters.tag_group) list.push({ key: "tag_group", label: `标签分组：${filters.tag_group}` });
+  if (filters.tag) {
+    const tagLabel = filters.tag === "__none__" ? "未打标签" : (tagMap.value[filters.tag] || filters.tag);
+    list.push({ key: "tag", label: `标签：${tagLabel}` });
+  }
+  if (filters.tag_group) list.push({ key: "tag_group", label: `合同分组：${filters.tag_group}` });
   if (filters.date_from) list.push({ key: "date_from", label: `到期 ≥ ${filters.date_from}` });
   if (filters.date_to) list.push({ key: "date_to", label: `到期 ≤ ${filters.date_to}` });
   if (filters.sort && filters.sort !== "updated_desc") {
@@ -290,6 +293,27 @@ async function submitImport() {
 }
 
 watch(
+  () => [route.query.tag, route.query.tag_group],
+  ([tag, tagGroup]) => {
+    const nextTag = (tag || "").toString();
+    const nextGroup = (tagGroup || "").toString();
+    let changed = false;
+    if (nextTag !== filters.tag) {
+      filters.tag = nextTag;
+      changed = true;
+    }
+    if (nextGroup !== filters.tag_group) {
+      filters.tag_group = nextGroup;
+      changed = true;
+    }
+    if (changed) {
+      page.value = 1;
+      reload();
+    }
+  }
+);
+
+watch(
   () => route.query.source,
   (value) => {
     const raw = (value || "").toString();
@@ -308,20 +332,20 @@ watch(
   <div>
     <div class="page-heading">
       <div class="page-actions">
-        <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
-          <el-icon><Download /></el-icon> 外部合同登记
+        <el-button v-if="perms.can_create_contract" type="primary" @click="router.push('/contracts/new')">
+          <el-icon><Plus /></el-icon> 新建内部合同
         </el-button>
-        <el-button v-if="perms.can_import_contracts" @click="openImport">
-          <el-icon><Upload /></el-icon> 批量导入
+        <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
+          <el-icon><Download /></el-icon> 新建外部合同
         </el-button>
         <el-button v-if="perms.can_signed_entry" @click="router.push('/signed-contracts/new')">
           <el-icon><DocumentChecked /></el-icon> 录入已签合同
         </el-button>
-        <el-button v-if="perms.can_export_contracts" type="success" plain @click="exportExcel">
-          <el-icon><Document /></el-icon> 导出 Excel
+        <el-button v-if="perms.can_import_contracts" @click="openImport">
+          <el-icon><Upload /></el-icon> 批量导入
         </el-button>
-        <el-button v-if="perms.can_create_contract" type="primary" @click="router.push('/contracts/new')">
-          <el-icon><Plus /></el-icon> 新建合同
+        <el-button v-if="perms.can_export_contracts" type="success" plain @click="exportExcel">
+          <el-icon><Document /></el-icon> 批量导出
         </el-button>
       </div>
     </div>
@@ -514,8 +538,16 @@ watch(
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="8">
+            <el-form-item label="合同分组">
+              <el-select v-model="filters.tag_group" clearable placeholder="全部合同分组">
+                <el-option v-for="name in tagGroupOptions" :key="name" :label="name" :value="name" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="8">
             <el-form-item label="合同标签">
               <el-select v-model="filters.tag" clearable placeholder="全部标签">
+                <el-option label="未打标签" value="__none__" />
                 <el-option-group
                   v-for="grp in tagGroups"
                   :key="grp.name || '__none__'"
@@ -523,13 +555,6 @@ watch(
                 >
                   <el-option v-for="w in grp.tags" :key="w.value" :label="w.label" :value="w.value" />
                 </el-option-group>
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :sm="8">
-            <el-form-item label="标签分组">
-              <el-select v-model="filters.tag_group" clearable placeholder="全部标签分组">
-                <el-option v-for="name in tagGroupOptions" :key="name" :label="name" :value="name" />
               </el-select>
             </el-form-item>
           </el-col>

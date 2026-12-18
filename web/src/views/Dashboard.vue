@@ -105,6 +105,9 @@ onMounted(load);
         <el-button v-if="perms.menus?.group_summary" @click="router.push('/groups/summary')">
           <el-icon><DataAnalysis /></el-icon> 分组视图
         </el-button>
+        <el-button v-if="perms.menus?.contracts || perms.menus?.contract_tags" @click="router.push('/tags/summary')">
+          <el-icon><CollectionTag /></el-icon> 标签视图
+        </el-button>
         <el-button v-if="perms.can_create_contract" type="primary" @click="router.push('/contracts/new')">
           <el-icon><Plus /></el-icon> 新建合同
         </el-button>

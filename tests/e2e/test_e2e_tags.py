@@ -144,6 +144,24 @@ listed = jr(client.get("/api/contracts?tag=" + "年度框架", headers=H)).get("
 check("list filter by tag", any(i["id"] == cid for i in listed.get("items", [])))
 by_group = jr(client.get("/api/contracts?tag_group=" + "业务分类", headers=H)).get("data") or {}
 check("list filter by tag group", any(i["id"] == cid for i in by_group.get("items", [])))
+# 标签视图汇总：每个标签一行，多标签合同分别计入；未打标签单独一行；标签数量去重
+r = client.get("/api/contracts/tag-summary", headers=H)
+summary_data = jr(r).get("data") or {}
+summary_items = {item["tag"]: item for item in summary_data.get("items", [])}
+check("tag-summary 200 with per-tag + untagged rows",
+      r.status_code == 200 and "未打标签" in {i["tag_label"] for i in summary_data.get("items", [])}
+      and summary_items.get("年度框架", {}).get("total_count", 0) >= 1
+      and summary_items.get("SCR催化剂", {}).get("total_count", 0) >= 1,
+      str(list(summary_items))[:240])
+summary_totals = summary_data.get("totals") or {}
+check("tag-summary totals count distinct contracts",
+      summary_totals.get("total_count", 0) >= 1
+      and summary_totals.get("tagged_count", 0) >= 1
+      and summary_totals.get("tagged_count", 0) <= summary_totals.get("total_count", 0),
+      str(summary_totals))
+none_list = jr(client.get("/api/contracts?tag=__none__", headers=H)).get("data") or {}
+check("list filter by untagged (__none__) excludes tagged contract",
+      not any(i["id"] == cid for i in none_list.get("items", [])))
 bad = client.post("/api/contracts", headers=H, json={**payload, "tags": ["不存在标签"]})
 check("invalid tag rejected on create", bad.status_code == 422 and "标签" in str(jr(bad)))
 dash = jr(client.get("/api/dashboard", headers=H)).get("data") or {}

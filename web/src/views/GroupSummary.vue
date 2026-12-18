@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
-import { api, session } from "../api";
+import { api } from "../api";
 import { useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -19,8 +19,6 @@ const totals = computed(() =>
     { total: 0, active: 0, due: 0, amount: 0 }
   )
 );
-
-const canManage = computed(() => session.meta?.permissions?.can_manage_groups);
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const response = await api.get("/contracts/group-summary");
@@ -42,8 +40,8 @@ function openGroup(item) {
   <div>
     <div class="page-heading">
       <div class="page-actions">
+        <el-button @click="router.push('/')"><el-icon><Back /></el-icon>返回</el-button>
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
-        <el-button v-if="canManage" @click="router.push('/groups')"><el-icon><Setting /></el-icon>分组维护</el-button>
       </div>
     </div>
 

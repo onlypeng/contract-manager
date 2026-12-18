@@ -268,7 +268,11 @@ def _build_filters(user, args):
     if contract_type:
         conditions.append("c.contract_type = ?")
         params.append(contract_type)
-    if tag:
+    if tag == "__none__":
+        conditions.append(
+            "NOT EXISTS (SELECT 1 FROM contract_tag ct WHERE ct.contract_id = c.id)"
+        )
+    elif tag:
         conditions.append(
             "EXISTS (SELECT 1 FROM contract_tag ct "
             "WHERE ct.contract_id = c.id AND ct.tag = ?)"

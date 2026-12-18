@@ -99,6 +99,12 @@ const routes = [
         meta: { title: "标签管理" },
       },
       {
+        path: "tags/summary",
+        name: "tag-summary",
+        component: () => import("./views/TagSummary.vue"),
+        meta: { title: "标签视图" },
+      },
+      {
         path: "counterparties",
         name: "counterparties",
         component: () => import("./views/Counterparties.vue"),

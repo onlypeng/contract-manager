@@ -74,9 +74,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.8.4`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.8.4`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.8.4 && git push origin v2.8.4`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.8.4`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.8.4` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.9.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.9.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.9.0 && git push origin v2.9.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.9.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.9.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -113,7 +113,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 
 | 模块 | 入口 | 能力 |
 | --- | --- | --- |
-| 工作台 | `/` | 合同数量、金额、到期与待办概览，图表看板 |
+| 工作台 | `/` | 合同数量、金额、到期与待办概览，图表看板；提供「分组视图」「标签视图」快捷入口 |
 | 合同台账 | `/contracts` | 统一台账（按「来源」区分系统内创建 / 外部登记 / 已签录入）：多条件筛选（来源/状态/关键词）、全文检索（含正文/备注，FTS5 trigram + LIKE 回退）、排序、Excel 导出、批量导入（.xlsx/.csv，逐行校验）、状态流转、非本人合同授权管理；来源=已签录入时显示已签概览统计，已签合同行可直接编辑/归档 |
 | 已签合同录入 | `/signed-contracts/new`、`/contracts?source=signed` | 双方已签字盖章合同的补录：多页扫描件上传（必填）、直接进入「已签署」（免审批）；已签合同深度并入合同台账，靠「来源=已签录入」筛选区分（原 `/signed-contracts` 自动跳转 `/contracts?source=signed`）；与「外部登记」区分（后者仅对方盖章，需我方审批） |
 | 新建/编辑合同 | `/contracts/new`、`/contracts/:id/edit` | 基本信息、模板填写、正文预览/打印/下载、电子章、归档信息；移动端动态表格以卡片式逐行编辑 |
@@ -121,7 +121,8 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 | 外部合同登记 | `/contracts/external/new` | 对方盖章合同拍照/扫描上传（必填，可多页 PDF/图片），强制签订日期与到期日期；登记后可保存草稿或直接提交「外部合同审批」流程 |
 | 我的待办 | `/approvals` | 审批通过/驳回/转交，勾选多条批量通过，待办红点与未读提醒 |
 | 通知中心 | `/notifications` | 审批完成通知、待办提醒、已读状态 |
-| 分组管理 | `/groups`、`/groups/summary` | 合同分组主数据；分组汇总入口仅在工作台提供，导航栏「分组与标签」只保留分组维护与标签管理 |
+| 分组管理 | `/groups`、`/groups/summary` | 合同分组主数据；分组汇总（分组视图）入口仅在工作台提供，导航栏「分组与标签」只保留分组维护与标签管理；分组视图页提供「返回」按钮回到工作台（不再提供分组维护按钮） |
+| 标签视图 | `/tags/summary` | 按合同标签汇总可见合同：每个标签展示合同总数 / 进行中 / 30 天内到期 / 外部合同 / 金额合计，另含「未打标签」行；顶部展示启用标签数、合同总数、30 天内到期、金额合计（均为去重口径）；点击行跳转合同台账并按该标签筛选（未打标签按 `tag=__none__` 筛选）；入口在工作台「标签视图」按钮，页面提供「返回」「刷新」 |
 | 相对方管理 | `/counterparties` | 客商档案、税号、开户行、联系人，自动回填模板变量 |
 | 模板管理 | `/templates` | 上传/替换/停用 DOCX、DOC、PDF 模板，识别字段与必填项；支持在线预览原始模板（排版引擎转 PDF，无 WPS/LibreOffice 时用内置渲染兜底），可新窗口打开或下载预览 PDF |
 | 模板制作说明 | `/templates/guide` | 占位符规范、动态表格、PDF 表单域、固定变量、常见问题 |
@@ -337,16 +338,16 @@ backup.sh / restore.sh   在线备份与校验恢复脚本
 
 **命名与布局规范**
 
-- 菜单名与页面标题保持一致，统一为简洁名词（工作台 / 合同台账 / 待办审批 / 通知中心 / 分组管理 / 相对方管理 / 模板管理 / 组织管理 / 审批流程 / 公司信息 / 系统设置），动作页使用「动词+对象」（新建合同、外部合同登记、录入已签合同、编辑合同、流程设计）。组织与流程配置（用户、部门、岗位）归入「组织管理」，审批流程与公司信息为一级入口；「系统设置」只保留数据字典、邮件设置、操作日志；已签合同深度合并进合同台账，不再单独占菜单或分页签，统一以「来源」字段（系统内创建 / 外部登记 / 已签录入）区分并在筛选栏直接可选。
+- 菜单名与页面标题保持一致，统一为简洁名词（工作台 / 合同台账 / 待办审批 / 通知中心 / 分组管理 / 相对方管理 / 模板管理 / 组织管理 / 审批流程 / 公司信息 / 系统设置），动作页使用「动词+对象」（新建内部合同、新建外部合同、录入已签合同、批量导入、批量导出、编辑合同、流程设计）；合同台账功能按钮顺序固定为「新建内部合同 → 新建外部合同 → 录入已签合同 → 批量导入 → 批量导出」。组织与流程配置（用户、部门、岗位）归入「组织管理」，审批流程与公司信息为一级入口；「系统设置」只保留数据字典、邮件设置、操作日志；已签合同深度合并进合同台账，不再单独占菜单或分页签，统一以「来源」字段（系统内创建 / 外部登记 / 已签录入）区分并在筛选栏直接可选。
 - 侧边导航折叠按钮位于侧栏右边缘（小圆形箭头）：收起为图标栏、再次点击展开，展开态点击同一按钮即可收起（含移动端覆盖层）；导航过窄时可滚动。
 - 所有列表/表单页统一使用 `.page-heading`（左侧 `page-title` + `page-subtitle`，右侧 `page-actions`）；副标题统一为「功能定位 · 操作提示」的句式。合同详情页使用 `.detail-hero` 作为详情头，保持同一视觉体系。
-- 按钮文案统一：列表主操作为「新建 XX / 录入 XX / 上传模板」；导出为「导出 Excel」；筛选区重置为「重置」；表单底部为「保存草稿 / 保存并提交审批 / 保存修改 / 保存并查看」；弹窗确认动作为「确认 XX」（确认上传、确认保存、确认删除、确认终止等），弹窗内常规表单提交为「保存」。
+- 按钮文案统一：列表主操作为「新建 XX / 录入 XX / 上传模板」；合同台账为「新建内部合同 / 新建外部合同 / 录入已签合同 / 批量导入 / 批量导出」；筛选区重置为「重置」；表单底部为「保存草稿 / 保存并提交审批 / 保存修改 / 保存并查看」；弹窗确认动作为「确认 XX」（确认上传、确认保存、确认删除、确认终止等），弹窗内常规表单提交为「保存」。合同台账高级筛选中「合同分组」位于「合同标签」之前（原「标签分组」更名）。
 
 **多开页签导航**
 
 - 位置：固定吸附在顶部栏（`.app-header`）正下方，独立一行，横向滚动，移动端自适应。
-- 行为：只有侧边导航中的页面会打开页签；合同详情/编辑、流程设计、模板说明等子页面映射回所属导航页签，不单独占签。点击切换、点 × 关闭；右键菜单与右上角菜单支持刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部；工作台为固定页签不可关闭。打开状态保存在 `sessionStorage`，刷新后恢复。
-- 页签导航以 RuoYi-Vue3 的 `TagsView` 为蓝本：`web/src/store/tagsView.js` 维护 `visitedViews`（已打开页签）与 `cachedViews`（KeepAlive 缓存名），提供 `addView` / `delView` / `delLeftViews` / `delRightViews` / `delOthersViews` / `delAllViews` / `refreshView` 等动作；页签标题固定为导航菜单名称（如「合同台账」「分组维护」），不随详情/编辑等内部页面内容改名；`web/src/layout/components/TagsView/index.vue` 负责页签栏渲染、路由同步与右键菜单（刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部，支持 Esc 与中键关闭；菜单通过 `Teleport` 挂载到 `body`，按鼠标视口坐标定位并自动限制在视口内），`ScrollPane.vue` 用 `el-scrollbar` 实现横向滚动：鼠标滚轮横向滚动页签、切换/新增页签时自动把当前页签滚入视野；`web/src/layout/AppMain.vue` 负责页面渲染。
+- 行为：只有侧边导航中的页面会打开页签；合同详情/编辑、流程设计、模板说明等子页面映射回所属导航页签，不单独占签。点击切换、点 × 关闭；仅通过右键菜单执行刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部（页签行右侧不再有三点下拉菜单）；工作台为固定页签不可关闭。打开状态保存在 `sessionStorage`，刷新后恢复。
+- 页签导航以 RuoYi-Vue3 的 `TagsView` 为蓝本：`web/src/store/tagsView.js` 维护 `visitedViews`（已打开页签）与 `cachedViews`（KeepAlive 缓存名），提供 `addView` / `delView` / `delLeftViews` / `delRightViews` / `delOthersViews` / `delAllViews` / `refreshView` 等动作；页签标题固定为导航菜单名称（如「合同台账」「分组维护」），不随详情/编辑等内部页面内容改名；`web/src/layout/components/TagsView/index.vue` 负责页签栏渲染、路由同步与右键菜单（刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部，支持 Esc 与中键关闭；菜单通过 `Teleport` 挂载到 `body`，固定出现在页签栏下方（不遮挡其他页签）、水平方向跟随鼠标并自动限制在视口内），`ScrollPane.vue` 用 `el-scrollbar` 实现横向滚动：鼠标滚轮横向滚动页签、切换/新增页签时自动把当前页签滚入视野；`web/src/layout/AppMain.vue` 负责页面渲染。
 - 页面分层：路由用 `meta.layer`（`main` / `sub`）和 `meta.owner` 显式声明层级，`AppMain.vue` 为主页面与子页面分别渲染独立层并各自保活。右键「刷新」只重建当前层：在子页面刷新仅重新加载子页面，所属主页面的筛选条件、滚动位置与局部状态保持不变；刷新非当前页签也只重建该页签当前显示的页面，不会整页跳转或重载应用。
 - 页签状态保持：切换页签时各主页面的组件实例保持存活（`AppMain.vue` 以 `cachedViews` 作为 `<keep-alive :include>`，每个页签层的缓存名由页签上下文实例 id、页面路径与刷新版本号组成，并通过 `web/src/layout/pageCache.js` 的命名壳组件让 KeepAlive 按缓存名精确保留 / 裁剪实例；页签关闭或刷新时对应缓存名移出 `cachedViews` 即被自动回收），返回同一页签后筛选条件、搜索关键词、分页页码/每页条数、页内选择与滚动位置均保持不变；查询参数变化不会重建页面组件。子页面（如合同详情 / 编辑、流程设计、模板说明）同样按「页签上下文 + 子页面路径 + 子页面版本」独立缓存：在合同详情中切换到其他页签再点回「合同台账」页签，会恢复到之前查看的合同详情及其内部标签/滚动位置；点击当前已激活页签则回到该页签主页面（列表筛选等状态仍保留）；相邻子页面跳转（详情 → 编辑 → 详情）或从主页面再次进入会创建全新实例避免陈旧数据。关闭页签会清理并丢弃该页签缓存，重新打开时为全新初始状态；页签右键「刷新」会通过版本号强制重建该页签当前显示的页面。
 
@@ -359,7 +360,7 @@ backup.sh / restore.sh   在线备份与校验恢复脚本
 - 基址 `/api`，认证头 `Authorization: Bearer <token>`
 - 成功响应：`{ "data": ..., "message": "..." }`；失败：`{ "error": "...", "errors": [...] }`
 - 接口按域划分：`auth`、`meta`、`dashboard`、`contracts`、`approvals`、`notifications`、`groups`、`counterparties`、`templates`、`files`、`payments`、`supplements`、`admin/*`
-- 批量与扩展接口：`POST /api/contracts/batch-import`（xlsx/csv/粘贴 CSV）、`GET /api/contracts/import-template`、`POST /api/approvals/batch-approve`、`POST /api/auth/logout`（吊销当前令牌）、`POST /api/contracts/signed`（已签合同录入，multipart）、`GET /api/contracts/signed/summary`（已签合同概览统计）
+- 批量与扩展接口：`POST /api/contracts/batch-import`（xlsx/csv/粘贴 CSV）、`GET /api/contracts/import-template`、`POST /api/approvals/batch-approve`、`POST /api/auth/logout`（吊销当前令牌）、`POST /api/contracts/signed`（已签合同录入，multipart）、`GET /api/contracts/signed/summary`（已签合同概览统计）、`GET /api/contracts/tag-summary`（标签视图汇总：按标签分组统计 + 「未打标签」行 + 去重 `totals`；合同台账支持 `tag=__none__` 筛选未打标签合同）
 - 权限与岗位接口：`GET/POST /api/positions`、`PUT/DELETE /api/positions/<id>`、`POST /api/positions/<id>/toggle`；岗位支持 `department_id`（留空为通用岗位，指定部门后适用于该部门及其下级部门）；初始化自动创建 `SYS_ADMIN`「系统管理员」岗位并绑定未设岗位的 admin 账号；部门的 `permissions` 字段随 `POST/PUT /api/departments` 保存，部门规则沿部门树自上而下继承（`GET /api/departments` 按树序返回并带 `depth`）；`POST /api/admin/users` 按部门树校验岗位是否适用于所选部门；用户的 `position_id` 与个人规则 `permissions` 随 `POST/PUT /api/admin/users` 保存；`GET /api/admin/users/<id>/permissions` 返回最终权限、逐项来源与 `department_path`；`POST /api/admin/permissions/preview` 可对假设的角色/部门（含继承链）/岗位/规则进行权限预演；`GET /api/meta/bootstrap` 返回 `permission_catalog`、`user.position_name` 与按角色/部门树/岗位/个人计算后的 `permissions`；审批节点的 `department_manager` 解析沿部门树向上查找最近的有效负责人；`GET /api/settings/company` 的 `can_manage` 由 `company_manage` 权限键决定
 - `GET /api/meta/bootstrap` 一次性返回当前用户、权限、字典、部门、分组、相对方、模板、公司信息，减少首屏请求
 - `GET /api/templates/pdf-engine` 可查看当前转换引擎、平台与中文字体检测结果
