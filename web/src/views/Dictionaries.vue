@@ -8,19 +8,23 @@ import DataTable from "../components/DataTable.vue";
 // 字典类型列表：高度限制为屏幕剩余高度，超出时内部出现纵向滚动条
 const pageRootRef = ref(null);
 const dictSideRef = ref(null);
-const sideHeight = ref(null);
+// 左右并列时（宽屏）两栏共用同一高度：默认屏幕剩余高度，保证卡片等高。
+const panelHeight = ref(null);
+const isWide = ref(typeof window !== "undefined" ? window.innerWidth > 992 : true);
 let sideRaf = 0;
 
 function measureSide() {
-  if (window.innerWidth <= 992) {
-    if (sideHeight.value !== null) sideHeight.value = null;
+  const wide = window.innerWidth > 992;
+  isWide.value = wide;
+  if (!wide) {
+    if (panelHeight.value !== null) panelHeight.value = null;
     return;
   }
   const el = dictSideRef.value;
   if (!el || !el.offsetParent) return;
   const rect = el.getBoundingClientRect();
-  const next = Math.max(260, Math.floor(window.innerHeight - rect.top - 16));
-  if (sideHeight.value !== next) sideHeight.value = next;
+  const next = Math.max(320, Math.floor(window.innerHeight - rect.top - 16));
+  if (panelHeight.value !== next) panelHeight.value = next;
 }
 
 function scheduleSideMeasure() {
@@ -106,7 +110,7 @@ const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) 
 });
 
 // 列表加载完成或筛选变化后，重新计算侧栏可用高度
-watch([loading, keyword, sideHeight], () => nextTick(scheduleSideMeasure), { flush: "post" });
+watch([loading, keyword, panelHeight], () => nextTick(scheduleSideMeasure), { flush: "post" });
 
 // 列表加载完成或筛选变化后，重新计算侧栏可用高度
 
@@ -311,7 +315,7 @@ async function deleteEntry(entry) {
 
     <div class="dict-layout">
       <!-- 左：类型列表 -->
-      <div ref="dictSideRef" class="panel dict-side" :style="sideHeight ? { height: sideHeight + 'px' } : {}">
+      <div ref="dictSideRef" class="panel dict-side" :style="panelHeight ? { height: panelHeight + 'px' } : {}">
         <div class="dict-side-head">
           <span class="panel-title">字典类型</span>
           <span class="tool-hint">{{ filteredTypes.length }} 个</span>
@@ -346,7 +350,7 @@ async function deleteEntry(entry) {
       </div>
 
       <!-- 右：当前类型的选项明细 -->
-      <div class="panel dict-main">
+      <div class="panel dict-main" :style="panelHeight ? { height: panelHeight + 'px' } : {}">
         <template v-if="currentType">
           <div class="panel-head">
             <div class="dict-main-title">
@@ -378,7 +382,15 @@ async function deleteEntry(entry) {
             系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）。
           </div>
 
-          <DataTable ref="tableRef" :data="currentEntries" :loading="loading" size="small" empty-text="该类型暂无选项">
+          <DataTable
+            ref="tableRef"
+            :data="currentEntries"
+            :loading="loading"
+            :fill="isWide"
+            :auto-height="!isWide"
+            size="small"
+            empty-text="该类型暂无选项"
+          >
             <el-table-column label="显示名称" min-width="150">
               <template #default="{ row }"><strong>{{ row.label }}</strong></template>
             </el-table-column>
@@ -564,7 +576,18 @@ async function deleteEntry(entry) {
   gap: 8px;
   flex-wrap: wrap;
 }
-.dict-main { min-width: 0; }
+.dict-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dict-main > .panel-head,
+.dict-main > .dict-summary,
+.dict-main > .inline-note {
+  flex: 0 0 auto;
+}
 .dict-main-title {
   display: flex;
   align-items: center;
@@ -586,7 +609,14 @@ async function deleteEntry(entry) {
   font-size: 12px;
   color: var(--app-muted);
 }
-.dict-main-empty { padding: 64px 16px; }
+.dict-main-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 64px 16px;
+}
 
 @media (max-width: 992px) {
   .dict-layout { grid-template-columns: minmax(0, 1fr); }

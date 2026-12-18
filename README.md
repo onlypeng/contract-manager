@@ -74,9 +74,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.7.2`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.7.2`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.7.2 && git push origin v2.7.2`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.7.2`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.7.2` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.7.3`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.7.3`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.7.3 && git push origin v2.7.3`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.7.3`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.7.3` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -153,7 +153,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 - **输入特征校验**：联系电话（手机/座机）、电子邮箱、统一社会信用代码（18 位）、银行账号、金额（数字、最多两位小数、非负）在相对方管理、公司信息、合同/外部登记/已签录入表单前端即时校验，后端 API 同步校验并返回明确错误（`app/validators.py` 与 `web/src/validators.js` 共用同一套规则）；空值视为未填写，不参与格式校验
 - **表格异步操作**：所有列表页（合同台账、相对方、标签、分组、分组汇总、部门、职位、字典、用户、模板、流程、日志、审批、通知及合同详情内的文件/收付款/补充协议/管理人表格）统一接入 `web/src/asyncTable.js`：行操作（编辑/启停/删除/归档等）使用按钮级 loading 并防止重复点击，成功后立即本地更新该行、再在后台静默刷新列表与统计（不再整页遮罩）；筛选、搜索、翻页采用请求序号丢弃过期响应，关键词输入带防抖；各列表统一提供「刷新」按钮（静默刷新，不遮挡表格）
 - **统一表格组件 DataTable**（`web/src/components/DataTable.vue`）：所有列表页改用统一表格组件——高度默认自动占满屏幕剩余空间（随窗口/筛选栏布局变化实时重算，表头固定、表体滚动），表头与单元格内容统一居中；表格底部内置分页栏，提供总条数、每页条数切换（10/20/50/100 条）、页码与页码输入跳转；列表页默认本地分页，合同台账与日志接入服务端分页（`/api/contracts`、`/api/admin/logs` 支持 `page_size` 参数并返回 `page_size`/`total_pages`）；详情页、弹窗与说明页的嵌入表格关闭自动高度与分页，仅统一居中
-- **数据字典与分页条数配置**：数据字典页的「字典类型」侧栏高度默认占满屏幕剩余高度，类型超出时内部显示纵向滚动条（窄屏自动回退为受限高度）；「表格每页条数」为独立内置字典类型（`table_page_size`，与性别/币种同级，不占用「系统配置」）：启用选项即每页条数可选项（默认 10 / 20 / 50 / 100 条/页），设为默认的选项作为默认每页条数（默认 20 条/页）；后端经 `/api/meta/bootstrap` 的 `table_paging` 下发，在数据字典保存/启停/删除后即时生效；非数字或超出 1–200 的选项会被忽略，缺少有效默认项时回退最小选项，全部无效时回退内置默认值
+- **数据字典与分页条数配置**：数据字典页的「字典类型」侧栏高度默认占满屏幕剩余高度，与右侧选项明细面板在宽屏并列时严格等高（两侧卡片共用同一计算高度，右侧表格弹性填满面板剩余空间），类型超出时内部显示纵向滚动条（窄屏上下堆叠时自动回退为受限高度）；「表格每页条数」为独立内置字典类型（`table_page_size`，与性别/币种同级，不占用「系统配置」）：启用选项即每页条数可选项（默认 10 / 20 / 50 / 100 条/页），设为默认的选项作为默认每页条数（默认 20 条/页）；后端经 `/api/meta/bootstrap` 的 `table_paging` 下发，在数据字典保存/启停/删除后即时生效；非数字或超出 1–200 的选项会被忽略，缺少有效默认项时回退最小选项，全部无效时回退内置默认值
 
 前端菜单根据 `/api/meta/bootstrap` 返回的 `permissions.menus` 动态显示。
 

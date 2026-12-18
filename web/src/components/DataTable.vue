@@ -29,6 +29,10 @@ const props = defineProps({
   paginated: { type: Boolean, default: true },
   // 默认高度 = 屏幕剩余空间；嵌入详情/弹窗的小表格可关闭。
   autoHeight: { type: Boolean, default: true },
+  // 填满父级 flex 列容器中剩余的高度（父容器需有确定高度，如字典页左右并列卡片）。
+  fill: { type: Boolean, default: false },
+  // 填满父级 flex 列容器中剩余的高度（父容器需有确定高度，如字典页左右并列卡片）。
+  fill: { type: Boolean, default: false },
   height: { type: [Number, String], default: null },
   rowKey: { type: [String, Function], default: undefined },
   emptyText: { type: String, default: "暂无数据" },
@@ -154,13 +158,23 @@ function onSizeChange(value) {
 const rootRef = ref(null);
 const footerRef = ref(null);
 const autoHeightPx = ref(null);
+const fillHeightPx = ref(null);
 
 const tableHeight = computed(() => {
+  if (props.fill) return fillHeightPx.value ?? undefined;
   if (!props.autoHeight) return props.height ?? undefined;
   return autoHeightPx.value ?? undefined;
 });
 
 function measure() {
+  if (props.fill) {
+    const el = rootRef.value;
+    if (!el || !el.offsetParent) return;
+    const footerHeight = props.paginated ? footerRef.value?.offsetHeight || 0 : 0;
+    const next = Math.max(0, Math.floor(el.getBoundingClientRect().height - footerHeight));
+    if (fillHeightPx.value !== next) fillHeightPx.value = next;
+    return;
+  }
   if (!props.autoHeight) return;
   const el = rootRef.value;
   // 页签隐藏（v-show）或未布局时不计算，避免把 0 当坐标。
@@ -191,6 +205,8 @@ onMounted(async () => {
     observer = new ResizeObserver(scheduleMeasure);
     if (rootRef.value) observer.observe(rootRef.value);
     if (rootRef.value?.parentElement) observer.observe(rootRef.value.parentElement);
+    if (footerRef.value) observer.observe(footerRef.value);
+    if (footerRef.value) observer.observe(footerRef.value);
   }
 });
 onActivated(() => nextTick(scheduleMeasure));
@@ -201,7 +217,7 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => [props.autoHeight, props.paginated, props.loading, props.data.length],
+  () => [props.autoHeight, props.fill, props.paginated, props.loading, props.data.length],
   () => nextTick(scheduleMeasure),
   { flush: "post" }
 );
@@ -210,7 +226,7 @@ defineExpose({ resetPage });
 </script>
 
 <template>
-  <div ref="rootRef" class="data-table">
+  <div ref="rootRef" class="data-table" :class="{ 'is-fill': props.fill }">
     <el-table
       v-bind="$attrs"
       v-loading="props.loading"
@@ -244,6 +260,46 @@ defineExpose({ resetPage });
 .data-table {
   width: 100%;
   min-width: 0;
+}
+
+/* 填满父级 flex 列容器中剩余高度（与高度固定的并列面板等高） */
+.data-table.is-fill {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.data-table.is-fill > .el-table {
+  flex: 0 0 auto;
+}
+
+.data-table.is-fill > .el-table {
+  flex: 0 0 auto;
+}
+
+.data-table.is-fill .data-table-foot {
+  flex: 0 0 auto;
+}
+
+/* 填满父级 flex 列容器中剩余高度（与高度固定的并列面板等高） */
+.data-table.is-fill {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.data-table.is-fill > .el-table {
+  flex: 0 0 auto;
+}
+
+.data-table.is-fill > .el-table {
+  flex: 0 0 auto;
+}
+
+.data-table.is-fill .data-table-foot {
+  flex: 0 0 auto;
 }
 
 /* 所有表格内容居中（覆盖列自带左/右对齐） */
