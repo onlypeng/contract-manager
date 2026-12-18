@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, logout, session } from "../api";
+import { useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
 const loading = ref(false);
@@ -191,8 +192,8 @@ function syncSettings(statusData) {
   settingsForm.github_proxy = update.github_proxy || "";
 }
 
-async function load() {
-  loading.value = true;
+async function load({ silent = false } = {}) {
+  if (!silent) loading.value = true;
   try {
     const response = await api.get("/system/upgrade");
     status.value = response.data;
@@ -204,7 +205,7 @@ async function load() {
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
   }
 }
 
@@ -437,6 +438,9 @@ onMounted(async () => {
   await load();
   if (status.value?.enabled) checkUpdate(true);
 });
+
+// 升级 / 还原等写操作完成后自动刷新升级历史与状态。
+useDataRefresh(() => load({ silent: true }), { immediate: false });
 </script>
 
 <template>

@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
+import { useDataRefresh } from "../asyncTable";
 import { todoEmpty } from "../noticeText";
 
 const router = useRouter();
@@ -75,8 +76,8 @@ function moneyExact(n) {
   });
 }
 
-async function load() {
-  loading.value = true;
+async function load({ silent = false } = {}) {
+  if (!silent) loading.value = true;
   try {
     const [main, chart] = await Promise.all([
       api.get("/dashboard"),
@@ -87,7 +88,7 @@ async function load() {
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
   }
 }
 
@@ -95,7 +96,9 @@ function openList(status) {
   router.push({ path: "/contracts", query: { status } });
 }
 
-onMounted(load);
+onMounted(() => load());
+// 任意新增/修改/删除后自动重载；被页签缓存时在重新激活后刷新。
+useDataRefresh(() => load({ silent: true }), { immediate: false });
 </script>
 
 <template>

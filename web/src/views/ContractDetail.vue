@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, openBlob, session } from "../api";
 import { useViewport } from "../viewport";
-import { useRowBusy } from "../asyncTable";
+import { useRowBusy, useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
 const route = useRoute();
@@ -707,6 +707,11 @@ function nodeState(node) {
 }
 
 onMounted(load);
+
+// 合同详情下的补充协议、收付款、附件、操作日志等表格随写操作自动刷新。
+useDataRefresh(() => {
+  if (!busy.value) load({ silent: true });
+}, { immediate: false });
 </script>
 
 <template>

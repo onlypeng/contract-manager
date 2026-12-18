@@ -1,4 +1,5 @@
 import { reactive } from "vue";
+import { notifyDataChanged } from "./dataChange";
 
 const TOKEN_KEY = "cm_token";
 
@@ -86,6 +87,17 @@ function handleUnauthorized(response, path) {
   }
 }
 
+// 写操作后除了刷新当前表格，还同步刷新会影响到其他页面的关联元数据
+// （字典选项、标签/分组、部门、权限等 session.meta），避免缓存页面的筛选器与下拉选项过期。
+let metaRefreshTimer = null;
+function scheduleBootstrapRefresh() {
+  if (metaRefreshTimer) return;
+  metaRefreshTimer = setTimeout(() => {
+    metaRefreshTimer = null;
+    if (session.token) loadBootstrap(true).catch(() => {});
+  }, 0);
+}
+
 export async function request(path, options = {}) {
   const { method = "GET", body, form, raw = false } = options;
   const headers = {};
@@ -123,6 +135,11 @@ export async function request(path, options = {}) {
     error.errors = data?.errors || [];
     error.status = response.status;
     throw error;
+  }
+  // 任何写操作成功后通知全局：各页面及关联表格自动刷新（缓存中的页面在激活时刷新）。
+  if (method !== "GET") {
+    notifyDataChanged();
+    if (!path.startsWith("/auth/")) scheduleBootstrapRefresh();
   }
   return data;
 }
