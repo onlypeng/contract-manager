@@ -76,9 +76,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.14.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.14.0`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.14.0 && git push origin v2.14.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.14.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.14.0` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.15.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.15.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.15.0 && git push origin v2.15.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.15.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.15.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -123,7 +123,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 | 外部合同登记 | `/contracts/external/new` | 对方盖章合同拍照/扫描上传（必填，可多页 PDF/图片），强制签订日期与到期日期；登记后可保存草稿或直接提交「外部合同审批」流程 |
 | 我的待办 | `/approvals` | 审批通过/驳回/转交，勾选多条批量通过，待办红点与未读提醒 |
 | 通知中心 | `/notifications` | 审批完成通知、待办提醒、已读状态 |
-| 分组管理 | `/groups`、`/groups/summary` | 合同分组主数据；分组汇总（分组视图）入口仅在工作台提供，导航栏「分组与标签」只保留分组维护与标签管理；分组视图页提供「返回」按钮回到工作台（不再提供分组维护按钮） |
+| 分组管理 | `/groups`、`/groups/summary` | 合同分组主数据；分组汇总（分组视图）入口在工作台与侧栏「分组与标签 → 分组汇总」（受 `menu_group_summary` 权限控制）；分组视图页提供「返回」按钮回到工作台（不再提供分组维护按钮） |
 | 标签视图 | `/tags/summary` | 按合同标签汇总可见合同：每个标签展示续签状态、合同总数 / 进行中 / 30 天内到期 / 外部合同 / 金额合计，另含「未打标签」行；**续签提醒开关**：标签主数据新增 `renewal_enabled`（默认开启），用于区分长期/年度合同与单次/一次性合同（如单次设备维修、单次技术支持）；关闭后标签视图显示「无需续签」、不计入需续签标签统计，工作台「标签合同到期提醒」也会忽略该标签；可在「标签维护」编辑弹窗设置，或由具备标签管理权限的用户在标签视图行尾「关闭提醒/开启提醒」快速切换（`POST /api/tags/:id/renewal`）；**续签状态**按标签下最近到期的未终止、未归档合同自动判断（与「进行中」「30 天内到期」统计口径一致；`30 天内到期` 只统计未过期合同，已过期合同计入「需续签标签」而非该卡片）（`已到期需续签` / `即将到期` / `有效` / `已续签` / `已换公司签订` / `续签办理中` / `无需续签`），显示到期提示、最新合同编号与相对方；过期或 30 天内到期且具备续签权限时可点「续签」直达续期页；顶部展示启用标签数、合同总数、30 天内到期、需续签标签数、金额合计（均为去重口径）；点击行跳转合同台账并按该标签筛选（未打标签按 `tag=__none__` 筛选）；入口在工作台「标签视图」按钮，页面提供「返回」「刷新」 |
 | 相对方管理 | `/counterparties` | 客商档案、税号、开户行、联系人，自动回填模板变量 |
 | 模板管理 | `/templates` | 上传/替换/停用 DOCX、DOC、PDF 模板，识别字段与必填项；支持在线预览原始模板（排版引擎转 PDF，无 WPS/LibreOffice 时用内置渲染兜底），可新窗口打开或下载预览 PDF |
@@ -148,6 +148,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 - **岗位管理（组织管理 → 岗位管理）**：可新增岗位（名称、编码、所属部门、说明、排序、状态、权限规则），支持按部门筛选、权限规则明细查看；删除被用户引用的岗位会被阻止
 - **系统管理职能按岗位配置**：系统维护权限（用户维护/部门维护/岗位维护/流程维护/公司维护/数据字典/邮件设置/操作日志查看及对应菜单）与业务权限同属一个目录，任何岗位或部门规则都可以授予或禁止它们；预置通用岗位「**系统管理员**」（code `SYS_ADMIN`，权限包含上述系统管理菜单与按钮及工作台/通知入口），初始化/迁移时自动创建并绑定 `admin` 账号；`admin` 角色默认权限仅作为超级管理员兜底，普通用户挂上系统管理员岗位即可执行系统维护（无需 `role=admin`）；顶部账号下拉显示当前岗位名称
 - **精细权限目录**（共 3 组 50 项）：菜单权限（20）、合同操作（17，含管理员删除合同）、基础数据与系统管理（13）
+- **菜单权限驱动侧栏**：`menu_signed_contracts`（已签合同，台账 `source=signed` 视图）、`menu_group_summary`（分组与标签 → 分组汇总）、`menu_notifications`（通知中心）、`menu_template_guide`（模板制作说明）4 项权限现已直接控制侧栏对应入口的显示与高亮；无权限时入口隐藏，但仍可从工作台/顶栏铃铛等原有入口进入对应页面
 - **权限透明化**：用户列表「权限」可查看最终权限及每项来源（角色默认 / 上级部门允许 / 上级部门禁止 / 部门允许 / 部门禁止 / 岗位允许 / 岗位禁止 / 个人允许 / 个人禁止）以及部门链路；编辑用户时可「预览最终权限」（含未保存改动，部门规则按上级→本部门继承后叠加）；接口 `GET /api/admin/users/<id>/permissions` 与 `POST /api/admin/permissions/preview`
 - **前后端一致**：`/api/meta/bootstrap` 返回 `permissions.menus` 与 `permissions.can_*` 权限位驱动侧边菜单、页面按钮显隐；后端接口通过 `api_permission_required(...)` 做同样的权限校验，隐藏按钮的同时接口不可绕过
 - 部门管理与岗位管理页面均内置同一套「继承 / 允许 / 禁止」权限选择器（`web/src/components/PermissionPicker.vue`）
