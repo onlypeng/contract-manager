@@ -53,9 +53,11 @@ docker compose -f docker-compose.prod.yml up -d
 - 生产编排 `docker-compose.prod.yml` 已启用 `APP_UPGRADE_ENABLED=1`，入口脚本首次启动会把镜像内基线代码释放到 `data/releases/`，并由内置 supervisor 通过 `/app/current` 软链接启动 gunicorn。
 - 发版时在开发机构建前端后执行 `python scripts/build_release.py`，生成 `dist/contract-manager-release-<版本>.zip`（仅含 `app/`、`web/dist/`、`wsgi.py`、`config.py` 等程序文件，约 5MB）。
 - 管理员在「系统设置 → 系统升级」上传该 zip：服务端会校验包结构/路径/语法，先备份 SQLite 数据库到 `data/upgrade/backups/`，把新版本解压到 `data/releases/`，原子切换 `current` 链接并写入重启请求；supervisor 随即平滑重启 gunicorn 加载新代码。镜像、LibreOffice、字体与 Python 依赖都无需重新下载或重建。
-- 升级历史记录在 `data/upgrade/history.json`；如需回退，可将 `data/releases/.current` 改回旧版本目录后重启容器，并用备份数据库恢复。
-- **数据库同步迁移**：升级时先对数据库副本用新版本代码做迁移预检；通过后备份数据库、在切换版本时对正式库执行新版本的 `init_db` 迁移（表结构、字典/标签数据迁移等全部幂等执行）；若正式迁移失败会回滚软链接并恢复数据库备份。升级记录会标注「数据库：已迁移」。
-- **自动检测与一键自动升级**：升级页打开时自动检测最新版本（也可点「检查更新」）。在 `.env` 配置更新源后可「自动下载并升级」：服务端读取发布源（默认 GitHub Releases API）→ 下载 `contract-manager-release-<版本>.zip` → 校验发布附件 `.sha256` → 备份数据库 → 预检并执行数据库迁移 → 切换版本 → 重启。私有仓库需在 `.env` 设置只读的 `UPDATE_GITHUB_TOKEN`（contents: read）；也可用 `UPDATE_FEED_URL` 指向自定义清单 `{version, download_url, sha256, notes}`。设置 `UPDATE_AUTO_UPGRADE=1`（配合 `UPDATE_AUTO_CHECK_INTERVAL_MIN`，默认 60 分钟）后后台调度器会定时自动检测并安装新版本。页面触发的升级会把重启请求标记为「待执行」，等成功响应发送完毕后再通知 supervisor 重启，避免升级已经成功但浏览器因连接中断显示失败；若仍遇到中断，前端会自动核实新版本并给出正确结果。
+- 升级历史记录在 `data/upgrade/history.json`；页面「升级历史」每行提供还原按钮，也可手工将 `data/releases/.current` 改回旧版本目录后重启容器并用备份数据库恢复。
+- **数据库同步迁移与变更记录**：升级时先对数据库副本用新版本代码做迁移预检；通过后备份数据库、在切换版本时对正式库执行新版本的 `init_db` 迁移（表结构、字典/标签数据迁移等全部幂等执行）；若正式迁移失败会回滚软链接并恢复数据库备份。升级前后对数据库做逻辑指纹比对（表结构哈希 + 数据哈希 + `user_version`，兼容 WAL 模式），历史记录标注数据库「已变更 / 无变更」及结构变更、数据变更明细；旧记录兼容显示为「已迁移」。
+- **升级进度与强制刷新**：上传升级包与自动下载升级均改为后台异步任务，升级页显示实时进度对话框（百分比进度条、当前阶段、目标版本、错误明细），阶段包括上传（浏览器端 XHR 进度）/ 检查更新 / 下载升级包 / 校验 SHA-256 / 解压代码校验 / 备份数据库 / 预检迁移 / 切换版本 / 执行迁移 / 重启服务 / 完成；进度写入 `data/upgrade/progress.json`，服务重启后新进程可继续回报结果；失败会显示后端错误明细与「手动刷新页面」；成功后前端自动强制刷新（带 `_upgrade` 时间戳参数绕过缓存，加载完成后清理地址栏参数）。意外刷新页面时会自动恢复正在进行的进度对话框。
+- **在线升级网络设置**：升级页可设置「网络代理（HTTP/HTTPS）」与「GitHub 代理（下载加速前缀，如 `https://ghproxy.net/`）」，保存于 `data/upgrade/settings.json` 并即时生效；网络代理用于访问更新源（GitHub API）与下载升级包（`urllib` ProxyHandler），GitHub 代理仅对 `github.com` 等 GitHub 下载地址在原地址前拼接前缀；也可用环境变量 `UPDATE_PROXY` / `UPDATE_GITHUB_PROXY` 作为默认值，页面保存后以页面设置为准（清空保存即禁用）。
+- **历史版本还原与数据丢失判断**：升级历史每条记录提供「还原到 <版本>」按钮（当前记录会还原到升级前版本）。还原任务为异步后台任务并显示还原进度（校验目标版本 → 备份当前数据库 → 恢复该版本对应的数据库备份 → 切换版本 → 重启服务），完成后强制刷新。系统按「离开目标版本时的升级前备份」定位与目标版本兼容的数据库备份，并与当前数据库指纹比对：如备份后新增/修改了业务数据，确认弹窗会以红色标题提示「还原将丢失数据」并说明将恢复备份、丢失变更；若仅发生升级迁移且无后续业务数据改动则提示不会丢失业务数据；还原前始终先备份当前数据库（`pre-restore-*.db`）以便手工找回，还原动作同样写入操作日志与历史记录（方式=还原）。
 
 **数据字典 · 系统配置**
 
@@ -74,9 +76,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.9.1`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.9.1`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.9.1 && git push origin v2.9.1`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.9.1`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.9.1` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.10.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.10.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.10.0 && git push origin v2.10.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.10.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.10.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：

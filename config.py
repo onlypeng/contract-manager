@@ -136,6 +136,12 @@ class Config:
         "https://api.github.com/repos/onlypeng/contract-manager/releases/latest",
     )
     UPDATE_GITHUB_TOKEN = os.environ.get("UPDATE_GITHUB_TOKEN", "")
+    # Optional network settings for online upgrades (can also be saved from the
+    # 系统升级 page, which overrides these defaults):
+    #   UPDATE_PROXY        HTTP/HTTPS proxy for feed checks + package download
+    #   UPDATE_GITHUB_PROXY GitHub download accelerator prefix
+    UPDATE_PROXY = os.environ.get("UPDATE_PROXY", "")
+    UPDATE_GITHUB_PROXY = os.environ.get("UPDATE_GITHUB_PROXY", "")
     UPDATE_CHECK_TIMEOUT = int(os.environ.get("UPDATE_CHECK_TIMEOUT", "15"))
     UPDATE_DOWNLOAD_TIMEOUT = int(os.environ.get("UPDATE_DOWNLOAD_TIMEOUT", "120"))
     UPDATE_AUTO_UPGRADE = os.environ.get("UPDATE_AUTO_UPGRADE", "0") == "1"

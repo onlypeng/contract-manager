@@ -1,9 +1,16 @@
-"""System upgrade endpoints (admin upload of a release package)."""
+"""System upgrade endpoints: status, settings, progress, async upgrade/restore."""
 from flask import request
 
 from ..upgrader import (
-    UpgradeError, apply_latest_release, apply_release_zip, check_for_update,
-    mark_restart_ready, status_payload,
+    UpgradeError,
+    latest_job,
+    read_upgrade_settings,
+    save_upgrade_settings,
+    start_auto_upgrade,
+    start_restore_upgrade,
+    start_upload_upgrade,
+    status_payload,
+    check_for_update,
 )
 from ._helpers import (
     api_bp, api_permission_required, fail, ok, resolve_user,
@@ -30,30 +37,48 @@ def check_upgrade():
     return ok(result)
 
 
+@api_bp.put("/system/upgrade/settings")
+@api_permission_required("system_upgrade")
+def update_upgrade_settings():
+    payload = request.get_json(silent=True) or request.form or {}
+    try:
+        settings = save_upgrade_settings(payload)
+    except UpgradeError as exc:
+        return fail(exc.message, exc.status, exc.errors or None)
+    from ..utils import log_action
+
+    log_action(
+        "system", "upgrade_settings",
+        detail=(
+            "更新在线升级网络设置："
+            f"代理={settings.get('proxy') or '未设置'}，"
+            f"GitHub 代理={settings.get('github_proxy') or '未设置'}"
+        ),
+    )
+    return ok({"settings": settings}, message="在线升级网络设置已保存。")
+
+
+@api_bp.get("/system/upgrade/progress")
+@api_permission_required("system_upgrade")
+def upgrade_progress():
+    return ok({"job": latest_job()})
+
+
 @api_bp.post("/system/upgrade/auto")
 @api_permission_required("system_upgrade")
 def auto_upgrade():
     user = resolve_user()
     payload = request.get_json(silent=True) or request.form or {}
     try:
-        result = apply_latest_release(
+        job = start_auto_upgrade(
             username=user["username"], force=_truthy(payload.get("force")),
-            defer_restart=True,
         )
     except UpgradeError as exc:
         return fail(exc.message, exc.status, exc.errors or None)
-    response = ok(
-        result,
-        message=(
-            f"新版本 {result['version']} 已自动下载并通过 SHA-256 校验，"
-            "数据库迁移完成，服务正在重启，请稍等数秒后刷新页面。"
-        ),
+    return ok(
+        {"job": job},
+        message="已开始自动升级，正在后台下载并校验升级包，请留意升级进度。",
     )
-    if result.get("restarting"):
-        # Do not let the supervisor kill gunicorn before this response reaches
-        # the browser; otherwise a successful upgrade looks like a failure.
-        response.call_on_close(mark_restart_ready)
-    return response
 
 
 @api_bp.post("/system/upgrade")
@@ -63,19 +88,28 @@ def upload_upgrade():
     upload = request.files.get("package")
     force = _truthy(request.form.get("force"))
     try:
-        result = apply_release_zip(
-            upload, force=force, username=user["username"], defer_restart=True
+        job = start_upload_upgrade(
+            upload, force=force, username=user["username"],
         )
     except UpgradeError as exc:
         return fail(exc.message, exc.status, exc.errors or None)
-    response = ok(
-        result,
-        message=(
-            f"升级包 {result['version']} 已部署"
-            + ("，数据库迁移完成" if result.get("db_migrated") else "")
-            + "，服务正在重启并加载新版本，请稍等数秒后刷新页面。"
-        ),
+    return ok(
+        {"job": job},
+        message="升级包已上传，正在后台部署并迁移数据库，请留意升级进度。",
     )
-    if result.get("restarting"):
-        response.call_on_close(mark_restart_ready)
-    return response
+
+
+@api_bp.post("/system/upgrade/restore")
+@api_permission_required("system_upgrade")
+def restore_upgrade():
+    user = resolve_user()
+    payload = request.get_json(silent=True) or request.form or {}
+    release = payload.get("release") or ""
+    try:
+        job = start_restore_upgrade(release, username=user["username"])
+    except UpgradeError as exc:
+        return fail(exc.message, exc.status, exc.errors or None)
+    return ok(
+        {"job": job},
+        message="已开始还原历史版本，请留意还原进度。",
+    )
