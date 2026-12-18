@@ -1621,13 +1621,21 @@ def tag_summary():
             "latest_renewed": False,
             "latest_switched": False,
             "days_left": None,
+            "renewal_enabled": True,
         }
         item.update(extra)
         if not item.get("untagged"):
             info = renewal.get(item["tag"])
             if info:
                 item.update(info)
-            elif item["active_count"] > 0:
+            if not item.get("renewal_enabled", True):
+                # 单次/一次性合同标签（如单次设备维修、单次技术支持）：不做续签提醒。
+                item.update({
+                    "renewal_status": "not_required",
+                    "renewal_label": "无需续签",
+                    "renewal_hint": "一次性/单次合同，不参与续签提醒",
+                })
+            elif not info and item["active_count"] > 0:
                 item.update({
                     "renewal_status": "no_end_date",
                     "renewal_label": "未设到期日",
@@ -1638,7 +1646,7 @@ def tag_summary():
         return item
 
     master_rows = db.execute(
-        """SELECT id, name, group_name, description, is_active
+        """SELECT id, name, group_name, description, is_active, renewal_enabled
              FROM contract_tag_master
             ORDER BY CASE WHEN group_name IS NULL OR group_name = '' THEN 1 ELSE 0 END,
                      group_name, sort_order, name"""
@@ -1659,6 +1667,7 @@ def tag_summary():
             group_name=tag["group_name"] or "",
             description=tag["description"] or "",
             is_active=bool(tag["is_active"]),
+            renewal_enabled=bool(tag["renewal_enabled"]),
             untagged=False,
         ))
     # Legacy associations (not in the master list) still surface so nothing

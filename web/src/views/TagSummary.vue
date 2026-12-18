@@ -1,12 +1,14 @@
 <script setup>
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
+import { ElMessage } from "element-plus";
 import { api, session } from "../api";
-import { useTableLoader } from "../asyncTable";
+import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const items = ref([]);
+const { isBusy, run: runRow } = useRowBusy();
 const totals = ref({
   tag_count: 0,
   total_count: 0,
@@ -19,12 +21,14 @@ const totals = ref({
   amount_sum: 0,
 });
 const canRenew = computed(() => Boolean(session.meta?.permissions?.can_renew_contract));
+const canManageTags = computed(() => Boolean(session.meta?.permissions?.can_manage_tags));
 const renewalTone = {
   active: "success",
   expiring: "warning",
   expired: "danger",
   pending: "primary",
   no_end_date: "info",
+  not_required: "info",
   none: "info",
 };
 
@@ -47,6 +51,21 @@ function openTag(item) {
 function openRenew(item) {
   if (!item.latest_contract_id) return;
   router.push(`/contracts/${item.latest_contract_id}/renew`);
+}
+
+async function toggleRenewal(row) {
+  if (!row?.tag_id) return;
+  await runRow(row, "renewal", async () => {
+    try {
+      const response = await api.post(`/tags/${row.tag_id}/renewal`, {
+        renewal_enabled: !row.renewal_enabled,
+      });
+      ElMessage.success(response.message);
+      refresh();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
 }
 </script>
 
@@ -95,7 +114,7 @@ function openRenew(item) {
     <div class="panel">
       <div class="panel-head">
         <span class="panel-title"><el-icon><CollectionTag /></el-icon>标签明细</span>
-        <span class="tool-hint">点击行查看该标签下的合同；续签状态按标签下最近到期的未终止合同自动判断，续签或更换公司后新合同沿用同一标签即可更新</span>
+        <span class="tool-hint">点击行查看该标签下的合同；续签状态按标签下最近到期的未终止合同自动判断，续签或更换公司后新合同沿用同一标签即可更新；单次设备维修/单次技术支持等一次性合同可在「标签维护」或行尾「关闭提醒」设为无需续签</span>
       </div>
       <DataTable :loading="loading" :data="items" empty-text="暂无标签" @row-click="openTag">
         <el-table-column prop="tag_label" label="标签" min-width="200">
@@ -138,7 +157,7 @@ function openRenew(item) {
         <el-table-column label="金额合计" width="150" align="right">
           <template #default="{ row }"><span class="num-strong">{{ Number(row.amount_sum || 0).toFixed(2) }}</span></template>
         </el-table-column>
-        <el-table-column label="" width="120" align="right">
+        <el-table-column label="" width="210" align="right">
           <template #default="{ row }">
             <el-button
               v-if="canRenew && row.latest_contract_id && (row.renewal_status === 'expired' || row.renewal_status === 'expiring')"
@@ -146,6 +165,14 @@ function openRenew(item) {
               type="warning"
               @click.stop="openRenew(row)"
             >续签</el-button>
+            <el-button
+              v-if="canManageTags && row.tag_id && row.renewal_status !== 'none'"
+              link
+              :type="row.renewal_enabled ? 'info' : 'primary'"
+              :loading="isBusy(row, 'renewal')"
+              :disabled="isBusy(row)"
+              @click.stop="toggleRenewal(row)"
+            >{{ row.renewal_enabled ? "关闭提醒" : "开启提醒" }}</el-button>
             <el-button link type="primary" @click.stop="openTag(row)">查看</el-button>
           </template>
         </el-table-column>

@@ -52,7 +52,9 @@ def dashboard():
                       MIN(c.end_date) AS nearest_end_date
                  FROM contract c
                  JOIN contract_tag ct ON ct.contract_id = c.id
+                 LEFT JOIN contract_tag_master m ON m.name = TRIM(ct.tag)
                 WHERE ({scope_sql})
+                  AND COALESCE(m.renewal_enabled, 1) = 1
                   AND c.end_date IS NOT NULL
                   AND c.end_date >= ? AND c.end_date <= ?
                   AND c.status NOT IN ('archived', 'terminated')

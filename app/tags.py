@@ -8,7 +8,7 @@ def tag_choices(db, include_inactive=True, current=None):
     prepended so old contracts can still be edited without losing their tag.
     """
     sql = (
-        "SELECT id, name, group_name, description, sort_order, is_active "
+        "SELECT id, name, group_name, description, sort_order, is_active, renewal_enabled "
         "FROM contract_tag_master"
     )
     if not include_inactive:
@@ -25,6 +25,7 @@ def tag_choices(db, include_inactive=True, current=None):
             "description": "历史标签（未在标签管理中定义）",
             "sort_order": -1,
             "is_active": 0,
+            "renewal_enabled": 1,
         })
     return rows
 
@@ -39,6 +40,7 @@ def tag_options(db, include_inactive=True):
             "group": row.get("group_name") or "",
             "description": row.get("description") or "",
             "is_active": bool(row.get("is_active", True)),
+            "renewal_enabled": bool(row.get("renewal_enabled", 1)),
         }
         for row in tag_choices(db, include_inactive=include_inactive)
     ]

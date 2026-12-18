@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS contract_tag_master (
   description TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0,
   is_active INTEGER NOT NULL DEFAULT 1,
+  renewal_enabled INTEGER NOT NULL DEFAULT 1,  -- 1=长期/年度合同需续签提醒；0=单次/一次性合同无需提醒
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -1097,6 +1098,10 @@ def init_db(app=None):
         if "group_name" not in tag_cols:
             conn.execute(
                 "ALTER TABLE contract_tag_master ADD COLUMN group_name TEXT"
+            )
+        if "renewal_enabled" not in tag_cols:
+            conn.execute(
+                "ALTER TABLE contract_tag_master ADD COLUMN renewal_enabled INTEGER NOT NULL DEFAULT 1"
             )
         dept_cols = {row[1] for row in conn.execute("PRAGMA table_info(department)")}
         if "permissions" not in dept_cols:

@@ -95,14 +95,15 @@ def create_tag():
     cursor = db.execute(
         """INSERT INTO contract_tag_master
              (name, group_name, description, sort_order, is_active,
-              created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+              renewal_enabled, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             name,
             group_name or None,
             (payload.get("description") or "").strip() or None,
             int(payload.get("sort_order") or 0),
             1 if payload.get("is_active", True) else 0,
+            1 if payload.get("renewal_enabled", True) else 0,
             now, now,
         ),
     )
@@ -164,7 +165,7 @@ def update_tag(tag_id):
     db.execute(
         """UPDATE contract_tag_master SET
              name = ?, group_name = ?, description = ?, sort_order = ?,
-             is_active = ?, updated_at = ?
+             is_active = ?, renewal_enabled = ?, updated_at = ?
            WHERE id = ?""",
         (
             name,
@@ -172,6 +173,7 @@ def update_tag(tag_id):
             (payload.get("description") or "").strip() or None,
             int(payload.get("sort_order") or 0),
             1 if payload.get("is_active", True) else 0,
+            1 if payload.get("renewal_enabled", row["renewal_enabled"]) else 0,
             now_str(), tag_id,
         ),
     )
@@ -182,6 +184,37 @@ def update_tag(tag_id):
                + (f"，同步 {linked} 份合同" if renamed and linked else ""),
     )
     return ok({"id": tag_id}, message=f"标签「{name}」已更新。")
+
+
+@api_bp.post("/tags/<int:tag_id>/renewal")
+@api_permission_required("tag_manage")
+def toggle_tag_renewal(tag_id):
+    """开启/关闭某标签的续签提醒（一次性/单次合同标签可关闭）。"""
+    db = get_db()
+    row = db.execute(
+        "SELECT id, name, renewal_enabled FROM contract_tag_master WHERE id = ?",
+        (tag_id,),
+    ).fetchone()
+    if row is None:
+        return fail("标签不存在。", 404)
+    payload = body() or {}
+    if "renewal_enabled" in payload:
+        new_value = 1 if payload.get("renewal_enabled") else 0
+    else:
+        new_value = 0 if row["renewal_enabled"] else 1
+    db.execute(
+        "UPDATE contract_tag_master SET renewal_enabled = ?, updated_at = ? WHERE id = ?",
+        (new_value, now_str(), tag_id),
+    )
+    db.commit()
+    log_action(
+        "tag", "renewal", object_id=tag_id,
+        detail=f"标签 {row['name']} 设为{'需要续签提醒' if new_value else '无需续签提醒（一次性/单次合同）'}",
+    )
+    return ok(
+        {"renewal_enabled": bool(new_value)},
+        message=f"标签「{row['name']}」已设为{'需要续签提醒' if new_value else '无需续签提醒'}。",
+    )
 
 
 @api_bp.post("/tags/<int:tag_id>/toggle")

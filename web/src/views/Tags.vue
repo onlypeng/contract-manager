@@ -24,6 +24,7 @@ const form = reactive({
   group_name: "",
   description: "",
   is_active: true,
+  renewal_enabled: true,
   sort_order: 0,
   sync_contracts: false,
 });
@@ -67,6 +68,7 @@ function openCreate() {
     group_name: groupFilter.value === "__none__" ? "" : (groupFilter.value || ""),
     description: "",
     is_active: true,
+    renewal_enabled: true,
     sort_order: rows.value.length,
     sync_contracts: false,
   });
@@ -86,6 +88,7 @@ async function openEdit(row) {
         group_name: tag.group_name || "",
         description: tag.description || "",
         is_active: Boolean(tag.is_active),
+        renewal_enabled: tag.renewal_enabled !== 0 && tag.renewal_enabled !== false,
         sort_order: tag.sort_order || 0,
         sync_contracts: false,
       });
@@ -109,6 +112,7 @@ async function save() {
       group_name: (form.group_name || "").trim(),
       description: form.description,
       is_active: form.is_active,
+      renewal_enabled: form.renewal_enabled,
       sort_order: Number(form.sort_order) || 0,
       sync_contracts: form.sync_contracts,
     };
@@ -203,7 +207,7 @@ async function confirmDelete() {
     <div class="panel">
       <div class="panel-head">
         <span class="panel-title"><el-icon><PriceTag /></el-icon>标签列表</span>
-        <span class="tool-hint">标签分组取自「分组管理」中的分组，选择后可按合同分组联动展示对应标签</span>
+        <span class="tool-hint">标签分组取自「分组管理」中的分组；续签提醒按标签区分长期/年度合同与单次/一次性合同</span>
         <el-select
           v-model="groupFilter"
           clearable
@@ -231,6 +235,13 @@ async function confirmDelete() {
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="续签提醒" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.renewal_enabled ? 'warning' : 'info'" effect="plain">
+              {{ row.renewal_enabled ? "需续签" : "无需续签" }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="使用合同数" width="110" align="right">
@@ -275,6 +286,16 @@ async function confirmDelete() {
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选，方便识别用途" />
+        </el-form-item>
+        <el-form-item label="续签提醒">
+          <el-switch
+            v-model="form.renewal_enabled"
+            active-text="需要续签提醒（长期/年度合同）"
+            inactive-text="无需续签（单次/一次性合同）"
+          />
+          <div class="tool-hint" style="margin-top: 4px">
+            在线监测运维、固危废委托处理等每年续签的长期标签保持开启；单次设备维修、单次技术支持等一次性合同请关闭，标签视图将显示「无需续签」且不计入需续签统计。
+          </div>
         </el-form-item>
         <el-row :gutter="14">
           <el-col :xs="24" :sm="12">

@@ -76,9 +76,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.12.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.12.0`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.12.0 && git push origin v2.12.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.12.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.12.0` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.13.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.13.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.13.0 && git push origin v2.13.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.13.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.13.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -124,7 +124,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 | 我的待办 | `/approvals` | 审批通过/驳回/转交，勾选多条批量通过，待办红点与未读提醒 |
 | 通知中心 | `/notifications` | 审批完成通知、待办提醒、已读状态 |
 | 分组管理 | `/groups`、`/groups/summary` | 合同分组主数据；分组汇总（分组视图）入口仅在工作台提供，导航栏「分组与标签」只保留分组维护与标签管理；分组视图页提供「返回」按钮回到工作台（不再提供分组维护按钮） |
-| 标签视图 | `/tags/summary` | 按合同标签汇总可见合同：每个标签展示续签状态、合同总数 / 进行中 / 30 天内到期 / 外部合同 / 金额合计，另含「未打标签」行；**续签状态**按标签下最近到期的未终止合同自动判断（`已到期需续签` / `即将到期` / `有效` / `已续签` / `已换公司签订` / `续签办理中`），显示到期提示、最新合同编号与相对方；过期或 30 天内到期且具备续签权限时可点「续签」直达续期页；顶部展示启用标签数、合同总数、30 天内到期、需续签标签数、金额合计（均为去重口径）；点击行跳转合同台账并按该标签筛选（未打标签按 `tag=__none__` 筛选）；入口在工作台「标签视图」按钮，页面提供「返回」「刷新」 |
+| 标签视图 | `/tags/summary` | 按合同标签汇总可见合同：每个标签展示续签状态、合同总数 / 进行中 / 30 天内到期 / 外部合同 / 金额合计，另含「未打标签」行；**续签提醒开关**：标签主数据新增 `renewal_enabled`（默认开启），用于区分长期/年度合同与单次/一次性合同（如单次设备维修、单次技术支持）；关闭后标签视图显示「无需续签」、不计入需续签标签统计，工作台「标签合同到期提醒」也会忽略该标签；可在「标签维护」编辑弹窗设置，或由具备标签管理权限的用户在标签视图行尾「关闭提醒/开启提醒」快速切换（`POST /api/tags/:id/renewal`）；**续签状态**按标签下最近到期的未终止合同自动判断（`已到期需续签` / `即将到期` / `有效` / `已续签` / `已换公司签订` / `续签办理中` / `无需续签`），显示到期提示、最新合同编号与相对方；过期或 30 天内到期且具备续签权限时可点「续签」直达续期页；顶部展示启用标签数、合同总数、30 天内到期、需续签标签数、金额合计（均为去重口径）；点击行跳转合同台账并按该标签筛选（未打标签按 `tag=__none__` 筛选）；入口在工作台「标签视图」按钮，页面提供「返回」「刷新」 |
 | 相对方管理 | `/counterparties` | 客商档案、税号、开户行、联系人，自动回填模板变量 |
 | 模板管理 | `/templates` | 上传/替换/停用 DOCX、DOC、PDF 模板，识别字段与必填项；支持在线预览原始模板（排版引擎转 PDF，无 WPS/LibreOffice 时用内置渲染兜底），可新窗口打开或下载预览 PDF |
 | 模板制作说明 | `/templates/guide` | 占位符规范、动态表格、PDF 表单域、固定变量、常见问题 |
