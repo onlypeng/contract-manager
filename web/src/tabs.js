@@ -107,11 +107,28 @@ export function recordPageRoute(route) {
   const ctx = contextFor(pageOwnerKey(route));
   if (pageLayer(route) === "sub" && isNavPath(pageOwnerKey(route))) {
     if (!ctx.main) ctx.main = { path: pageOwnerKey(route), fullPath: pageOwnerKey(route), title: "" };
-    ctx.sub = snapshot(route);
+    const next = snapshot(route);
+    // Re-entering the exact same sub-page (e.g. returning to its tab after
+    // switching tabs) keeps the cached instance; navigating to a different
+    // sub-page (detail -> edit -> detail) creates a fresh instance.
+    const sameSub = Boolean(ctx.sub && ctx.sub.fullPath === next.fullPath);
+    ctx.sub = next;
+    if (!sameSub) ctx.subVersion += 1;
   } else {
     ctx.main = snapshot(route);
-    ctx.sub = null;
+    if (ctx.sub) {
+      ctx.sub = null;
+      // Force a fresh sub-page instance next time one is opened in this tab.
+      ctx.subVersion += 1;
+    }
   }
+}
+
+/** Route (sub-page if one is open in that tab, otherwise main page) to restore. */
+export function tabRestorePath(key) {
+  const ctx = contexts[key];
+  if (ctx?.sub?.fullPath) return ctx.sub.fullPath;
+  return "";
 }
 
 /** Bump the refresh key of the layer currently shown in this tab. */

@@ -8,7 +8,7 @@ import { todoBellTitle, todoPopupTitle, todoPopupMessage } from "../noticeText";
 import {
   useTabs, openTab, closeTab, closeOtherTabs, closeAllTabs,
   closeLeftTabs, closeRightTabs, tabOwnerPath, isNavPath, pageOwnerKey,
-  pageContext, recordPageRoute, refreshTabPage,
+  pageContext, recordPageRoute, refreshTabPage, tabRestorePath,
 } from "../tabs";
 
 const route = useRoute();
@@ -206,19 +206,26 @@ const subKey = computed(() =>
   `${activeContext.value.id || 0}:${activeContext.value.sub?.fullPath || ""}#${activeContext.value.subVersion}`
 );
 
-// ---- Per-tab scroll memory ------------------------------------------------
-// Page tabs keep their component instances alive; also remember where the
-// user was scrolled in each tab so returning restores the same viewport.
-const scrollByTab = new Map();
+// ---- Per-tab/per-layer scroll memory --------------------------------------
+// Page tabs keep their main & sub component instances alive; also remember
+// where the user was scrolled in each tab layer so returning restores the
+// same viewport (key: tab path for main layer, "tab::sub:fullPath" for sub).
+const scrollByKey = new Map();
 let scrollRaf = 0;
+
+const scrollKey = computed(() => {
+  const tab = activeTabKey.value;
+  if (!tab) return "";
+  const sub = subLocation.value;
+  return sub ? `${tab}::sub:${sub.fullPath}` : tab;
+});
 
 function rememberScroll() {
   if (scrollRaf) return;
   scrollRaf = window.requestAnimationFrame(() => {
     scrollRaf = 0;
-    if (!subLocation.value && activeTabKey.value) {
-      scrollByTab.set(activeTabKey.value, window.scrollY || 0);
-    }
+    const key = scrollKey.value;
+    if (key) scrollByKey.set(key, window.scrollY || 0);
   });
 }
 
@@ -230,11 +237,10 @@ onUnmounted(() => {
   if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
 });
 
-watch(activeTabKey, async (next) => {
+watch(scrollKey, async (next) => {
   if (!next) return;
   await nextTick();
-  if (subLocation.value) return;
-  const top = scrollByTab.get(next) || 0;
+  const top = scrollByKey.get(next) || 0;
   if (Math.abs((window.scrollY || 0) - top) > 1) {
     window.scrollTo({ top, left: 0 });
   }
@@ -245,8 +251,9 @@ watch(
   () => tabs.map((tab) => tab.key).join("|"),
   () => {
     const open = new Set(tabs.map((tab) => tab.key));
-    for (const key of scrollByTab.keys()) {
-      if (!open.has(key)) scrollByTab.delete(key);
+    for (const key of [...scrollByKey.keys()]) {
+      const tabKey = key.includes("::sub:") ? key.split("::sub:")[0] : key;
+      if (!open.has(tabKey)) scrollByKey.delete(key);
     }
   }
 );
@@ -266,15 +273,27 @@ function syncTab() {
 
 watch(() => route.fullPath, syncTab, { immediate: true });
 
+// Route to restore when activating a tab: the sub-page it was last showing
+// (e.g. contract detail) if any, otherwise its main page.
+function tabTarget(tab) {
+  if (!tab) return "/";
+  const subPath = tabRestorePath(tab.key);
+  return subPath || tab.fullPath || tab.path || "/";
+}
+
 function selectTab(tab) {
-  if (route.path === tab.key) return;
-  router.push(tab.fullPath || tab.path);
+  const active = activeTabKey.value === tab.key;
+  // Clicking the active tab returns to its main page (leaving a detail/editor);
+  // clicking another tab restores exactly where that tab was left.
+  const target = active ? (tab.fullPath || tab.path) : tabTarget(tab);
+  if (route.fullPath === target) return;
+  router.push(target);
 }
 
 function removeTab(tab) {
   const wasActive = activeTabKey.value === tab.key;
   const next = closeTab(tab.key);
-  if (wasActive && next) router.push(next.fullPath || next.path);
+  if (wasActive && next) router.push(tabTarget(next));
 }
 
 async function refreshTab(key) {
@@ -288,9 +307,7 @@ async function refreshTab(key) {
   }
   // Refreshing another tab: activate the page it was showing, then remount
   // just that layer — no full-page navigation, no other tab is reloaded.
-  const ctx = pageContext(key);
-  const target = ctx.sub || ctx.main || tab;
-  await router.push(target.fullPath || target.path || target);
+  await router.push(tabTarget(tab));
   refreshTabPage(key);
 }
 
@@ -303,16 +320,16 @@ function onTabCommand(command, key = activeTabKey.value || route.path) {
   } else if (command === "left" || command === "right") {
     const result = command === "left" ? closeLeftTabs(key) : closeRightTabs(key);
     if (result.removed.includes(current) && result.target) {
-      router.push(result.target.fullPath || result.target.path);
+      router.push(tabTarget(result.target));
     }
   } else if (command === "others") {
     const kept = closeOtherTabs(key);
     if (current !== key && kept) {
-      router.push(kept.fullPath || kept.path);
+      router.push(tabTarget(kept));
     }
   } else if (command === "all") {
     const home = closeAllTabs();
-    router.push(home.fullPath || "/");
+    router.push(tabTarget(home));
   }
 }
 
@@ -546,18 +563,23 @@ function runTabMenuCommand(command) {
       </div>
 
         <el-main class="app-main">
-          <div v-if="mainLocation" class="page page-main">
-            <router-view v-slot="{ Component }" :route="mainLocation">
+          <div v-show="mainLocation" class="page page-main">
+            <router-view v-slot="{ Component }" :route="mainLocation || route">
               <!-- Keep each tab's main page instance alive so filters, pagination,
                    scroll and in-page selection survive switching between tabs. -->
               <keep-alive :max="24">
-                <component :is="Component" :key="mainKey" v-show="!subLocation" />
+                <component v-if="mainLocation" :is="Component" :key="mainKey" v-show="!subLocation" />
               </keep-alive>
             </router-view>
           </div>
-          <div v-if="subLocation" class="page page-sub">
-            <router-view v-slot="{ Component }" :route="subLocation">
-              <component :is="Component" :key="subKey" />
+          <div v-show="subLocation" class="page page-sub">
+            <router-view v-slot="{ Component }" :route="subLocation || mainLocation || route">
+              <!-- Sub-pages (contract detail / editor …) are also cached per tab
+                   context so switching tabs and returning restores the same
+                   sub-page and its internal state. -->
+              <keep-alive :max="24">
+                <component v-if="subLocation" :is="Component" :key="subKey" />
+              </keep-alive>
             </router-view>
           </div>
         </el-main>
