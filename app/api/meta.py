@@ -11,6 +11,7 @@ from ..tags import tag_options
 from ..version import APP_VERSION
 from ..notifications import notify_count, todo_unread_count
 from ..permission_catalog import PERMISSION_GROUPS, user_permission_keys
+from ..system_config import table_page_size_config
 from ._helpers import api_bp, api_login_required, ok, resolve_user
 
 ROLE_LABELS = {
@@ -167,6 +168,7 @@ def bootstrap():
         "tags": tag_options(db, include_inactive=True),
         "attachment_rules": attachment_limits(db),
         "sealed_scan_rules": sealed_scan_limits(db),
+        "table_paging": table_page_size_config(db),
         "groups": [
             {
                 "id": row["id"],

@@ -78,6 +78,55 @@ r = client.get("/api/admin/logs?page_size=9999", headers=H)
 d = jr(r).get("data") or {}
 check("logs page_size clamped", r.status_code == 200 and d.get("page_size") == 200, str(d.get("page_size")))
 
+# ---- bootstrap 表格分页条数来自系统配置字典 ----
+r = client.get("/api/meta/bootstrap", headers=H)
+boot = jr(r).get("data") or {}
+paging = boot.get("table_paging") or {}
+check("bootstrap table_paging defaults",
+      paging.get("page_sizes") == [10, 20, 50, 100] and paging.get("default_page_size") == 20,
+      str(paging))
+
+r = client.get("/api/dictionaries", headers=H)
+dict_data = jr(r).get("data") or {}
+entries = (dict_data.get("grouped") or {}).get("system_config", [])
+options_entry = next((e for e in entries if e.get("value") == "table_page_size_options"), None)
+default_entry = next((e for e in entries if e.get("value") == "table_default_page_size"), None)
+check("system_config has table page size entries", bool(options_entry and default_entry),
+      str([e.get("value") for e in entries]))
+
+if options_entry and default_entry:
+    def update_entry(entry_id, label, remark):
+        return client.put(
+            f"/api/dictionaries/entries/{entry_id}",
+            headers=H,
+            json={"label": label, "sort_order": 0, "is_active": True, "remark": remark},
+        )
+
+    r1 = update_entry(options_entry["id"], options_entry.get("label") or "表格每页条数选项", "5, 10, 25")
+    r2 = update_entry(default_entry["id"], default_entry.get("label") or "表格默认每页条数", "10")
+    check("dictionary entry update ok", r1.status_code == 200 and r2.status_code == 200,
+          f"{r1.status_code}/{r2.status_code}")
+
+    r = client.get("/api/meta/bootstrap", headers=H)
+    paging = (jr(r).get("data") or {}).get("table_paging") or {}
+    check("bootstrap follows dictionary page sizes",
+          paging.get("page_sizes") == [5, 10, 25] and paging.get("default_page_size") == 10,
+          str(paging))
+
+    # 默认值不在选项内时回退到最小选项
+    update_entry(default_entry["id"], default_entry.get("label") or "表格默认每页条数", "30")
+    r = client.get("/api/meta/bootstrap", headers=H)
+    paging = (jr(r).get("data") or {}).get("table_paging") or {}
+    check("default page size not in options falls back to smallest",
+          paging.get("default_page_size") == 5, str(paging))
+
+    # 非法选项回退内置默认
+    update_entry(options_entry["id"], options_entry.get("label") or "表格每页条数选项", "abc,0,-3")
+    r = client.get("/api/meta/bootstrap", headers=H)
+    paging = (jr(r).get("data") or {}).get("table_paging") or {}
+    check("malformed options fall back to defaults",
+          paging.get("page_sizes") == [10, 20, 50, 100], str(paging))
+
 print("=" * 70)
 print(f"RESULT: {len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:

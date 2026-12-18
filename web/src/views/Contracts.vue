@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, session } from "../api";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
+import { useTablePagingConfig } from "../tablePaging";
 
 const router = useRouter();
 const route = useRoute();
@@ -13,7 +14,8 @@ const rows = ref([]);
 const total = ref(0);
 const totalPages = ref(1);
 const page = ref(1);
-const pageSize = ref(20);
+const { pageSizes, defaultPageSize } = useTablePagingConfig();
+const pageSize = ref(defaultPageSize.value);
 const filterOpen = ref(false);
 
 // Batch import state
@@ -405,6 +407,7 @@ watch(
         :data="rows"
         :loading="loading"
         :total="total"
+        :page-sizes="pageSizes"
         stripe
         @change="reload"
         @row-dblclick="(row) => router.push(`/contracts/${row.id}`)"

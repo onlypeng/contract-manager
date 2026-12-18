@@ -3,11 +3,13 @@ import { reactive, ref } from "vue";
 import { api } from "../api";
 import { useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
+import { useTablePagingConfig } from "../tablePaging";
 
 const rows = ref([]);
 const total = ref(0);
 const page = ref(1);
-const pageSize = ref(50);
+const { pageSizes, defaultPageSize } = useTablePagingConfig();
+const pageSize = ref(defaultPageSize.value);
 const totalPages = ref(1);
 const operators = ref([]);
 const actions = ref([]);
@@ -94,6 +96,7 @@ function changePage(value) {
         :data="rows"
         :loading="loading"
         :total="total"
+        :page-sizes="pageSizes"
         size="small"
         empty-text="暂无日志"
         @change="reload"

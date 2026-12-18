@@ -1,9 +1,52 @@
 <script setup>
-import { computed, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, session } from "../api";
+import { api, loadBootstrap, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
+
+// 字典类型列表：高度限制为屏幕剩余高度，超出时内部出现纵向滚动条
+const pageRootRef = ref(null);
+const dictSideRef = ref(null);
+const sideHeight = ref(null);
+let sideRaf = 0;
+
+function measureSide() {
+  if (window.innerWidth <= 992) {
+    if (sideHeight.value !== null) sideHeight.value = null;
+    return;
+  }
+  const el = dictSideRef.value;
+  if (!el || !el.offsetParent) return;
+  const rect = el.getBoundingClientRect();
+  const next = Math.max(260, Math.floor(window.innerHeight - rect.top - 16));
+  if (sideHeight.value !== next) sideHeight.value = next;
+}
+
+function scheduleSideMeasure() {
+  if (sideRaf) cancelAnimationFrame(sideRaf);
+  sideRaf = requestAnimationFrame(() => {
+    sideRaf = 0;
+    measureSide();
+  });
+}
+
+let sideObserver = null;
+onMounted(async () => {
+  await nextTick();
+  scheduleSideMeasure();
+  window.addEventListener("resize", scheduleSideMeasure);
+  if (typeof ResizeObserver !== "undefined") {
+    sideObserver = new ResizeObserver(scheduleSideMeasure);
+    if (pageRootRef.value) sideObserver.observe(pageRootRef.value);
+    if (dictSideRef.value) sideObserver.observe(dictSideRef.value);
+  }
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", scheduleSideMeasure);
+  sideObserver?.disconnect();
+  if (sideRaf) cancelAnimationFrame(sideRaf);
+});
 
 const perms = computed(() => session.meta?.permissions || {});
 const { isBusy, run: runRow } = useRowBusy();
@@ -61,6 +104,11 @@ const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) 
     selectedCode.value = types.value[0]?.code || "";
   }
 });
+
+// 列表加载完成或筛选变化后，重新计算侧栏可用高度
+watch([loading, keyword, sideHeight], () => nextTick(scheduleSideMeasure), { flush: "post" });
+
+// 列表加载完成或筛选变化后，重新计算侧栏可用高度
 
 function selectType(code) {
   selectedCode.value = code;
@@ -180,6 +228,7 @@ async function saveEntry() {
     ElMessage.success(response.message);
     entryOpen.value = false;
     refresh();
+    if (entryForm.type_code === "system_config") loadBootstrap(true);
   } catch (error) {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
@@ -194,6 +243,7 @@ async function toggleEntry(entry) {
       entry.is_active = response.data?.is_active ?? !entry.is_active;
       ElMessage.success(response.message);
       refresh();
+      if (entry.type_code === "system_config") loadBootstrap(true);
     } catch (error) {
       ElMessage.error(error.message);
     }
@@ -219,6 +269,7 @@ async function deleteEntry(entry) {
         grouped.value[code] = grouped.value[code].filter((item) => item.id !== entry.id);
       }
       refresh();
+      if (entry.type_code === "system_config") loadBootstrap(true);
     } catch (error) {
       ElMessage.error(error.message);
     }
@@ -227,7 +278,7 @@ async function deleteEntry(entry) {
 </script>
 
 <template>
-  <div>
+  <div ref="pageRootRef">
     <div class="page-heading">
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
@@ -260,7 +311,7 @@ async function deleteEntry(entry) {
 
     <div class="dict-layout">
       <!-- 左：类型列表 -->
-      <div class="panel dict-side">
+      <div ref="dictSideRef" class="panel dict-side" :style="sideHeight ? { height: sideHeight + 'px' } : {}">
         <div class="dict-side-head">
           <span class="panel-title">字典类型</span>
           <span class="tool-hint">{{ filteredTypes.length }} 个</span>
@@ -324,7 +375,7 @@ async function deleteEntry(entry) {
             <span>共 {{ currentType.entry_count }} 个选项，{{ currentType.active_count || 0 }} 个启用</span>
           </div>
           <div v-if="isSystemConfig" class="inline-note" style="margin: 0 16px 12px">
-            系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）。
+            系统配置为单项值参数：点击「编辑」修改「配置值」并保存即生效。附件数量与附件大小限制作用于普通附件上传；合同大小上限为单份合同全部文件合计大小（MB）；合同数量上限为系统内合同总数上限（0 表示不限制）；「表格每页条数选项」为各列表分页的每页条数可选值（英文逗号分隔，如 10,20,50,100），「表格默认每页条数」为默认值（须为选项中的值）。
           </div>
 
           <DataTable ref="tableRef" :data="currentEntries" :loading="loading" size="small" empty-text="该类型暂无选项">
@@ -447,7 +498,12 @@ async function deleteEntry(entry) {
   gap: 14px;
   align-items: start;
 }
-.dict-side { display: flex; flex-direction: column; }
+.dict-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
 .dict-side-head {
   display: flex;
   align-items: center;
@@ -461,9 +517,20 @@ async function deleteEntry(entry) {
   flex-direction: column;
   gap: 4px;
   padding: 0 10px 12px;
-  max-height: 560px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.5) transparent;
 }
+.dict-type-list::-webkit-scrollbar { width: 8px; }
+.dict-type-list::-webkit-scrollbar-track { background: transparent; }
+.dict-type-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 4px;
+}
+.dict-type-list::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.6); }
 .dict-type-item {
   display: flex;
   flex-direction: column;
