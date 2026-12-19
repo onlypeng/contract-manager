@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
-import { isPositiveAmount, firstFieldError } from "../validators";
+import { isPositiveAmount, isNonNegativeAmount, firstFieldError } from "../validators";
 
 const props = defineProps({
   renew: { type: Boolean, default: false },
@@ -200,8 +200,8 @@ async function submit() {
         ElMessage.warning(`处理费用第 ${i + 1} 项请选择处理项目。`);
         return;
       }
-      if (!isPositiveAmount(row.unit_price)) {
-        ElMessage.warning(`处理费用第 ${i + 1} 项的单价必须大于 0。`);
+      if (!isNonNegativeAmount(row.unit_price)) {
+        ElMessage.warning(`处理费用第 ${i + 1} 项的单价必须是数字（可为 0，最多两位小数）。`);
         return;
       }
     }

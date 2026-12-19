@@ -76,8 +76,9 @@ def _parse_fee_items(raw_items, errors):
     """Normalise a list of processing-fee rows shared by every form.
 
     Each row is ``{item_name, unit_price, price_unit}``. ``item_name`` comes
-    from a tag (free text is tolerated for legacy rows); ``unit_price`` must be
-    a positive decimal; ``price_unit`` is short text such as 吨 / 立方米.
+    from a tag (free text is tolerated for legacy rows); ``unit_price`` is
+    required and must be a non-negative decimal (0 is allowed); ``price_unit``
+    is short text such as 吨 / 立方米.
     Returns a clean list of dicts. Invalid rows are skipped with an error.
     """
     if raw_items is None:
@@ -104,10 +105,14 @@ def _parse_fee_items(raw_items, errors):
         if len(item_name) > 60:
             errors.append(f"处理费用第 {index} 行项目名称过长。")
             continue
+        raw_price = raw.get("unit_price")
+        raw_price_text = "" if raw_price is None else str(raw_price).strip()
+        if not raw_price_text:
+            errors.append(f"处理费用第 {index} 行单价必须填写。")
+            continue
         row_errors = []
         unit_price = parse_amount(
-            raw.get("unit_price"), row_errors, label=f"处理费用第 {index} 行单价",
-            positive=True,
+            raw_price_text, row_errors, label=f"处理费用第 {index} 行单价",
         )
         if row_errors:
             errors.extend(row_errors)

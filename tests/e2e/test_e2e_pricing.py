@@ -116,10 +116,32 @@ bad = client.post("/api/contracts", headers=H,
                         "fee_items": fee_rows})
 check("unit_price rejects non-empty amount", bad.status_code == 422,
       f"{bad.status_code} {str(jr(bad))[:200]}")
+# ---- 校验：处理费单价允许为 0（非负），负数/空值拒绝 ----
+r = client.post("/api/contracts", headers=H,
+                json={**base, "title": "零单价处理费合同", "pricing_type": "unit_price",
+                      "amount": "",
+                      "fee_items": [
+                          {"item_name": "污泥", "unit_price": "0", "price_unit": "吨"},
+                          {"item_name": "废渣", "unit_price": "0.00"},
+                      ]})
+cid_zero = (jr(r).get("data") or {}).get("id")
+check("unit_price accepts zero unit price", r.status_code in (200, 201) and bool(cid_zero),
+      f"{r.status_code} {str(jr(r))[:200]}")
+if cid_zero:
+    detail_zero = (jr(client.get(f"/api/contracts/{cid_zero}", headers=H)).get("data") or {})
+    zero_items = detail_zero.get("fee_items") or []
+    check("zero unit price persisted",
+          len(zero_items) == 2 and all(float(item["unit_price"]) == 0 for item in zero_items),
+          str(zero_items))
 bad = client.post("/api/contracts", headers=H,
                   json={**base, "pricing_type": "unit_price", "amount": "",
-                        "fee_items": [{"item_name": "污泥", "unit_price": "0"}]})
-check("unit_price rejects zero unit price", bad.status_code == 422,
+                        "fee_items": [{"item_name": "污泥", "unit_price": "-1"}]})
+check("unit_price rejects negative unit price", bad.status_code == 422,
+      f"{bad.status_code} {str(jr(bad))[:200]}")
+bad = client.post("/api/contracts", headers=H,
+                  json={**base, "pricing_type": "unit_price", "amount": "",
+                        "fee_items": [{"item_name": "污泥", "unit_price": ""}]})
+check("unit_price rejects empty unit price", bad.status_code == 422,
       f"{bad.status_code} {str(jr(bad))[:200]}")
 
 # ---- 校验：付款+按量金额与明细都要 ----

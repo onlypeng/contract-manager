@@ -5,7 +5,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
-import { isPositiveAmount, firstFieldError } from "../validators";
+import { isPositiveAmount, isNonNegativeAmount, firstFieldError } from "../validators";
 import { amountToChinese } from "../moneyText";
 import DataTable from "../components/DataTable.vue";
 
@@ -867,8 +867,8 @@ async function submit(mode = "draft") {
         ElMessage.warning(`处理费用第 ${i + 1} 项请选择处理项目。`);
         return;
       }
-      if (!isPositiveAmount(row.unit_price)) {
-        ElMessage.warning(`处理费用第 ${i + 1} 项的单价必须大于 0。`);
+      if (!isNonNegativeAmount(row.unit_price)) {
+        ElMessage.warning(`处理费用第 ${i + 1} 项的单价必须是数字（可为 0，最多两位小数）。`);
         return;
       }
     }
