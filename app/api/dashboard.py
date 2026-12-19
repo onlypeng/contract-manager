@@ -273,8 +273,14 @@ def dashboard_stats():
                    COALESCE(TRIM(f.price_unit), '') AS price_unit,
                    COUNT(DISTINCT f.contract_id) AS contract_count,
                    COUNT(*) AS item_count,
-                   MIN(f.unit_price) AS min_price,
-                   MAX(f.unit_price) AS max_price
+                   SUM(CASE WHEN COALESCE(f.pricing_basis, 'fixed') = 'fixed'
+                            THEN 1 ELSE 0 END) AS fixed_count,
+                   SUM(CASE WHEN COALESCE(f.pricing_basis, 'fixed') = 'market'
+                            THEN 1 ELSE 0 END) AS market_count,
+                   MIN(CASE WHEN COALESCE(f.pricing_basis, 'fixed') = 'fixed'
+                            THEN f.unit_price END) AS min_price,
+                   MAX(CASE WHEN COALESCE(f.pricing_basis, 'fixed') = 'fixed'
+                            THEN f.unit_price END) AS max_price
               FROM contract_fee_item f
               JOIN contract c ON c.id = f.contract_id
              WHERE ({scope_sql})

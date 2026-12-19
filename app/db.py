@@ -144,8 +144,10 @@ CREATE TABLE IF NOT EXISTS contract_fee_item (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   contract_id INTEGER NOT NULL,
   item_name TEXT NOT NULL,        -- 处理项目（标签名）
-  unit_price REAL NOT NULL,       -- 单价
+  unit_price REAL NOT NULL DEFAULT 0,  -- 固定单价（按量计费依据=market 时存 0，不参与价格统计）
   price_unit TEXT,                -- 计价单位，如 吨 / 立方米
+  pricing_basis TEXT NOT NULL DEFAULT 'fixed', -- 计价依据：fixed 固定单价 / market 交易时市场行情价（字典）
+  price_note TEXT,                -- 市场行情价参考说明，如「按交易当日市场行情价」
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -489,6 +491,10 @@ DEFAULT_DICTIONARIES = (
         ("fixed_total", "付款", 1),
         ("unit_price", "按量计费", 0),
         ("mixed", "付款+按量", 0),
+    )),
+    ("fee_pricing_basis", "处理费计价依据", "按量计费处理费的定价方式：固定单价 / 交易时市场行情价", 26, (
+        ("fixed", "固定单价", 1),
+        ("market", "交易时市场行情价", 0),
     )),
     ("gender", "性别", "用户档案中的性别选项", 30, (
         ("male", "男", 1),
@@ -1034,6 +1040,20 @@ def init_db(app=None):
         for legacy_col in ("unit_price", "price_unit"):
             if legacy_col in columns:
                 conn.execute(f"ALTER TABLE contract DROP COLUMN {legacy_col}")
+
+        # v2.24.0: 处理费明细支持「固定单价 / 交易时市场行情价」两种计价依据。
+        fee_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(contract_fee_item)"
+        )}
+        if "pricing_basis" not in fee_cols:
+            conn.execute(
+                "ALTER TABLE contract_fee_item ADD COLUMN pricing_basis "
+                "TEXT NOT NULL DEFAULT 'fixed'"
+            )
+        if "price_note" not in fee_cols:
+            conn.execute(
+                "ALTER TABLE contract_fee_item ADD COLUMN price_note TEXT"
+            )
         for table in ("user", "contract"):
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "department_id" not in cols:

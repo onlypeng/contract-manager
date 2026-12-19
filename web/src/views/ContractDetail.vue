@@ -98,6 +98,15 @@ const pricingLabel = computed(() => {
   return (session.meta?.dicts?.pricing_type || []).find((p) => p.value === code)?.label || "付款";
 });
 const feeItems = computed(() => detail.value?.fee_items || []);
+function isMarketFee(row) {
+  return (row?.pricing_basis || "fixed") === "market";
+}
+function feeBasisLabel(row) {
+  const code = row?.pricing_basis || "fixed";
+  const found = (session.meta?.dicts?.fee_pricing_basis || []).find((b) => b.value === code);
+  if (found) return found.label;
+  return code === "market" ? "交易时市场行情价" : "固定单价";
+}
 const statusTag = {
   draft: "info",
   approving: "warning",
@@ -919,16 +928,32 @@ useDataRefresh(() => {
                 <div v-if="feeItems.length" class="fee-detail-block">
                   <div class="section-title" style="margin-top: 18px">
                     处理费用明细
-                    <span class="tool-hint">（单价仅供商务参考，不计入金额统计）</span>
+                    <span class="tool-hint">（固定单价或交易时市场行情价，均仅供商务参考，不计入金额统计）</span>
                   </div>
                   <el-table :data="feeItems" border size="small">
                     <el-table-column type="index" label="#" width="50" />
                     <el-table-column prop="item_name" label="处理项目" />
-                    <el-table-column label="单价" align="right">
-                      <template #default="{ row }">¥{{ Number(row.unit_price).toFixed(2) }}</template>
+                    <el-table-column label="计价依据" width="150">
+                      <template #default="{ row }">
+                        <el-tag size="small" :type="isMarketFee(row) ? 'warning' : 'info'" effect="plain">
+                          {{ feeBasisLabel(row) }}
+                        </el-tag>
+                      </template>
                     </el-table-column>
-                    <el-table-column prop="price_unit" label="计价单位">
+                    <el-table-column label="单价" align="right">
+                      <template #default="{ row }">
+                        <span v-if="isMarketFee(row)" class="tool-hint">按交易时市场行情价</span>
+                        <span v-else>¥{{ Number(row.unit_price).toFixed(2) }}</span>
+                      </template>
+                    </el-table-column>
+                    <el-table-column prop="price_unit" label="计价单位" width="110">
                       <template #default="{ row }">{{ row.price_unit || "-" }}</template>
+                    </el-table-column>
+                    <el-table-column label="说明" min-width="180">
+                      <template #default="{ row }">
+                        <span v-if="row.price_note">{{ row.price_note }}</span>
+                        <span v-else class="tool-hint">{{ isMarketFee(row) ? "随交易时市场行情确定" : "-" }}</span>
+                      </template>
                     </el-table-column>
                   </el-table>
                 </div>

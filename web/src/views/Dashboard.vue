@@ -117,11 +117,19 @@ const statusTagType = {
   terminated: "danger",
 };
 function feeRange(p) {
-  const min = Number(p.min_price || 0);
-  const max = Number(p.max_price || 0);
   const unit = p.price_unit ? `/${p.price_unit}` : "";
-  const fmt = (n) => `¥${n.toFixed(2)}`;
-  return min === max ? `${fmt(min)}${unit}` : `${fmt(min)}–${fmt(max)}${unit}`;
+  const hasFixed = p.min_price != null && Number(p.fixed_count ?? 1) > 0;
+  const hasMarket = Number(p.market_count || 0) > 0;
+  const fmt = (n) => `¥${Number(n).toFixed(2)}`;
+  let fixedText = "";
+  if (hasFixed) {
+    const min = Number(p.min_price || 0);
+    const max = Number(p.max_price || 0);
+    fixedText = min === max ? `${fmt(min)}${unit}` : `${fmt(min)}–${fmt(max)}${unit}`;
+  }
+  if (hasFixed && hasMarket) return `${fixedText} · 市场价`;
+  if (hasMarket) return `市场行情价${unit}`;
+  return fixedText || "—";
 }
 function money(n) {
   const v = Number(n || 0);

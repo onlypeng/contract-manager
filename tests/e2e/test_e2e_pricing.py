@@ -9,6 +9,7 @@
 - 台账返回 pricing_type、导出列不崩溃、含明细摘要
 - 正文：计价方式显示字典 label；合同金额大写仍基于金额字段
 """
+import io
 import json
 import os
 import tempfile
@@ -242,9 +243,134 @@ with app.app_context():
     check("单价 var no longer rendered", "单价" not in merged,
           str(merged.get("单价")))
 
+# ---- 处理费计价依据：固定单价 / 交易时市场行情价 ----
+boot = jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {}
+basis_dict = (boot.get("dicts") or {}).get("fee_pricing_basis") or []
+check("fee_pricing_basis dictionary exposed",
+      {b.get("value") for b in basis_dict} == {"fixed", "market"}
+      and any(b.get("value") == "fixed" and b.get("is_default") for b in basis_dict),
+      str([(b.get("value"), b.get("label")) for b in basis_dict]))
+
+market_base = {
+    "title": "市场行情价处理合同",
+    "contract_type": "危废处置合同",
+    "counterparty": "行情测试相对方",
+    "currency": "CNY",
+    "signed_date": "2026-01-01",
+    "end_date": "2026-12-31",
+}
+r = client.post("/api/contracts", headers=H, json={
+    **market_base,
+    "pricing_type": "unit_price",
+    "amount": "",
+    "fee_items": [
+        {"item_name": "行情测试项", "pricing_basis": "market",
+         "price_unit": "桶", "price_note": "按交易当日市场行情价"},
+        {"item_name": "固定项", "pricing_basis": "fixed",
+         "unit_price": "800", "price_unit": "吨"},
+    ],
+})
+mid = (jr(r).get("data") or {}).get("id")
+check("create contract with market-priced fee item",
+      r.status_code in (200, 201) and bool(mid), f"{r.status_code} {str(jr(r))[:240]}")
+if mid:
+    d = jr(client.get(f"/api/contracts/{mid}", headers=H)).get("data") or {}
+    items = d.get("fee_items") or []
+    market_row = next((x for x in items if x.get("item_name") == "行情测试项"), {})
+    fixed_row = next((x for x in items if x.get("item_name") == "固定项"), {})
+    check("market fee row keeps basis/note and zero unit_price",
+          market_row.get("pricing_basis") == "market"
+          and market_row.get("price_note") == "按交易当日市场行情价"
+          and float(market_row.get("unit_price") or 0) == 0.0
+          and market_row.get("price_unit") == "桶",
+          str(market_row))
+    check("fixed fee row keeps fixed basis and price",
+          fixed_row.get("pricing_basis") == "fixed"
+          and float(fixed_row.get("unit_price") or 0) == 800.0,
+          str(fixed_row))
+
+r = client.post("/api/contracts", headers=H, json={
+    **market_base, "title": "未知计价依据合同", "pricing_type": "unit_price",
+    "amount": "", "fee_items": [{"item_name": "污泥", "pricing_basis": "guess"}],
+})
+check("unknown pricing basis rejected", r.status_code == 422, str(jr(r))[:200])
+
+r = client.post("/api/contracts", headers=H, json={
+    **market_base, "title": "行情说明超长合同", "pricing_type": "unit_price",
+    "amount": "",
+    "fee_items": [{"item_name": "污泥", "pricing_basis": "market",
+                   "price_note": "x" * 201}],
+})
+check("overlong market price note rejected", r.status_code == 422, str(jr(r))[:200])
+
+r = client.post("/api/contracts", headers=H, json={
+    **market_base, "title": "固定单价缺价合同", "pricing_type": "unit_price",
+    "amount": "",
+    "fee_items": [{"item_name": "污泥", "pricing_basis": "fixed", "unit_price": ""}],
+})
+check("fixed basis still requires unit price", r.status_code == 422, str(jr(r))[:200])
+
+# 工作台处理费项目聚合：区分固定价与市场价
+stats = jr(client.get("/api/dashboard/stats", headers=H)).get("data") or {}
+projects = stats.get("fee_projects") or []
+market_proj = next(
+    (p for p in projects if p.get("item_name") == "行情测试项" and p.get("price_unit") == "桶"),
+    None,
+)
+check("dashboard fee projects separates market pricing",
+      market_proj is not None
+      and int(market_proj.get("market_count") or 0) >= 1
+      and int(market_proj.get("fixed_count") or 0) == 0
+      and market_proj.get("min_price") is None,
+      str(market_proj))
+
+# 正文表格变量包含计价方式/说明
+from app.api.contracts import _resolve_template_values  # noqa: E402
+with app.app_context():
+    db = _get_db()
+    resolved = _resolve_template_values(
+        db,
+        {
+            "title": "行情",
+            "pricing_type": "unit_price",
+            "fee_items": [
+                {"item_name": "行情测试项", "unit_price": 0, "price_unit": "桶",
+                 "pricing_basis": "market", "price_note": "按交易当日市场行情价"},
+                {"item_name": "固定项", "unit_price": 800, "price_unit": "吨",
+                 "pricing_basis": "fixed", "price_note": None},
+            ],
+        },
+        json.dumps({}, ensure_ascii=False),
+    )
+    fee_table = resolved.get("处理费用") or []
+    check("template fee table carries basis and market label",
+          len(fee_table) == 2
+          and fee_table[0].get("计价方式") == "交易时市场行情价"
+          and fee_table[0].get("单价") == "市场行情价"
+          and fee_table[0].get("说明") == "按交易当日市场行情价"
+          and fee_table[1].get("计价方式") == "固定单价"
+          and fee_table[1].get("单价") == 800,
+          str(fee_table))
+
 # ---- 导出列不崩溃 ----
 r = client.get("/api/contracts/export", headers=H)
 check("export succeeds with fee summary column", r.status_code == 200, str(r.status_code))
+if r.status_code == 200:
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(r.data))
+    sheet = wb.active
+    headers_row = [cell.value for cell in sheet[1]]
+    fee_col = headers_row.index("处理费用明细") + 1 if "处理费用明细" in headers_row else None
+    exported_text = ""
+    if fee_col:
+        exported_text = "；".join(
+            str(sheet.cell(row=i, column=fee_col).value or "")
+            for i in range(2, sheet.max_row + 1)
+            if sheet.cell(row=i, column=2).value == "市场行情价处理合同"
+        )
+    check("export shows market-priced fee summary",
+          "市场行情价" in exported_text and "按交易当日市场行情价" in exported_text,
+          exported_text[:200])
 
 print("=" * 70)
 print(f"RESULT: {len(PASS)} passed, {len(FAIL)} failed")

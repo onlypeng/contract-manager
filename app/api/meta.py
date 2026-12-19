@@ -158,6 +158,9 @@ def bootstrap():
             "contract_type": dict_options(db, "contract_type", include_inactive=True),
             "currency": dict_options(db, "currency", include_inactive=True),
             "pricing_type": dict_options(db, "pricing_type", include_inactive=True),
+            "fee_pricing_basis": dict_options(
+                db, "fee_pricing_basis", include_inactive=True
+            ),
             "gender": dict_options(db, "gender"),
             "counterparty_category": dict_options(
                 db, "counterparty_category", include_inactive=True

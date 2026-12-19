@@ -72,13 +72,19 @@ def _form(payload):
     }
 
 
-def _parse_fee_items(raw_items, errors):
+def _parse_fee_items(raw_items, errors, db=None):
     """Normalise a list of processing-fee rows shared by every form.
 
-    Each row is ``{item_name, unit_price, price_unit}``. ``item_name`` comes
-    from a tag (free text is tolerated for legacy rows); ``unit_price`` is
-    required and must be a non-negative decimal (0 is allowed); ``price_unit``
-    is short text such as 吨 / 立方米.
+    Each row is ``{item_name, pricing_basis, unit_price, price_unit,
+    price_note}``. ``item_name`` comes from a tag (free text is tolerated for
+    legacy rows); ``pricing_basis`` comes from the ``fee_pricing_basis``
+    dictionary (default ``fixed``):
+
+    * ``fixed`` 固定单价: ``unit_price`` required and a non-negative decimal
+      (0 is allowed);
+    * ``market`` 交易时市场行情价: ``unit_price`` is omitted/ignored (stored as 0)
+      and ``price_note`` may describe the reference (e.g. 交易当日市场行情价).
+
     Returns a clean list of dicts. Invalid rows are skipped with an error.
     """
     if raw_items is None:
@@ -93,6 +99,18 @@ def _parse_fee_items(raw_items, errors):
         errors.append("处理费用明细格式不正确。")
         return []
 
+    allowed_basis = {"fixed", "market"}
+    default_basis = "fixed"
+    if db is not None:
+        from ..dictionaries import active_dict_values, dict_default
+
+        allowed_basis = active_dict_values(db, "fee_pricing_basis") or allowed_basis
+        default_basis = dict_default(db, "fee_pricing_basis", "fixed")
+        if default_basis not in allowed_basis:
+            default_basis = "fixed" if "fixed" in allowed_basis else next(
+                iter(sorted(allowed_basis)), "fixed"
+            )
+
     clean = []
     for index, raw in enumerate(raw_items, start=1):
         if not isinstance(raw, dict):
@@ -105,6 +123,34 @@ def _parse_fee_items(raw_items, errors):
         if len(item_name) > 60:
             errors.append(f"处理费用第 {index} 行项目名称过长。")
             continue
+
+        basis = str(raw.get("pricing_basis") or "").strip() or default_basis
+        if basis not in allowed_basis:
+            errors.append(
+                f"处理费用第 {index} 行计价依据不在启用字典中，请从下拉框选择。"
+            )
+            basis = default_basis
+
+        price_unit = str(raw.get("price_unit") or "").strip()
+        if len(price_unit) > 20:
+            errors.append(f"处理费用第 {index} 行计价单位不能超过 20 个字符。")
+            price_unit = price_unit[:20]
+
+        if basis == "market":
+            price_note = str(raw.get("price_note") or "").strip()
+            if len(price_note) > 200:
+                errors.append(f"处理费用第 {index} 行行情说明不能超过 200 个字符。")
+                price_note = price_note[:200]
+            clean.append({
+                "item_name": item_name,
+                "pricing_basis": basis,
+                "unit_price": 0.0,
+                "price_unit": price_unit or None,
+                "price_note": price_note or None,
+                "sort_order": len(clean),
+            })
+            continue
+
         raw_price = raw.get("unit_price")
         raw_price_text = "" if raw_price is None else str(raw_price).strip()
         if not raw_price_text:
@@ -117,14 +163,12 @@ def _parse_fee_items(raw_items, errors):
         if row_errors:
             errors.extend(row_errors)
             continue
-        price_unit = str(raw.get("price_unit") or "").strip()
-        if len(price_unit) > 20:
-            errors.append(f"处理费用第 {index} 行计价单位不能超过 20 个字符。")
-            price_unit = price_unit[:20]
         clean.append({
             "item_name": item_name,
+            "pricing_basis": basis,
             "unit_price": unit_price,
             "price_unit": price_unit or None,
+            "price_note": None,
             "sort_order": len(clean),
         })
     return clean
@@ -155,7 +199,7 @@ def _validate_pricing(db, form, errors, current=None, fee_items=None):
         errors.append("计价方式不在启用字典中，请从下拉框选择。")
         raw_type = default if default in allowed else "fixed_total"
 
-    rows = _parse_fee_items(fee_items, errors)
+    rows = _parse_fee_items(fee_items, errors, db=db)
     amount = parse_amount(form.get("amount", ""), errors)
 
     if raw_type == "unit_price":
@@ -180,11 +224,17 @@ def _validate_pricing(db, form, errors, current=None, fee_items=None):
 def _load_fee_items(db, contract_id):
     """Return the processing-fee rows for a contract as plain dicts."""
     rows = db.execute(
-        "SELECT item_name, unit_price, price_unit, sort_order "
+        "SELECT item_name, unit_price, price_unit, pricing_basis, price_note, "
+        "sort_order "
         "FROM contract_fee_item WHERE contract_id = ? ORDER BY sort_order, id",
         (contract_id,),
     ).fetchall()
-    return [dict(row) for row in rows]
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["pricing_basis"] = item.get("pricing_basis") or "fixed"
+        items.append(item)
+    return items
 
 
 def _fee_items_summary(db, contract_ids):
@@ -195,15 +245,21 @@ def _fee_items_summary(db, contract_ids):
         return result
     placeholders = ",".join("?" for _ in ids)
     for row in db.execute(
-        f"SELECT contract_id, item_name, unit_price, price_unit "
+        f"SELECT contract_id, item_name, unit_price, price_unit, "
+        f"pricing_basis, price_note "
         f"FROM contract_fee_item WHERE contract_id IN ({placeholders}) "
         f"ORDER BY contract_id, sort_order, id",
         ids,
     ).fetchall():
         unit = row["price_unit"] or ""
-        price = row["unit_price"]
-        price_text = f"{price:g}" if price is not None else ""
-        label = f"{row['item_name']} {price_text}元{unit}".strip()
+        if (row["pricing_basis"] or "fixed") == "market":
+            note = row["price_note"] or ""
+            suffix = f"（{note}）" if note else ""
+            label = f"{row['item_name']} 市场行情价{suffix}{('/' + unit) if unit else ''}".strip()
+        else:
+            price = row["unit_price"]
+            price_text = f"{price:g}" if price is not None else ""
+            label = f"{row['item_name']} {price_text}元{unit}".strip()
         result.setdefault(row["contract_id"], []).append(label)
     return {cid: "；".join(labels) for cid, labels in result.items()}
 
@@ -214,11 +270,12 @@ def _save_fee_items(db, contract_id, items):
     for item in items or []:
         db.execute(
             """INSERT INTO contract_fee_item
-                 (contract_id, item_name, unit_price, price_unit, sort_order,
-                  created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                 (contract_id, item_name, unit_price, price_unit, pricing_basis,
+                  price_note, sort_order, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (contract_id, item["item_name"], item["unit_price"],
-             item.get("price_unit"), item.get("sort_order", 0),
+             item.get("price_unit"), item.get("pricing_basis") or "fixed",
+             item.get("price_note"), item.get("sort_order", 0),
              now_str(), now_str()),
         )
 
@@ -300,14 +357,18 @@ def _resolve_template_values(db, result, raw_json, contract_no=None):
     # 处理费明细作为表格变量注入正文，供 {{表格:处理费用}} 渲染。
     fee_rows = result.get("fee_items") or []
     if fee_rows:
-        values["处理费用"] = [
-            {
+        table_rows = []
+        for row in fee_rows:
+            basis = row.get("pricing_basis") or "fixed"
+            is_market = basis == "market"
+            table_rows.append({
                 "项目": row["item_name"],
-                "单价": row["unit_price"],
+                "计价方式": dict_label(db, "fee_pricing_basis", basis, basis),
+                "单价": "市场行情价" if is_market else row["unit_price"],
                 "单位": row.get("price_unit") or "",
-            }
-            for row in fee_rows
-        ]
+                "说明": row.get("price_note") or "",
+            })
+        values["处理费用"] = table_rows
     return values
 
 

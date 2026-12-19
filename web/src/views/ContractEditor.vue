@@ -27,6 +27,19 @@ const currencies = computed(() => meta.value.dicts?.currency || []);
 const pricingTypes = computed(() =>
   (meta.value.dicts?.pricing_type || []).filter((p) => p.is_active !== false)
 );
+const feeBasisOptions = computed(() => {
+  const list = (meta.value.dicts?.fee_pricing_basis || [])
+    .filter((b) => b.is_active !== false);
+  return list.length
+    ? list
+    : [
+        { value: "fixed", label: "固定单价" },
+        { value: "market", label: "交易时市场行情价" },
+      ];
+});
+function isMarketFeeRow(row) {
+  return (row?.pricing_basis || "fixed") === "market";
+}
 const tagOptions = computed(() => meta.value.tags || []);
 const attachmentRules = computed(() => ({
   extensions: ["pdf", "jpg", "jpeg", "png"],
@@ -104,7 +117,13 @@ const amountLabel = computed(() =>
 const feeItemOptions = computed(() => tagOptions.value);
 
 function addFeeItem() {
-  feeItems.push({ item_name: "", unit_price: "", price_unit: "" });
+  feeItems.push({
+    item_name: "",
+    pricing_basis: "fixed",
+    unit_price: "",
+    price_unit: "",
+    price_note: "",
+  });
 }
 function removeFeeItem(index) {
   feeItems.splice(index, 1);
@@ -114,8 +133,10 @@ function loadFeeItems(items) {
   (items || []).forEach((row) => {
     feeItems.push({
       item_name: row.item_name || "",
+      pricing_basis: row.pricing_basis || "fixed",
       unit_price: row.unit_price ?? "",
       price_unit: row.price_unit || "",
+      price_note: row.price_note || "",
     });
   });
 }
@@ -475,8 +496,10 @@ function contractContext() {
     fee_items: feeItemsEnabled.value
       ? feeItems.map((row) => ({
           item_name: row.item_name,
+          pricing_basis: row.pricing_basis || "fixed",
           unit_price: row.unit_price,
           price_unit: row.price_unit || "",
+          price_note: row.price_note || "",
         }))
       : [],
     currency: form.currency,
@@ -505,11 +528,17 @@ function collectValues() {
   });
   // 处理费明细作为「处理费用」表格变量注入正文渲染。
   if (feeItemsEnabled.value && feeItems.length) {
-    values["处理费用"] = feeItems.map((row) => ({
-      项目: row.item_name,
-      单价: row.unit_price,
-      单位: row.price_unit || "",
-    }));
+    values["处理费用"] = feeItems.map((row) => {
+      const market = isMarketFeeRow(row);
+      const basis = feeBasisOptions.value.find((b) => b.value === (row.pricing_basis || "fixed"));
+      return {
+        项目: row.item_name,
+        计价方式: basis?.label || (market ? "交易时市场行情价" : "固定单价"),
+        单价: market ? "市场行情价" : row.unit_price,
+        单位: row.price_unit || "",
+        说明: market ? (row.price_note || "") : "",
+      };
+    });
   }
   return values;
 }
@@ -867,7 +896,7 @@ async function submit(mode = "draft") {
         ElMessage.warning(`处理费用第 ${i + 1} 项请选择处理项目。`);
         return;
       }
-      if (!isNonNegativeAmount(row.unit_price)) {
+      if (!isMarketFeeRow(row) && !isNonNegativeAmount(row.unit_price)) {
         ElMessage.warning(`处理费用第 ${i + 1} 项的单价必须是数字（可为 0，最多两位小数）。`);
         return;
       }
@@ -924,8 +953,10 @@ async function submit(mode = "draft") {
           JSON.stringify(
             feeItems.map((row) => ({
               item_name: row.item_name,
+              pricing_basis: row.pricing_basis || "fixed",
               unit_price: row.unit_price,
               price_unit: row.price_unit || "",
+              price_note: row.price_note || "",
             }))
           )
         );
@@ -946,8 +977,10 @@ async function submit(mode = "draft") {
       fee_items: feeItemsEnabled.value
         ? feeItems.map((row) => ({
             item_name: row.item_name,
+            pricing_basis: row.pricing_basis || "fixed",
             unit_price: row.unit_price,
             price_unit: row.price_unit || "",
+            price_note: row.price_note || "",
           }))
         : [],
       seal: companyHasSeal.value && useSeal.value,
@@ -1149,7 +1182,7 @@ onMounted(async () => {
             <el-col :xs="24" :sm="12" :md="16">
               <div class="tool-hint" style="padding-top: 6px; line-height: 1.5">
                 <template v-if="isUnitOnly">
-                  按量计费：付款金额留空，仅登记各处理项目的单价（如污泥 800 元/吨）；实际消费金额不参与统计。
+                按量计费：付款金额留空，仅登记各处理项目的计价依据（固定单价如污泥 800 元/吨，或交易时市场行情价）；实际消费金额不参与统计。
                 </template>
                 <template v-else-if="form.pricing_type === 'mixed'">
                   付款+按量：填写付款金额（计入统计）并登记各处理项目单价；处理费仅作商务条款，不计入统计。
@@ -1164,7 +1197,7 @@ onMounted(async () => {
             <el-col :span="24">
               <div class="fee-items">
                 <div class="fee-items-head">
-                  <span class="tool-hint">处理费用明细（项目取自标签，可多项；单价不计入金额统计）</span>
+                  <span class="tool-hint">处理费用明细（项目取自标签，可多项；可选固定单价或交易时市场行情价；单价不计入金额统计）</span>
                   <el-button link type="primary" @click="addFeeItem"><el-icon><Plus /></el-icon>添加一项</el-button>
                 </div>
                 <div v-if="!feeItemOptions.length" class="tool-hint fee-empty-hint">
@@ -1176,7 +1209,7 @@ onMounted(async () => {
                     filterable
                     allow-create
                     placeholder="选择或输入处理项目"
-                    style="width: 42%"
+                    style="width: 25%"
                   >
                     <el-option
                       v-for="opt in feeItemOptions"
@@ -1185,10 +1218,35 @@ onMounted(async () => {
                       :value="opt.value || opt.label"
                     />
                   </el-select>
-                  <el-input v-model="row.unit_price" placeholder="单价 0.00" style="width: 26%">
+                  <el-select v-model="row.pricing_basis" style="width: 19%">
+                    <el-option
+                      v-for="b in feeBasisOptions"
+                      :key="b.value"
+                      :label="b.label"
+                      :value="b.value"
+                    />
+                  </el-select>
+                  <el-input
+                    v-if="!isMarketFeeRow(row)"
+                    v-model="row.unit_price"
+                    placeholder="单价 0.00"
+                    style="width: 18%"
+                  >
                     <template #prefix>¥</template>
                   </el-input>
-                  <el-input v-model="row.price_unit" placeholder="单位（吨/立方米）" maxlength="20" style="width: 22%" />
+                  <el-input
+                    v-else
+                    v-model="row.price_note"
+                    placeholder="行情说明，如：按交易当日市场行情价"
+                    maxlength="200"
+                    style="width: 25%"
+                  />
+                  <el-input
+                    v-model="row.price_unit"
+                    placeholder="单位（吨/立方米）"
+                    maxlength="20"
+                    :style="{ width: isMarketFeeRow(row) ? '16%' : '22%' }"
+                  />
                   <el-button link type="danger" @click="removeFeeItem(index)"><el-icon><Delete /></el-icon></el-button>
                 </div>
               </div>
