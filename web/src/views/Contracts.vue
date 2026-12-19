@@ -63,10 +63,6 @@ const EXPIRY_LABELS = {
   "31_90": "31-90 天内到期",
   "90plus": "90 天以上到期",
 };
-const PRICING_GROUP_LABELS = {
-  payment: "有付款金额（付款 / 付款+按量）",
-  variable: "含按量计费（按量 / 付款+按量）",
-};
 // Every filter the ledger accepts from the URL (workbench cards, deep links).
 const FILTER_KEYS = [
   "keyword", "status", "source", "group_name", "contract_type", "tag",
@@ -81,9 +77,37 @@ function normalizeQueryValue(key, raw) {
   return value;
 }
 
+// Pricing mode is multi-select: any subset of the three dictionary modes.
+// Accepts `a,b` or repeated params; legacy composite tokens (payment/variable)
+// from older links expand to their two member modes.
+function parsePricingValues(raw) {
+  const parts = Array.isArray(raw) ? raw : [raw];
+  const out = [];
+  const add = (value) => {
+    const token = value.trim();
+    if (!token) return;
+    const expanded = token === "payment"
+      ? ["fixed_total", "mixed"]
+      : token === "variable"
+        ? ["unit_price", "mixed"]
+        : [token];
+    for (const item of expanded) {
+      if (!out.includes(item)) out.push(item);
+    }
+  };
+  for (const part of parts) {
+    for (const token of String(part ?? "").split(",")) add(token);
+  }
+  return out;
+}
+
 function filtersFromQuery(query = {}) {
   const out = {};
   for (const key of FILTER_KEYS) {
+    if (key === "pricing_type") {
+      out.pricing_type = parsePricingValues(query.pricing_type);
+      continue;
+    }
     const raw = key === "tag" ? (query.tag ?? query.waste_type) : query[key];
     out[key] = normalizeQueryValue(key, raw);
   }
@@ -93,28 +117,10 @@ function filtersFromQuery(query = {}) {
 }
 
 const pricingOptions = computed(() => meta.value.dicts?.pricing_type || []);
-const pricingFilterLabels = computed(() => ({
-  ...PRICING_GROUP_LABELS,
-  ...pricingLabels.value,
-}));
 const signedSummary = ref({ total: 0, active: 0, archived: 0, expiring: 0, amount_total: 0 });
 const { isBusy, run: runRow } = useRowBusy();
 
 const filters = reactive(filtersFromQuery(route.query));
-
-// The three dictionary modes are mutually exclusive and are the only options
-// shown in the filter dropdown. Workbench KPI shortcuts may carry a composite
-// token (`payment` = 付款+付款+按量 / `variable` = 按量+付款+按量) to match
-// their totals; expose that token as an option only while it is active so the
-// select can display and switch away from it.
-const pricingFilterOptions = computed(() => {
-  const list = pricingOptions.value.map((p) => ({ label: p.label, value: p.value }));
-  const current = filters.pricing_type;
-  if (current && PRICING_GROUP_LABELS[current]) {
-    list.unshift({ label: PRICING_GROUP_LABELS[current], value: current });
-  }
-  return list;
-});
 
 const statusMap = computed(() =>
   Object.fromEntries(statuses.value.map((item) => [item.value, item.label]))
@@ -141,7 +147,7 @@ const advancedCount = computed(() => {
   if (filters.contract_type) count += 1;
   if (filters.tag) count += 1;
   if (filters.tag_group) count += 1;
-  if (filters.pricing_type) count += 1;
+  if (filters.pricing_type?.length) count += 1;
   if (filters.expiry) count += 1;
   if (filters.fee_item || filters.fee_unit) count += 1;
   if (filters.counterparty) count += 1;
@@ -161,9 +167,9 @@ const chips = computed(() => {
   });
   if (filters.group_name) list.push({ key: "group_name", label: `分组：${filters.group_name === "__none__" ? "未分组" : filters.group_name}` });
   if (filters.contract_type) list.push({ key: "contract_type", label: `类型：${typeMap.value[filters.contract_type] || filters.contract_type}` });
-  if (filters.pricing_type) list.push({
+  if (filters.pricing_type?.length) list.push({
     key: "pricing_type",
-    label: `计价：${pricingFilterLabels.value[filters.pricing_type] || filters.pricing_type}`,
+    label: `计价：${filters.pricing_type.map((v) => pricingLabels.value[v] || v).join("、")}`,
   });
   if (filters.expiry) list.push({
     key: "expiry",
@@ -194,6 +200,10 @@ const chips = computed(() => {
 function params(extra = {}) {
   const query = { page: page.value, page_size: pageSize.value, ...extra };
   Object.entries(filters).forEach(([key, value]) => {
+    if (Array.isArray(value)) {
+      if (value.length) query[key] = value.join(",");
+      return;
+    }
     if (value && !(key === "sort" && value === "updated_desc")) query[key] = value;
   });
   return query;
@@ -247,6 +257,10 @@ function applyFilters() {
 function queryFromFilters() {
   const query = {};
   for (const key of FILTER_KEYS) {
+    if (key === "pricing_type") {
+      if (filters.pricing_type?.length) query.pricing_type = filters.pricing_type.join(",");
+      continue;
+    }
     const value = (filters[key] ?? "").toString().trim();
     if (value) query[key] = value;
   }
@@ -257,6 +271,11 @@ function queryFromFilters() {
 function queryFromRoute() {
   const query = {};
   for (const key of FILTER_KEYS) {
+    if (key === "pricing_type") {
+      const values = parsePricingValues(route.query?.pricing_type);
+      if (values.length) query.pricing_type = values.join(",");
+      continue;
+    }
     const raw = key === "tag" ? (route.query?.tag ?? route.query?.waste_type) : route.query?.[key];
     const value = normalizeQueryValue(key, raw);
     if (value) query[key] = value;
@@ -274,6 +293,15 @@ function sameQuery(a, b) {
   return keysA.length === keysB.length && keysA.every((key) => a[key] === b[key]);
 }
 
+function sameFilterValue(a, b) {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    const left = Array.isArray(a) ? a : [];
+    const right = Array.isArray(b) ? b : [];
+    return left.length === right.length && left.every((value, index) => value === right[index]);
+  }
+  return a === b;
+}
+
 function syncQueryFromFilters() {
   const next = queryFromFilters();
   if (sameQuery(next, queryFromRoute())) return;
@@ -285,8 +313,8 @@ function applyRouteQuery() {
   const next = filtersFromQuery(route.query || {});
   let changed = false;
   for (const key of [...FILTER_KEYS, "sort"]) {
-    if (filters[key] !== next[key]) {
-      filters[key] = next[key];
+    if (!sameFilterValue(filters[key], next[key])) {
+      filters[key] = Array.isArray(next[key]) ? [...next[key]] : next[key];
       changed = true;
     }
   }
@@ -316,6 +344,8 @@ function removeChip(key) {
     filters.fee_unit = "";
   } else if (key === "sort") {
     filters.sort = "updated_desc";
+  } else if (Array.isArray(filters[key])) {
+    filters[key] = [];
   } else {
     filters[key] = "";
   }
@@ -633,13 +663,15 @@ watch(
           </el-col>
           <el-col :xs="24" :sm="8">
             <el-form-item label="计价方式">
-              <el-select v-model="filters.pricing_type" clearable placeholder="全部计价方式">
-                <el-option
-                  v-for="p in pricingFilterOptions"
-                  :key="p.value"
-                  :label="p.label"
-                  :value="p.value"
-                />
+              <el-select
+                v-model="filters.pricing_type"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                clearable
+                placeholder="全部计价方式"
+              >
+                <el-option v-for="p in pricingOptions" :key="p.value" :label="p.label" :value="p.value" />
               </el-select>
             </el-form-item>
           </el-col>

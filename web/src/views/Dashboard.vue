@@ -219,12 +219,12 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
         <div class="kpi-value">{{ stats?.total_count ?? data?.total ?? 0 }}</div>
         <div class="kpi-hint">当前可见范围内的全部合同</div>
       </div>
-      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'payment' })">
+      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'fixed_total,mixed' })">
         <div class="kpi-label">付款金额合计</div>
         <div class="kpi-value">¥{{ moneyExact(stats?.total_amount) }}</div>
         <div class="kpi-hint">仅统计付款 / 付款+按量模式</div>
       </div>
-      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'variable' })">
+      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'unit_price,mixed' })">
         <div class="kpi-label">按量计费合同</div>
         <div class="kpi-value">{{ variableContracts }}</div>
         <div class="kpi-hint">

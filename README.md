@@ -76,9 +76,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.20.1`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.20.1`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.20.1 && git push origin v2.20.1`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.20.1`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.20.1` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.21.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.21.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.21.0 && git push origin v2.21.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.21.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.21.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -115,8 +115,8 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 
 | 模块 | 入口 | 能力 |
 | --- | --- | --- |
-| 工作台 | `/` | 顶部快捷入口（合同台账 / 分组视图 / 标签视图 / 外部登记 / 录入已签 / 新建合同，按权限显示）；KPI 概览（合同总数、付款金额合计、按量计费合同与处理费项数、需关注续签标签）；合同状态卡片与状态分布、计价方式分布（付款 / 按量计费 / 付款+按量）、近 12 月新增金额、合同到期分布、相对方金额 TOP6、处理费项目汇总；未来 30 天到期、待办审批、待上传盖章件、收付款概览、标签续签提醒（与标签视图同一续签状态口径）、最近更新合同；**卡片点击携带查询条件跳转合同台账**：状态卡片/状态分布→`status`，KPI 付款金额合计→`pricing_type=payment`，按量计费合同→`pricing_type=variable`，计价方式分布→`pricing_type`，到期分布→`expiry`（overdue / within30 / 31_90 / 90plus），相对方 TOP6→`counterparty`，处理费项目→`fee_item` + `fee_unit`，未来 30 天到期「查看全部」→`expiry=within30`，标签续签提醒→`tag`；任意数据变更后自动刷新 |
-| 合同台账 | `/contracts` | 统一台账（按「来源」区分系统内创建 / 外部登记 / 已签录入）：多条件筛选（来源/状态/关键词，高级筛选：分组/合同类型/计价方式（下拉只列三种互斥模式：付款 / 按量计费 / 付款+按量）/到期范围/合同分组/合同标签/结束日期区间/排序；URL 另支持组合值 `pricing_type=payment`（有付款金额：付款+付款+按量）与 `pricing_type=variable`（含按量计费：按量+付款+按量），仅由工作台 KPI 卡片携带并在条件标签中展示，不作为独立下拉选项、`expiry`、`fee_item`/`fee_unit`、`counterparty`、`tag` 等，筛选条件与 URL 双向同步，页签被缓存时从工作台携带新条件跳转也会立即应用并刷新）、全文检索（含正文/备注，FTS5 trigram + LIKE 回退）、排序、Excel 导出、批量导入（.xlsx/.csv，逐行校验）、状态流转、非本人合同授权管理；来源=已签录入时显示已签概览统计，已签合同行可直接编辑/归档 |
+| 工作台 | `/` | 顶部快捷入口（合同台账 / 分组视图 / 标签视图 / 外部登记 / 录入已签 / 新建合同，按权限显示）；KPI 概览（合同总数、付款金额合计、按量计费合同与处理费项数、需关注续签标签）；合同状态卡片与状态分布、计价方式分布（付款 / 按量计费 / 付款+按量）、近 12 月新增金额、合同到期分布、相对方金额 TOP6、处理费项目汇总；未来 30 天到期、待办审批、待上传盖章件、收付款概览、标签续签提醒（与标签视图同一续签状态口径）、最近更新合同；**卡片点击携带查询条件跳转合同台账**：状态卡片/状态分布→`status`，KPI 付款金额合计→`pricing_type=fixed_total,mixed`，按量计费合同→`pricing_type=unit_price,mixed`，计价方式分布→`pricing_type`，到期分布→`expiry`（overdue / within30 / 31_90 / 90plus），相对方 TOP6→`counterparty`，处理费项目→`fee_item` + `fee_unit`，未来 30 天到期「查看全部」→`expiry=within30`，标签续签提醒→`tag`；任意数据变更后自动刷新 |
+| 合同台账 | `/contracts` | 统一台账（按「来源」区分系统内创建 / 外部登记 / 已签录入）：多条件筛选（来源/状态/关键词；高级筛选：分组 / 合同类型 / **计价方式（多选，字典三模式「付款 / 按量计费 / 付款+按量」任意组合，如同时选「付款」+「付款+按量」即所有含付款金额的合同、选「按量计费」+「付款+按量」即所有含按量计费的合同）** / 到期范围 / 合同分组 / 合同标签 / 结束日期区间 / 排序；URL 支持 `pricing_type` 多值（逗号分隔 `pricing_type=unit_price,mixed` 或重复参数，旧组合值 `payment`/`variable` 仍兼容）、`expiry`、`fee_item`/`fee_unit`、`counterparty`、`tag` 等，筛选条件与 URL 双向同步，页签被缓存时从工作台携带新条件跳转也会立即应用并刷新）、全文检索（含正文/备注，FTS5 trigram + LIKE 回退）、排序、Excel 导出、批量导入（.xlsx/.csv，逐行校验）、状态流转、非本人合同授权管理；来源=已签录入时显示已签概览统计，已签合同行可直接编辑/归档 |
 | 已签合同录入 | `/signed-contracts/new`、`/contracts?source=signed` | 双方已签字盖章合同的补录：多页扫描件上传（必填）、直接进入「已签署」（免审批）；已签合同深度并入合同台账，靠「来源=已签录入」筛选区分（原 `/signed-contracts` 自动跳转 `/contracts?source=signed`）；与「外部登记」区分（后者仅对方盖章，需我方审批） |
 | 新建/编辑合同 | `/contracts/new`、`/contracts/:id/edit` | 基本信息、模板填写、正文预览/打印/下载、电子章、归档信息；移动端动态表格以卡片式逐行编辑 |
 | 合同续期 | `/contracts/:id/renew` | 复用原合同信息与模板值自动预填新周期，全部可手动覆盖；保存后走完整审批流程，记录续签来源与续签记录 |

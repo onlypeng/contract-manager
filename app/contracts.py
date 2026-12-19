@@ -326,7 +326,24 @@ def _build_filters(user, args):
     group_name = args.get("group_name", "").strip()
     tag = (args.get("tag") or args.get("waste_type") or "").strip()
     tag_group = (args.get("tag_group") or "").strip()
-    pricing_type = (args.get("pricing_type") or "").strip()
+    raw_pricing = (
+        args.getlist("pricing_type") if hasattr(args, "getlist")
+        else [args.get("pricing_type", "")]
+    )
+    pricing_values = []
+    legacy_pricing_groups = {
+        "payment": ("fixed_total", "mixed"),
+        "variable": ("unit_price", "mixed"),
+    }
+    for raw in raw_pricing:
+        for token in str(raw or "").split(","):
+            token = token.strip()
+            if not token:
+                continue
+            expanded = legacy_pricing_groups.get(token, (token,))
+            for value in expanded:
+                if value not in pricing_values:
+                    pricing_values.append(value)
     expiry = (args.get("expiry") or "").strip()
     fee_item = (args.get("fee_item") or "").strip()
     fee_unit = (args.get("fee_unit") or "").strip()
@@ -343,18 +360,12 @@ def _build_filters(user, args):
     if source:
         conditions.append("c.source = ?")
         params.append(source)
-    if pricing_type:
-        # Workbench shortcuts: variable = 按量计费/付款+按量; payment = 付款/付款+按量
-        pricing_groups = {
-            "variable": ("unit_price", "mixed"),
-            "payment": ("fixed_total", "mixed"),
-        }
-        if pricing_type in pricing_groups:
-            conditions.append("c.pricing_type IN (?, ?)")
-            params.extend(pricing_groups[pricing_type])
-        else:
-            conditions.append("c.pricing_type = ?")
-            params.append(pricing_type)
+    if pricing_values:
+        # Multi-select: any combination of the three mutually exclusive modes
+        # (e.g. fixed_total,mixed = contracts carrying a payment amount).
+        placeholders = ",".join("?" for _ in pricing_values)
+        conditions.append(f"c.pricing_type IN ({placeholders})")
+        params.extend(pricing_values)
     if expiry in ("overdue", "within30", "31_90", "90plus"):
         today = date.today()
         d30 = (today + timedelta(days=30)).isoformat()
@@ -451,7 +462,7 @@ def _build_filters(user, args):
         "group_name": group_name,
         "tag": tag,
         "tag_group": tag_group,
-        "pricing_type": pricing_type,
+        "pricing_type": ",".join(pricing_values),
         "expiry": expiry,
         "fee_item": fee_item,
         "fee_unit": fee_unit,

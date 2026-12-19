@@ -234,11 +234,21 @@ check("filter pricing_type=unit_price",
 check("filter pricing_type=fixed_total",
       list_ids(pricing_type="fixed_total") == {c_expired, c_old, c_new, c_oneoff, c_plain},
       str(list_ids(pricing_type="fixed_total")))
-check("filter pricing_type=variable covers unit_price+mixed",
-      list_ids(pricing_type="variable") == {c_expiring, c_mixed},
-      str(list_ids(pricing_type="variable")))
-check("filter pricing_type=payment covers fixed_total+mixed",
-      list_ids(pricing_type="payment") == {c_expired, c_old, c_new, c_oneoff, c_mixed, c_plain},
+check("multi-select pricing_type=unit_price,mixed",
+      list_ids(pricing_type="unit_price,mixed") == {c_expiring, c_mixed},
+      str(list_ids(pricing_type="unit_price,mixed")))
+check("multi-select pricing_type=fixed_total,mixed",
+      list_ids(pricing_type="fixed_total,mixed") == {
+          c_expired, c_old, c_new, c_oneoff, c_mixed, c_plain},
+      str(list_ids(pricing_type="fixed_total,mixed")))
+check("multi-select all three modes",
+      list_ids(pricing_type="fixed_total,unit_price,mixed") == {
+          c_expired, c_old, c_new, c_oneoff, c_mixed, c_plain, c_expiring},
+      str(list_ids(pricing_type="fixed_total,unit_price,mixed")))
+check("legacy composite tokens still expand (payment/variable)",
+      list_ids(pricing_type="payment") == {
+          c_expired, c_old, c_new, c_oneoff, c_mixed, c_plain}
+      and list_ids(pricing_type="variable") == {c_expiring, c_mixed},
       str(list_ids(pricing_type="payment")))
 check("filter counterparty exact",
       list_ids(counterparty="环保处置公司") == {c_expiring}
