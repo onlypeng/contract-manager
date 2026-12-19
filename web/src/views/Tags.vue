@@ -2,7 +2,7 @@
 import { firstFieldError } from "../validators";
 import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElNotification } from "element-plus";
 import { api, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -30,6 +30,7 @@ const form = reactive({
   sync_contracts: false,
 });
 const linked = ref(0);
+const linkedContracts = ref([]);
 
 const deleteOpen = ref(false);
 const deleting = ref(null);
@@ -74,6 +75,7 @@ function openCreate() {
     sync_contracts: false,
   });
   linked.value = 0;
+  linkedContracts.value = [];
   dialogOpen.value = true;
 }
 
@@ -94,6 +96,10 @@ async function openEdit(row) {
         sync_contracts: false,
       });
       linked.value = response.data.linked || 0;
+      linkedContracts.value = response.data.linked_contracts || [];
+      // Renaming an in-use tag requires syncing; default the checkbox to on so
+      // the user does not have to remember, while still showing the references.
+      form.sync_contracts = linked.value > 0;
       dialogOpen.value = true;
     } catch (error) {
       ElMessage.error(error.message);
@@ -122,7 +128,12 @@ async function save() {
     const response = dialogMode.value === "create"
       ? await api.post("/tags", payload)
       : await api.put(`/tags/${form.id}`, payload);
-    ElMessage.success(response.message);
+    const data = response.data || {};
+    if (data.renamed && data.synced) {
+      ElNotification.success({ title: "标签已更新并同步合同引用", message: response.message, duration: 4500 });
+    } else {
+      ElMessage.success(response.message);
+    }
     dialogOpen.value = false;
     refresh();
   } catch (error) {
@@ -312,11 +323,27 @@ async function confirmDelete() {
             </el-form-item>
           </el-col>
         </el-row>
+        <div v-if="dialogMode === 'edit' && linked" class="ref-box">
+          <div class="ref-title">
+            <el-icon><InfoFilled /></el-icon>
+            引用信息：该标签已被 {{ linked }} 份合同使用
+          </div>
+          <div class="ref-group">
+            <span class="ref-label">合同</span>
+            <span v-for="c in linkedContracts" :key="c.id" class="ref-chip">
+              {{ c.contract_no }} {{ c.title }}
+            </span>
+            <span v-if="linked > linkedContracts.length" class="tool-hint">等共 {{ linked }} 份</span>
+          </div>
+          <div class="tool-hint ref-tip">
+            修改标签名称时，请勾选下方「同步更新已关联合同的标签引用」，系统会一并更新以上合同中记录的标签名称。
+          </div>
+        </div>
         <el-checkbox v-if="dialogMode === 'edit' && linked" v-model="form.sync_contracts">
-          改名后同步更新已关联的 {{ linked }} 份合同
+          改名后同步更新已关联的 {{ linked }} 份合同的标签引用
         </el-checkbox>
         <div v-if="dialogMode === 'edit' && linked" class="tool-hint" style="margin-top: 6px">
-          已在合同中使用该标签，改名必须勾选同步，避免历史标签对不上。
+          已在合同中使用该标签，改名必须勾选同步，避免历史标签对不上；仅修改说明等其他信息不受影响。
         </div>
       </el-form>
       <template #footer>
@@ -351,4 +378,41 @@ async function confirmDelete() {
 @media (max-width: 900px) {
   .stat-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.ref-box {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid #dbe4f3;
+  border-radius: 8px;
+  background: #f7f9ff;
+  font-size: 12.5px;
+}
+.ref-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--app-ink);
+  margin-bottom: 6px;
+}
+.ref-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.ref-label { color: var(--app-muted); flex: none; }
+.ref-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #dbe4f3;
+  color: var(--app-ink-soft);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ref-tip { margin-top: 8px; }
 </style>

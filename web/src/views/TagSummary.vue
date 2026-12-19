@@ -1,16 +1,16 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
+const route = useRoute();
 const router = useRouter();
 const items = ref([]);
 const tableRef = ref(null);
 const { isBusy, run: runRow } = useRowBusy();
-const filters = reactive({ keyword: "", group: "", renewal: "" });
 const renewalOptions = [
   { value: "expired", label: "已到期需续签" },
   { value: "expiring", label: "即将到期" },
@@ -20,6 +20,58 @@ const renewalOptions = [
   { value: "not_required", label: "无需续签" },
   { value: "none", label: "未打标签 / 无状态" },
 ];
+const RENEWAL_VALUES = new Set(renewalOptions.map((option) => option.value));
+
+// URL query <-> filter bridge so workbench cards (and deep links) can open the
+// tag view already filtered. `renewal` is multi-valued (comma separated) and
+// keeps `attention` as an alias for expired + expiring.
+function normalizeRenewal(raw) {
+  const parts = Array.isArray(raw) ? raw : String(raw ?? "").split(",");
+  const out = [];
+  for (const part of parts) {
+    const token = String(part || "").trim();
+    if (!token) continue;
+    const expanded = token === "attention" ? ["expired", "expiring"] : [token];
+    for (const value of expanded) {
+      if (RENEWAL_VALUES.has(value) && !out.includes(value)) out.push(value);
+    }
+  }
+  return out;
+}
+function filtersFromQuery(query = {}) {
+  const raw = query || {};
+  return {
+    keyword: String(raw.keyword ?? "").trim(),
+    group: String(raw.group ?? "").trim(),
+    renewal: normalizeRenewal(raw.renewal),
+  };
+}
+function queryFromFilters() {
+  const query = {};
+  if (filters.keyword.trim()) query.keyword = filters.keyword.trim();
+  if (filters.group) query.group = filters.group;
+  if (filters.renewal.length) query.renewal = filters.renewal.join(",");
+  return query;
+}
+function queryFromRoute() {
+  const parsed = filtersFromQuery(route.query || {});
+  const query = {};
+  if (parsed.keyword) query.keyword = parsed.keyword;
+  if (parsed.group) query.group = parsed.group;
+  if (parsed.renewal.length) query.renewal = parsed.renewal.join(",");
+  return query;
+}
+function sameQuery(a, b) {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => a[key] === b[key]);
+}
+const initialFilters = filtersFromQuery(route.query || {});
+const filters = reactive({
+  keyword: initialFilters.keyword,
+  group: initialFilters.group,
+  renewal: initialFilters.renewal,
+});
 const totals = ref({
   tag_count: 0,
   total_count: 0,
@@ -39,7 +91,7 @@ const groupOptions = computed(() =>
     .sort((a, b) => a.localeCompare(b, "zh"))
 );
 const hasFilters = computed(() =>
-  Boolean(filters.keyword.trim() || filters.group || filters.renewal)
+  Boolean(filters.keyword.trim() || filters.group || filters.renewal.length)
 );
 const filteredItems = computed(() => {
   const keyword = filters.keyword.trim().toLowerCase();
@@ -49,13 +101,9 @@ const filteredItems = computed(() => {
     } else if (filters.group && (item.group_name || "") !== filters.group) {
       return false;
     }
-    if (filters.renewal) {
+    if (filters.renewal.length) {
       const status = item.renewal_status || "none";
-      if (filters.renewal === "active") {
-        if (status !== "active") return false;
-      } else if (status !== filters.renewal) {
-        return false;
-      }
+      if (!filters.renewal.includes(status)) return false;
     }
     if (!keyword) return true;
     return [
@@ -68,14 +116,45 @@ const filteredItems = computed(() => {
     ].some((value) => String(value || "").toLowerCase().includes(keyword));
   });
 });
+function syncQueryFromFilters() {
+  if (route.path !== "/tags/summary") return;
+  const next = queryFromFilters();
+  if (!sameQuery(next, queryFromRoute())) {
+    router.replace({ path: "/tags/summary", query: next });
+  }
+}
+function applyRouteQuery() {
+  if (route.path !== "/tags/summary") return;
+  const next = filtersFromQuery(route.query || {});
+  if (
+    next.keyword === filters.keyword
+    && next.group === filters.group
+    && next.renewal.join(",") === filters.renewal.join(",")
+  ) {
+    return;
+  }
+  filters.keyword = next.keyword;
+  filters.group = next.group;
+  filters.renewal = next.renewal;
+}
 watch(
-  () => [filters.keyword, filters.group, filters.renewal],
-  () => tableRef.value?.resetPage()
+  () => [filters.keyword, filters.group, filters.renewal.join(",")],
+  () => {
+    tableRef.value?.resetPage();
+    syncQueryFromFilters();
+  }
 );
+watch(() => route.fullPath, () => applyRouteQuery());
 function resetSummaryFilters() {
   filters.keyword = "";
   filters.group = "";
-  filters.renewal = "";
+  filters.renewal = [];
+}
+function openGroupSummary() {
+  const query = filters.group && filters.group !== "__none__"
+    ? { keyword: filters.group }
+    : {};
+  router.push({ path: "/groups/summary", query });
 }
 const renewalTone = {
   active: "success",
@@ -129,7 +208,7 @@ async function toggleRenewal(row) {
     <div class="page-heading">
       <div class="page-actions">
         <el-button @click="router.push('/')"><el-icon><Back /></el-icon>工作台</el-button>
-        <el-button v-if="canGroupSummary" @click="router.push('/groups/summary')">
+        <el-button v-if="canGroupSummary" @click="openGroupSummary">
           <el-icon><DataAnalysis /></el-icon>分组视图
         </el-button>
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
@@ -187,7 +266,15 @@ async function toggleRenewal(row) {
           <el-option label="未分组" value="__none__" />
           <el-option v-for="name in groupOptions" :key="name" :label="name" :value="name" />
         </el-select>
-        <el-select v-model="filters.renewal" clearable placeholder="全部续签状态" style="width: 200px">
+        <el-select
+          v-model="filters.renewal"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          clearable
+          placeholder="全部续签状态"
+          style="width: 230px"
+        >
           <el-option v-for="opt in renewalOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
         <el-button v-if="hasFilters" text @click="resetSummaryFilters">

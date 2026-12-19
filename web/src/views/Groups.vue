@@ -2,7 +2,7 @@
 import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
 import { api, session } from "../api";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -16,8 +16,11 @@ const allGroups = ref([]);
 const dialogOpen = ref(false);
 const dialogMode = ref("create");
 const busy = ref(false);
-const form = reactive({ id: null, name: "", description: "", is_active: true, sort_order: 0, sync_contracts: false });
+const form = reactive({ id: null, name: "", description: "", is_active: true, sort_order: 0 });
 const linked = ref(0);
+const linkedTags = ref(0);
+const contractSamples = ref([]);
+const tagSamples = ref([]);
 
 const deleteOpen = ref(false);
 const deleting = ref(null);
@@ -36,8 +39,11 @@ const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) 
 
 function openCreate() {
   dialogMode.value = "create";
-  Object.assign(form, { id: null, name: "", description: "", is_active: true, sort_order: 0, sync_contracts: false });
+  Object.assign(form, { id: null, name: "", description: "", is_active: true, sort_order: 0 });
   linked.value = 0;
+  linkedTags.value = 0;
+  contractSamples.value = [];
+  tagSamples.value = [];
   dialogOpen.value = true;
 }
 
@@ -53,9 +59,11 @@ async function openEdit(row) {
         description: group.description || "",
         is_active: Boolean(group.is_active),
         sort_order: group.sort_order || 0,
-        sync_contracts: false,
       });
-      linked.value = response.data.linked;
+      linked.value = response.data.linked || 0;
+      linkedTags.value = response.data.linked_tags || 0;
+      contractSamples.value = response.data.contract_samples || [];
+      tagSamples.value = response.data.tag_samples || [];
       dialogOpen.value = true;
     } catch (error) {
       ElMessage.error(error.message);
@@ -77,12 +85,16 @@ async function save() {
       description: form.description,
       is_active: form.is_active,
       sort_order: Number(form.sort_order) || 0,
-      sync_contracts: form.sync_contracts,
     };
     const response = dialogMode.value === "create"
       ? await api.post("/groups", payload)
       : await api.put(`/groups/${form.id}`, payload);
-    ElMessage.success(response.message);
+    const data = response.data || {};
+    if (data.renamed && (data.synced || data.synced_tags)) {
+      ElNotification.success({ title: "分组已更新并同步引用项", message: response.message, duration: 4500 });
+    } else {
+      ElMessage.success(response.message);
+    }
     dialogOpen.value = false;
     refresh();
   } catch (error) {
@@ -187,8 +199,11 @@ async function confirmDelete() {
             <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="合同数" width="90" align="right">
+        <el-table-column label="合同数" width="80" align="right">
           <template #default="{ row }"><span class="num-strong">{{ row.contract_count }}</span></template>
+        </el-table-column>
+        <el-table-column label="标签数" width="80" align="right">
+          <template #default="{ row }"><span class="num-strong">{{ row.tag_count || 0 }}</span></template>
         </el-table-column>
         <el-table-column label="进行中" width="90" align="right">
           <template #default="{ row }"><span class="num-strong">{{ row.active_count || 0 }}</span></template>
@@ -241,9 +256,27 @@ async function confirmDelete() {
             </el-form-item>
           </el-col>
         </el-row>
-        <el-checkbox v-if="dialogMode === 'edit' && linked" v-model="form.sync_contracts">
-          改名后同步更新已关联的 {{ linked }} 份合同
-        </el-checkbox>
+        <div v-if="dialogMode === 'edit' && (linked || linkedTags)" class="ref-box">
+          <div class="ref-title">
+            <el-icon><InfoFilled /></el-icon>
+            引用信息：{{ linked }} 份合同 · {{ linkedTags }} 个标签
+          </div>
+          <div v-if="linked > 0" class="ref-group">
+            <span class="ref-label">合同</span>
+            <span v-for="c in contractSamples" :key="c.id" class="ref-chip">
+              {{ c.contract_no }} {{ c.title }}
+            </span>
+            <span v-if="linked > contractSamples.length" class="tool-hint">等共 {{ linked }} 份</span>
+          </div>
+          <div v-if="linkedTags > 0" class="ref-group">
+            <span class="ref-label">标签</span>
+            <span v-for="t in tagSamples" :key="t.id" class="ref-chip">{{ t.name }}</span>
+            <span v-if="linkedTags > tagSamples.length" class="tool-hint">等共 {{ linkedTags }} 个</span>
+          </div>
+          <div class="tool-hint ref-tip">
+            修改分组名称后，系统会自动同步更新以上合同与标签的分组引用。
+          </div>
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="dialogOpen = false">取消</el-button>
@@ -256,13 +289,13 @@ async function confirmDelete() {
         type="error"
         :closable="false"
         show-icon
-        :title="deleting?.contract_count
-          ? `该分组下还有 ${deleting.contract_count} 份合同，删除前请选择迁移目标。`
-          : '该分组下没有合同，删除后不可恢复。'"
+        :title="deleting?.contract_count || deleting?.tag_count
+          ? `该分组下还有 ${deleting.contract_count || 0} 份合同、${deleting.tag_count || 0} 个标签，删除前请选择迁移目标。`
+          : '该分组下没有合同或标签，删除后不可恢复。'"
         style="margin-bottom: 14px"
       />
-      <el-form v-if="deleting?.contract_count" label-position="top">
-        <el-form-item label="迁移到" required>
+      <el-form v-if="deleting?.contract_count || deleting?.tag_count" label-position="top">
+        <el-form-item label="迁移到" :required="Boolean(deleting?.contract_count)">
           <el-select v-model="migrateTo" placeholder="选择目标分组" style="width: 100%">
             <el-option label="未分组" value="__none__" />
             <el-option
@@ -294,4 +327,41 @@ async function confirmDelete() {
   background: #f8fafc;
   font-size: 13px;
 }
+.ref-box {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid #dbe4f3;
+  border-radius: 8px;
+  background: #f7f9ff;
+  font-size: 12.5px;
+}
+.ref-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--app-ink);
+  margin-bottom: 6px;
+}
+.ref-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.ref-label { color: var(--app-muted); flex: none; }
+.ref-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #dbe4f3;
+  color: var(--app-ink-soft);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ref-tip { margin-top: 8px; }
 </style>

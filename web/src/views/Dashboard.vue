@@ -182,6 +182,19 @@ function openCounterparty(name) {
 function openFeeProject(p) {
   openLedger({ fee_item: p.item_name, fee_unit: p.price_unit || "" });
 }
+function openTagView(query = {}) {
+  const clean = Object.fromEntries(
+    Object.entries(query).filter(([, value]) => value !== "" && value != null)
+  );
+  router.push({ path: "/tags/summary", query: clean });
+}
+function openGroupView(query = {}) {
+  const clean = Object.fromEntries(
+    Object.entries(query).filter(([, value]) => value !== "" && value != null)
+  );
+  router.push({ path: "/groups/summary", query: clean });
+}
+const groupRows = computed(() => stats.value?.by_group || []);
 
 onMounted(() => load());
 // 任意新增/修改/删除后自动重载；被页签缓存时在重新激活后刷新。
@@ -195,10 +208,10 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
         <el-button v-if="perms.menus?.contracts" @click="router.push('/contracts')">
           <el-icon><FolderOpened /></el-icon> 合同台账
         </el-button>
-        <el-button v-if="perms.menus?.group_summary" @click="router.push('/groups/summary')">
+        <el-button v-if="perms.menus?.group_summary" @click="openGroupView()">
           <el-icon><DataAnalysis /></el-icon> 分组视图
         </el-button>
-        <el-button v-if="perms.menus?.contracts || perms.menus?.contract_tags" @click="router.push('/tags/summary')">
+        <el-button v-if="perms.menus?.contracts || perms.menus?.contract_tags" @click="openTagView()">
           <el-icon><CollectionTag /></el-icon> 标签视图
         </el-button>
         <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
@@ -231,7 +244,7 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
           处理费 {{ feeStats.item_count ?? 0 }} 项 · 涉及 {{ feeStats.contract_count ?? 0 }} 份合同
         </div>
       </div>
-      <div class="kpi-card is-clickable" @click="router.push('/tags/summary')">
+      <div class="kpi-card is-clickable" @click="openTagView({ renewal: 'expired,expiring' })">
         <div class="kpi-label">需关注续签标签</div>
         <div class="kpi-value" :class="{ 'is-alert': renewalAlertCount > 0 }">{{ renewalAlertCount }}</div>
         <div class="kpi-hint">
@@ -391,6 +404,29 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
           <el-icon><PriceTag /></el-icon>暂无处理费明细（按量计费合同登记后显示）
         </div>
       </div>
+
+      <div class="panel chart-card">
+        <div class="panel-head">
+          <span class="panel-title"><el-icon><Collection /></el-icon>分组分布</span>
+          <el-button link type="primary" @click="openGroupView()">分组视图</el-button>
+        </div>
+        <div class="hbar-list">
+          <div
+            v-for="(g, i) in groupRows"
+            :key="g.key"
+            class="hbar-row is-clickable"
+            :title="`${g.key} · ${g.count} 份 · ¥${moneyExact(g.amount)}`"
+            @click="openGroupView({ keyword: g.key })"
+          >
+            <span class="hbar-label" :title="g.key">{{ g.key }}</span>
+            <div class="hbar-track">
+              <div class="hbar-fill" :style="{ width: `${(g.amount / maxBarValue(groupRows)) * 100}%`, background: chartColors[i % chartColors.length] }"></div>
+            </div>
+            <span class="hbar-value">{{ g.count }}</span>
+          </div>
+          <div v-if="!groupRows.length" class="empty-state">暂无数据</div>
+        </div>
+      </div>
     </div>
 
     <el-row :gutter="14">
@@ -516,7 +552,7 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
           <div class="panel-head">
             <span class="panel-title"><el-icon><WarningFilled /></el-icon>标签续签提醒</span>
             <span class="tool-hint">已到期、30 天内到期或续签办理中的标签合同</span>
-            <el-button link type="primary" @click="router.push('/tags/summary')">标签视图</el-button>
+            <el-button link type="primary" @click="openTagView({ renewal: 'expired,expiring,pending' })">标签视图</el-button>
           </div>
           <div v-if="renewalAlerts.length" class="tag-expiry-list">
             <div

@@ -18,6 +18,8 @@ def list_groups():
     scope_sql, scope_params = visible_contract_where(user)
     rows = db.execute(
         f"""SELECT g.*, COUNT(c.id) AS contract_count,
+                   (SELECT COUNT(*) FROM contract_tag_master t
+                     WHERE t.group_name = g.name) AS tag_count,
                    SUM(CASE WHEN c.status NOT IN ('archived', 'terminated')
                             THEN 1 ELSE 0 END) AS active_count,
                    SUM(CASE WHEN c.source = 'external' THEN 1 ELSE 0 END) AS external_count,
@@ -110,14 +112,30 @@ def update_group(group_id):
     linked = db.execute(
         "SELECT COUNT(*) AS c FROM contract WHERE group_name = ?", (group["name"],)
     ).fetchone()["c"]
+    linked_tags = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_tag_master WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
     renamed = name != group["name"]
     synced = 0
-    if renamed and linked and payload.get("sync_contracts"):
-        synced = linked
-        db.execute(
-            "UPDATE contract SET group_name = ?, updated_at = ? WHERE group_name = ?",
-            (name, now_str(), group["name"]),
-        )
+    synced_tags = 0
+    now = now_str()
+    if renamed:
+        # Renaming a group must keep every reference in sync: both contracts
+        # and tags that store the group name as plain text.
+        if linked:
+            synced = linked
+            db.execute(
+                "UPDATE contract SET group_name = ?, updated_at = ? WHERE group_name = ?",
+                (name, now, group["name"]),
+            )
+        if linked_tags:
+            synced_tags = linked_tags
+            db.execute(
+                "UPDATE contract_tag_master SET group_name = ?, updated_at = ? "
+                "WHERE group_name = ?",
+                (name, now, group["name"]),
+            )
 
     db.execute(
         """UPDATE contract_group SET
@@ -125,18 +143,35 @@ def update_group(group_id):
            WHERE id = ?""",
         (name, (payload.get("description") or "").strip() or None,
          1 if payload.get("is_active", True) else 0,
-         int(payload.get("sort_order") or 0), now_str(), group_id),
+         int(payload.get("sort_order") or 0), now, group_id),
     )
     db.commit()
     detail = f"编辑分组 {group['name']} → {name}"
     if synced:
         detail += f"，同步 {synced} 个合同"
+    if synced_tags:
+        detail += f"，同步 {synced_tags} 个标签"
     log_action("group", "update", object_id=group_id, detail=detail)
+    if renamed:
+        parts = []
+        if synced:
+            parts.append(f"{synced} 份合同")
+        if synced_tags:
+            parts.append(f"{synced_tags} 个标签")
+        message = (
+            "分组已更新，并同步更新了 " + "、".join(parts) + "的分组引用。"
+            if parts else "分组已更新。"
+        )
+    else:
+        message = "分组已更新。"
     return ok({
         "id": group_id,
+        "renamed": renamed,
         "synced": synced,
+        "synced_tags": synced_tags,
         "linked": linked,
-    }, message="分组已更新" + (f"，并同步了 {synced} 个合同。" if synced else "。"))
+        "linked_tags": linked_tags,
+    }, message=message)
 
 
 @api_bp.get("/groups/<int:group_id>")
@@ -151,7 +186,33 @@ def group_detail(group_id):
     linked = db.execute(
         "SELECT COUNT(*) AS c FROM contract WHERE group_name = ?", (group["name"],)
     ).fetchone()["c"]
-    return ok({"group": dict(group), "linked": linked})
+    contract_samples = [
+        dict(row) for row in db.execute(
+            """SELECT id, contract_no, title, status
+                 FROM contract WHERE group_name = ?
+                ORDER BY updated_at DESC, id DESC LIMIT 12""",
+            (group["name"],),
+        ).fetchall()
+    ]
+    linked_tags = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_tag_master WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
+    tag_samples = [
+        dict(row) for row in db.execute(
+            """SELECT id, name, is_active
+                 FROM contract_tag_master WHERE group_name = ?
+                ORDER BY sort_order, name LIMIT 12""",
+            (group["name"],),
+        ).fetchall()
+    ]
+    return ok({
+        "group": dict(group),
+        "linked": linked,
+        "linked_tags": linked_tags,
+        "contract_samples": contract_samples,
+        "tag_samples": tag_samples,
+    })
 
 
 @api_bp.post("/groups/<int:group_id>/toggle")
@@ -188,13 +249,17 @@ def delete_group(group_id):
     linked = db.execute(
         "SELECT COUNT(*) AS c FROM contract WHERE group_name = ?", (group["name"],)
     ).fetchone()["c"]
+    linked_tags = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_tag_master WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
     payload = body()
     migrate_to = (payload.get("migrate_to") or "").strip()
     target_name = None
-    if linked:
-        if not migrate_to:
+    if linked or linked_tags:
+        if linked and not migrate_to:
             return fail(f"该分组下还有 {linked} 个合同，请先选择迁移目标。", 422)
-        if migrate_to != "__none__":
+        if migrate_to and migrate_to != "__none__":
             try:
                 target_id = int(migrate_to)
             except (TypeError, ValueError):
@@ -206,16 +271,35 @@ def delete_group(group_id):
             if target is None:
                 return fail("迁移目标不存在。", 422)
             target_name = target["name"]
-        db.execute(
-            "UPDATE contract SET group_name = ?, updated_at = ? WHERE group_name = ?",
-            (target_name, now_str(), group["name"]),
-        )
+        if linked:
+            db.execute(
+                "UPDATE contract SET group_name = ?, updated_at = ? WHERE group_name = ?",
+                (target_name, now_str(), group["name"]),
+            )
+        if linked_tags:
+            # Tags without an explicit target become ungrouped (NULL), matching
+            # how contracts fall back to 未分组.
+            db.execute(
+                "UPDATE contract_tag_master SET group_name = ?, updated_at = ? "
+                "WHERE group_name = ?",
+                (target_name, now_str(), group["name"]),
+            )
     db.execute("DELETE FROM contract_group WHERE id = ?", (group_id,))
     db.commit()
-    log_action("group", "delete", object_id=group_id,
-               detail=f"删除分组 {group['name']}"
-                      + (f"，{linked} 个合同迁移到 {target_name or '未分组'}" if linked else ""))
-    return ok({"migrated": linked}, message=f"分组「{group['name']}」已删除。")
+    detail = f"删除分组 {group['name']}"
+    if linked:
+        detail += f"，{linked} 个合同迁移到 {target_name or '未分组'}"
+    if linked_tags:
+        detail += f"，{linked_tags} 个标签迁移到 {target_name or '未分组'}"
+    log_action("group", "delete", object_id=group_id, detail=detail)
+    return ok({
+        "migrated": linked,
+        "migrated_tags": linked_tags,
+    }, message=f"分组「{group['name']}」已删除" + (
+        f"，已迁移 {linked} 个合同" if linked else ""
+    ) + (
+        f"，已迁移 {linked_tags} 个标签" if linked_tags else ""
+    ) + "。")
 
 
 @api_bp.get("/groups/options")

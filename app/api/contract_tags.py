@@ -130,7 +130,21 @@ def tag_detail(tag_id):
              WHERE ct.tag = ? AND ({scope_sql})""",
         [row["name"]] + scope_params,
     ).fetchone()["c"]
-    return ok({"tag": dict(row), "linked": linked})
+    linked_contracts = [
+        dict(item) for item in db.execute(
+            f"""SELECT c.id, c.contract_no, c.title, c.status
+                  FROM contract_tag ct
+                  JOIN contract c ON c.id = ct.contract_id
+                 WHERE ct.tag = ? AND ({scope_sql})
+                 ORDER BY c.updated_at DESC, c.id DESC LIMIT 12""",
+            [row["name"]] + scope_params,
+        ).fetchall()
+    ]
+    return ok({
+        "tag": dict(row),
+        "linked": linked,
+        "linked_contracts": linked_contracts,
+    })
 
 
 @api_bp.put("/tags/<int:tag_id>")
@@ -156,7 +170,9 @@ def update_tag(tag_id):
     if errors:
         return fail("提交的信息有误。", 422, errors)
 
+    synced = 0
     if renamed and linked:
+        synced = linked
         db.execute(
             """INSERT OR IGNORE INTO contract_tag (contract_id, tag, created_at)
                SELECT contract_id, ?, created_at FROM contract_tag WHERE tag = ?""",
@@ -185,7 +201,11 @@ def update_tag(tag_id):
         detail=f"编辑标签 {row['name']} → {name}"
                + (f"，同步 {linked} 份合同" if renamed and linked else ""),
     )
-    return ok({"id": tag_id}, message=f"标签「{name}」已更新。")
+    return ok(
+        {"id": tag_id, "renamed": renamed, "synced": synced, "linked": linked},
+        message=f"标签「{name}」已更新"
+                + (f"，并同步更新了 {synced} 份合同的标签引用。" if synced else "。"),
+    )
 
 
 @api_bp.post("/tags/<int:tag_id>/renewal")

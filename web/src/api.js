@@ -199,14 +199,28 @@ export async function fetchBlobGet(path) {
   return response.blob();
 }
 
-/** Open a protected binary endpoint (e.g. a PDF preview) in a new tab. */
+/** Open a protected binary endpoint (e.g. a PDF / image preview) in a new tab.
+ *
+ * The tab is opened synchronously before the request so popup blockers see a
+ * direct user gesture; it is closed again when the request fails.
+ */
 export async function openBlob(path) {
-  const blob = await fetchBlobGet(path);
-  const url = URL.createObjectURL(blob);
-  const win = window.open(url, "_blank");
-  // Keep the object URL alive long enough for the browser to load the PDF.
-  setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
-  return win;
+  const win = window.open("", "_blank");
+  try {
+    const blob = await fetchBlobGet(path);
+    const url = URL.createObjectURL(blob);
+    if (win) {
+      win.location.href = url;
+    } else {
+      window.open(url, "_blank");
+    }
+    // Keep the object URL alive long enough for the browser to load the file.
+    setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
+    return win;
+  } catch (error) {
+    if (win) win.close();
+    throw error;
+  }
 }
 
 /** Trigger a browser download for a token-protected endpoint. */

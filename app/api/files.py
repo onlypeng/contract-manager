@@ -1,9 +1,10 @@
 """Contract file upload, download and version management."""
 import os
 
-from flask import current_app, request, send_file
+from flask import current_app, make_response, request, send_file
 
 from ..db import get_db
+from ..file_preview import OFFICE_RENDERERS
 from ..files import (
     _type_clause, attachment_limits, contract_file_limits, save_contract_file,
     storage_size, validate_contract_upload,
@@ -184,6 +185,75 @@ def download_file(contract_id, file_id):
         mimetype=row["mime_type"] or "application/octet-stream",
         as_attachment=True,
         download_name=row["original_name"],
+    )
+
+
+INLINE_PREVIEW_EXTS = {
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "txt", "csv",
+}
+
+
+@api_bp.get("/contracts/<int:contract_id>/files/<int:file_id>/view")
+@api_login_required
+def view_file(contract_id, file_id):
+    """Inline preview of an uploaded contract file (no ``attachment`` header).
+
+    PDF / images / plain text are served as-is; DOCX / XLSX / PPTX are
+    converted to a safe HTML page. Other formats tell the user to download,
+    because browsers cannot render them reliably.
+    """
+    db = get_db()
+    user = resolve_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    if contract is None:
+        return fail("合同不存在。", 404)
+    if not can_view_contract(user, contract):
+        return fail("你没有权限查看该文件。", 403)
+
+    db, row = _load(contract_id, file_id)
+    if row is None:
+        return fail("文件不存在。", 404)
+    absolute = safe_upload_path(row["stored_path"])
+    if not absolute or not os.path.isfile(absolute):
+        return fail("文件已丢失，请联系管理员。", 404)
+
+    name = row["original_name"] or ""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+    if ext in INLINE_PREVIEW_EXTS:
+        log_action("file", "view", object_id=file_id, contract_id=contract_id,
+                   detail=f"在线查看文件：{name}")
+        mimetype = row["mime_type"] or "application/octet-stream"
+        if ext in ("txt", "csv"):
+            # Force text/plain so the browser renders it instead of downloading.
+            mimetype = "text/plain; charset=utf-8"
+        response = send_file(
+            absolute,
+            mimetype=mimetype,
+            as_attachment=False,
+            download_name=name,
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    renderer = OFFICE_RENDERERS.get(ext)
+    if renderer is not None:
+        html = renderer(absolute, name)
+        if html is not None:
+            log_action("file", "view", object_id=file_id,
+                       contract_id=contract_id,
+                       detail=f"在线查看文件：{name}")
+            response = make_response(html)
+            response.headers["Content-Type"] = "text/html; charset=utf-8"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+
+    return fail(
+        "该文件格式暂不支持在线预览，请下载后查看。" if ext not in ("doc", "xls", "ppt")
+        else "旧版 Office 格式暂不支持在线预览，请下载后查看。",
+        422,
     )
 
 

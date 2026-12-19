@@ -1,14 +1,47 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { api, session } from "../api";
 import { useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
+const route = useRoute();
 const router = useRouter();
 const items = ref([]);
 const tableRef = ref(null);
-const filters = reactive({ keyword: "", status: "", hasContracts: "" });
+const STATUS_VALUES = ["active", "inactive"];
+const HAS_CONTRACT_VALUES = ["yes", "no"];
+function filtersFromQuery(query = {}) {
+  const raw = query || {};
+  const status = String(raw.status ?? "").trim();
+  const has = String(raw.has_contracts ?? raw.hasContracts ?? "").trim();
+  return {
+    keyword: String(raw.keyword ?? "").trim(),
+    status: STATUS_VALUES.includes(status) ? status : "",
+    hasContracts: HAS_CONTRACT_VALUES.includes(has) ? has : "",
+  };
+}
+function queryFromFilters() {
+  const query = {};
+  if (filters.keyword.trim()) query.keyword = filters.keyword.trim();
+  if (filters.status) query.status = filters.status;
+  if (filters.hasContracts) query.has_contracts = filters.hasContracts;
+  return query;
+}
+function queryFromRoute() {
+  const parsed = filtersFromQuery(route.query || {});
+  const query = {};
+  if (parsed.keyword) query.keyword = parsed.keyword;
+  if (parsed.status) query.status = parsed.status;
+  if (parsed.hasContracts) query.has_contracts = parsed.hasContracts;
+  return query;
+}
+function sameQuery(a, b) {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => a[key] === b[key]);
+}
+const filters = reactive(filtersFromQuery(route.query || {}));
 const canTagSummary = computed(() => Boolean(
   session.meta?.permissions?.menus?.contracts
   || session.meta?.permissions?.menus?.contract_tags
@@ -28,14 +61,44 @@ const filteredItems = computed(() => {
       .some((value) => String(value || "").toLowerCase().includes(keyword));
   });
 });
+function syncQueryFromFilters() {
+  if (route.path !== "/groups/summary") return;
+  const next = queryFromFilters();
+  if (!sameQuery(next, queryFromRoute())) {
+    router.replace({ path: "/groups/summary", query: next });
+  }
+}
+function applyRouteQuery() {
+  if (route.path !== "/groups/summary") return;
+  const next = filtersFromQuery(route.query || {});
+  if (
+    next.keyword === filters.keyword
+    && next.status === filters.status
+    && next.hasContracts === filters.hasContracts
+  ) {
+    return;
+  }
+  filters.keyword = next.keyword;
+  filters.status = next.status;
+  filters.hasContracts = next.hasContracts;
+}
 watch(
   () => [filters.keyword, filters.status, filters.hasContracts],
-  () => tableRef.value?.resetPage()
+  () => {
+    tableRef.value?.resetPage();
+    syncQueryFromFilters();
+  }
 );
+watch(() => route.fullPath, () => applyRouteQuery());
 function resetSummaryFilters() {
   filters.keyword = "";
   filters.status = "";
   filters.hasContracts = "";
+}
+function openTagSummary() {
+  const query = {};
+  if (filters.keyword.trim()) query.keyword = filters.keyword.trim();
+  router.push({ path: "/tags/summary", query });
 }
 
 const totals = computed(() =>
@@ -71,7 +134,7 @@ function openGroup(item) {
     <div class="page-heading">
       <div class="page-actions">
         <el-button @click="router.push('/')"><el-icon><Back /></el-icon>工作台</el-button>
-        <el-button v-if="canTagSummary" @click="router.push('/tags/summary')">
+        <el-button v-if="canTagSummary" @click="openTagSummary">
           <el-icon><CollectionTag /></el-icon>标签视图
         </el-button>
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>

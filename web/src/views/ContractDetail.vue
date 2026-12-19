@@ -351,6 +351,33 @@ function downloadSupplementFile(row) {
   }
 }
 
+// Online preview: PDF / images / text open inline; DOCX / XLSX / PPTX are
+// converted to a safe HTML preview by the server. Other formats only download.
+const PREVIEWABLE_EXTS = new Set([
+  "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "txt", "csv",
+  "docx", "xlsx", "pptx",
+]);
+function fileExt(name) {
+  const text = String(name || "");
+  const dot = text.lastIndexOf(".");
+  return dot >= 0 ? text.slice(dot + 1).toLowerCase() : "";
+}
+function canPreviewName(name) {
+  return PREVIEWABLE_EXTS.has(fileExt(name));
+}
+async function viewFile(row) {
+  try {
+    const win = await openBlob(`/contracts/${contractId.value}/files/${row.id}/view`);
+    if (!win) ElMessage.warning("预览窗口被浏览器拦截，请允许站点弹出窗口后重试。");
+  } catch (error) {
+    ElMessage.error(error.message || "打开文件失败。");
+  }
+}
+async function viewSupplementFile(row) {
+  if (!row.attachment?.id) return;
+  await viewFile({ id: row.attachment.id, original_name: row.attachment.original_name });
+}
+
 const paymentStatusTag = { planned: "info", partial: "warning", overdue: "danger", paid: "success" };
 const directionLabel = { receivable: "应收", payable: "应付" };
 const summaryBuckets = computed(() => {
@@ -1125,11 +1152,12 @@ useDataRefresh(() => {
                   <div v-if="row.is_applied" class="tool-hint supp-applied">已应用</div>
                 </template>
               </el-table-column>
-              <el-table-column label="盖章件" width="110">
+              <el-table-column label="盖章件" width="180">
                 <template #default="{ row }">
-                  <el-button v-if="row.attachment" link type="primary" @click="downloadSupplementFile(row)">
-                    {{ row.attachment.original_name }}
-                  </el-button>
+                  <template v-if="row.attachment">
+                    <el-button v-if="canPreviewName(row.attachment.original_name)" link type="primary" @click="viewSupplementFile(row)">查看</el-button>
+                    <el-button link type="primary" @click="downloadSupplementFile(row)">下载</el-button>
+                  </template>
                   <el-button v-else-if="supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">上传</el-button>
                   <span v-else class="tool-hint">-</span>
                 </template>
@@ -1207,8 +1235,9 @@ useDataRefresh(() => {
             </el-table-column>
             <el-table-column prop="uploader_name" label="上传人" width="100" />
             <el-table-column prop="uploaded_at" label="上传时间" width="160" />
-            <el-table-column label="操作" width="190" align="right">
+            <el-table-column label="操作" width="230" align="right">
               <template #default="{ row }">
+                <el-button v-if="canPreviewName(row.original_name)" link type="primary" @click="viewFile(row)">查看</el-button>
                 <el-button link type="primary" @click="downloadFile(row)">下载</el-button>
                 <el-button
                   v-if="row.file_category === 'sealed_scan' && !row.is_current && permissions.editable"
