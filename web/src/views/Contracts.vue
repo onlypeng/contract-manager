@@ -64,8 +64,8 @@ const EXPIRY_LABELS = {
   "90plus": "90 天以上到期",
 };
 const PRICING_GROUP_LABELS = {
-  payment: "有付款金额（付款 + 付款+按量）",
-  variable: "按量计费（按量 + 付款+按量）",
+  payment: "有付款金额（付款 / 付款+按量）",
+  variable: "含按量计费（按量 / 付款+按量）",
 };
 // Every filter the ledger accepts from the URL (workbench cards, deep links).
 const FILTER_KEYS = [
@@ -101,6 +101,20 @@ const signedSummary = ref({ total: 0, active: 0, archived: 0, expiring: 0, amoun
 const { isBusy, run: runRow } = useRowBusy();
 
 const filters = reactive(filtersFromQuery(route.query));
+
+// The three dictionary modes are mutually exclusive and are the only options
+// shown in the filter dropdown. Workbench KPI shortcuts may carry a composite
+// token (`payment` = 付款+付款+按量 / `variable` = 按量+付款+按量) to match
+// their totals; expose that token as an option only while it is active so the
+// select can display and switch away from it.
+const pricingFilterOptions = computed(() => {
+  const list = pricingOptions.value.map((p) => ({ label: p.label, value: p.value }));
+  const current = filters.pricing_type;
+  if (current && PRICING_GROUP_LABELS[current]) {
+    list.unshift({ label: PRICING_GROUP_LABELS[current], value: current });
+  }
+  return list;
+});
 
 const statusMap = computed(() =>
   Object.fromEntries(statuses.value.map((item) => [item.value, item.label]))
@@ -621,12 +635,11 @@ watch(
             <el-form-item label="计价方式">
               <el-select v-model="filters.pricing_type" clearable placeholder="全部计价方式">
                 <el-option
-                  v-for="(label, value) in PRICING_GROUP_LABELS"
-                  :key="value"
-                  :label="label"
-                  :value="value"
+                  v-for="p in pricingFilterOptions"
+                  :key="p.value"
+                  :label="p.label"
+                  :value="p.value"
                 />
-                <el-option v-for="p in pricingOptions" :key="p.value" :label="p.label" :value="p.value" />
               </el-select>
             </el-form-item>
           </el-col>
