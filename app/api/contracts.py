@@ -57,7 +57,7 @@ from ._helpers import (
 PER_PAGE = 20
 FORM_FIELDS = (
     "title", "contract_type", "counterparty", "amount", "pricing_type",
-    "unit_price", "price_unit", "currency",
+    "currency",
     "start_date", "signed_date", "end_date", "department", "template_id",
     "group_name", "remark", "signer",
 )
@@ -71,13 +71,69 @@ def _form(payload):
     }
 
 
-def _validate_pricing(db, form, errors, current=None):
-    """Validate the pricing-mode fields shared by every contract form.
+def _parse_fee_items(raw_items, errors):
+    """Normalise a list of processing-fee rows shared by every form.
 
-    ``pricing_type`` must be an enabled dictionary value (default fixed_total);
-    ``unit_price`` is an optional non-negative amount; ``price_unit`` is short
-    free text such as 吨 / 立方米. When the mode is ``unit_price``, a positive
-    unit price is required so a quantity-based contract is meaningful.
+    Each row is ``{item_name, unit_price, price_unit}``. ``item_name`` comes
+    from a tag (free text is tolerated for legacy rows); ``unit_price`` must be
+    a positive decimal; ``price_unit`` is short text such as 吨 / 立方米.
+    Returns a clean list of dicts. Invalid rows are skipped with an error.
+    """
+    if raw_items is None:
+        raw_items = []
+    if isinstance(raw_items, str):
+        try:
+            raw_items = json.loads(raw_items)
+        except (ValueError, TypeError):
+            errors.append("处理费用明细格式不正确。")
+            return []
+    if not isinstance(raw_items, list):
+        errors.append("处理费用明细格式不正确。")
+        return []
+
+    clean = []
+    for index, raw in enumerate(raw_items, start=1):
+        if not isinstance(raw, dict):
+            errors.append(f"处理费用第 {index} 行格式不正确。")
+            continue
+        item_name = str(raw.get("item_name") or "").strip()
+        if not item_name:
+            errors.append(f"处理费用第 {index} 行缺少处理项目。")
+            continue
+        if len(item_name) > 60:
+            errors.append(f"处理费用第 {index} 行项目名称过长。")
+            continue
+        row_errors = []
+        unit_price = parse_amount(
+            raw.get("unit_price"), row_errors, label=f"处理费用第 {index} 行单价",
+            positive=True,
+        )
+        if row_errors:
+            errors.extend(row_errors)
+            continue
+        price_unit = str(raw.get("price_unit") or "").strip()
+        if len(price_unit) > 20:
+            errors.append(f"处理费用第 {index} 行计价单位不能超过 20 个字符。")
+            price_unit = price_unit[:20]
+        clean.append({
+            "item_name": item_name,
+            "unit_price": unit_price,
+            "price_unit": price_unit or None,
+            "sort_order": len(clean),
+        })
+    return clean
+
+
+def _validate_pricing(db, form, errors, current=None, fee_items=None):
+    """Validate pricing mode + processing-fee rows for every contract form.
+
+    Modes (``pricing_type`` dictionary):
+      * ``fixed_total`` (付款): ``amount`` required and > 0; no fee rows needed.
+      * ``unit_price`` (按量计费): ``amount`` must be empty; fee rows required.
+      * ``mixed`` (付款+按量): ``amount`` required and > 0; fee rows required.
+
+    Only ``amount`` is ever counted in ledger/dashboard/approval totals; fee
+    rows are informational unit prices and never enter any money aggregate.
     """
     from ..dictionaries import active_dict_values
 
@@ -93,17 +149,72 @@ def _validate_pricing(db, form, errors, current=None):
         errors.append("计价方式不在启用字典中，请从下拉框选择。")
         raw_type = default if default in allowed else "fixed_total"
 
-    unit_price = parse_amount(
-        form.get("unit_price", ""), errors, label="单价", allow_negative=False
-    )
-    price_unit = (form.get("price_unit", "") or "").strip()
-    if len(price_unit) > 20:
-        errors.append("计价单位不能超过 20 个字符。")
-        price_unit = price_unit[:20]
+    rows = _parse_fee_items(fee_items, errors)
+    amount = parse_amount(form.get("amount", ""), errors)
 
-    if raw_type == "unit_price" and (unit_price is None or unit_price <= 0):
-        errors.append("按单价计费时，单价必须大于 0。")
-    return raw_type, unit_price, price_unit or None
+    if raw_type == "unit_price":
+        if amount not in (None, 0):
+            errors.append("按量计费的合同金额应留空，付款金额才计入统计。")
+            amount = None
+        if not rows:
+            errors.append("按量计费至少需要填写一项处理费用。")
+    elif raw_type == "mixed":
+        if amount is None or amount <= 0:
+            errors.append("付款+按量模式必须填写大于 0 的付款金额。")
+        if not rows:
+            errors.append("付款+按量模式至少需要填写一项处理费用。")
+    else:  # fixed_total
+        if amount is None or amount <= 0:
+            errors.append("付款模式必须填写大于 0 的合同金额。")
+        rows = []  # 付款模式忽略明细
+
+    return raw_type, amount, rows
+
+
+def _load_fee_items(db, contract_id):
+    """Return the processing-fee rows for a contract as plain dicts."""
+    rows = db.execute(
+        "SELECT item_name, unit_price, price_unit, sort_order "
+        "FROM contract_fee_item WHERE contract_id = ? ORDER BY sort_order, id",
+        (contract_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _fee_items_summary(db, contract_ids):
+    """Batch map contract_id -> readable fee-row summary for exports."""
+    result = {}
+    ids = [cid for cid in contract_ids if cid is not None]
+    if not ids:
+        return result
+    placeholders = ",".join("?" for _ in ids)
+    for row in db.execute(
+        f"SELECT contract_id, item_name, unit_price, price_unit "
+        f"FROM contract_fee_item WHERE contract_id IN ({placeholders}) "
+        f"ORDER BY contract_id, sort_order, id",
+        ids,
+    ).fetchall():
+        unit = row["price_unit"] or ""
+        price = row["unit_price"]
+        price_text = f"{price:g}" if price is not None else ""
+        label = f"{row['item_name']} {price_text}元{unit}".strip()
+        result.setdefault(row["contract_id"], []).append(label)
+    return {cid: "；".join(labels) for cid, labels in result.items()}
+
+
+def _save_fee_items(db, contract_id, items):
+    """Replace all processing-fee rows for a contract (delete-then-insert)."""
+    db.execute("DELETE FROM contract_fee_item WHERE contract_id = ?", (contract_id,))
+    for item in items or []:
+        db.execute(
+            """INSERT INTO contract_fee_item
+                 (contract_id, item_name, unit_price, price_unit, sort_order,
+                  created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (contract_id, item["item_name"], item["unit_price"],
+             item.get("price_unit"), item.get("sort_order", 0),
+             now_str(), now_str()),
+        )
 
 
 def _validate_contract_fields(form, errors):
@@ -179,7 +290,19 @@ def _resolve_template_values(db, result, raw_json, contract_no=None):
             "SELECT * FROM counterparty WHERE name = ? LIMIT 1", (name,)
         ).fetchone()
         counterparty = dict(row) if row else None
-    return apply_system_values(raw, read_company(db), counterparty, context)
+    values = apply_system_values(raw, read_company(db), counterparty, context)
+    # 处理费明细作为表格变量注入正文，供 {{表格:处理费用}} 渲染。
+    fee_rows = result.get("fee_items") or []
+    if fee_rows:
+        values["处理费用"] = [
+            {
+                "项目": row["item_name"],
+                "单价": row["unit_price"],
+                "单位": row.get("price_unit") or "",
+            }
+            for row in fee_rows
+        ]
+    return values
 
 
 def _required_field_errors(db, result, values):
@@ -262,7 +385,7 @@ def _validate_department(db, raw_department, user, errors, current=None):
     return row["name"]
 
 
-def _validate(db, form, contract=None, user=None):
+def _validate(db, form, contract=None, user=None, fee_items=None):
     errors = []
     _validate_contract_fields(form, errors)
     title = form["title"]
@@ -271,8 +394,9 @@ def _validate(db, form, contract=None, user=None):
         errors.append("标题和相对方均为必填项。")
 
     contract_type, currency = _check_contract_enums(db, form, errors, current=contract)
-    amount = parse_amount(form["amount"], errors)
-    pricing_type, unit_price, price_unit = _validate_pricing(db, form, errors, current=contract)
+    pricing_type, amount, fee_rows = _validate_pricing(
+        db, form, errors, current=contract, fee_items=fee_items
+    )
     start_date = parse_form_date(form["start_date"], "开始日期", errors)
     signed_date = parse_form_date(form["signed_date"], "签订日期", errors)
     end_date = parse_form_date(form["end_date"], "结束日期", errors)
@@ -297,8 +421,7 @@ def _validate(db, form, contract=None, user=None):
         "currency": currency,
         "amount": amount,
         "pricing_type": pricing_type,
-        "unit_price": unit_price,
-        "price_unit": price_unit,
+        "fee_items": fee_rows,
         "start_date": start_date,
         "signed_date": signed_date,
         "end_date": end_date,
@@ -506,6 +629,7 @@ def contract_detail(contract_id):
         "notify_recipients": notify_recipients,
         "type_label": dict_label(db, "contract_type", contract["contract_type"]),
         "pricing_label": dict_label(db, "pricing_type", contract["pricing_type"]),
+        "fee_items": _load_fee_items(db, contract_id),
         "days_left": days_left,
         "files": file_items,
         "instance": as_dict(instance),
@@ -554,7 +678,9 @@ def _create_contract_record(db, user, payload):
     Returns ``(data, errors, fail_message)``; ``errors`` is empty on success.
     """
     form = _form(payload)
-    result = _validate(db, form, user=user)
+    result = _validate(
+        db, form, user=user, fee_items=(payload or {}).get("fee_items")
+    )
     errors = list(result["errors"])
     raw_tags = (payload or {}).get("tags")
     if raw_tags is None:
@@ -592,15 +718,15 @@ def _create_contract_record(db, user, payload):
     cursor = db.execute(
         """INSERT INTO contract
              (contract_no, title, contract_type, counterparty, amount, pricing_type,
-              unit_price, price_unit, currency,
+              currency,
               start_date, signed_date, end_date, owner_id, department, department_id,
               template_id, template_values, seal_enabled, group_name, status,
               original_location, remark, renewed_from_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, result["title"], result["contract_type"],
             result["counterparty"], result["amount"], result["pricing_type"],
-            result["unit_price"], result["price_unit"], result["currency"],
+            result["currency"],
             result["start_date"], result["signed_date"], result["end_date"],
             user["id"],
             result["department"] or user["department"],
@@ -612,6 +738,7 @@ def _create_contract_record(db, user, payload):
     )
     contract_id = cursor.lastrowid
     save_contract_tags(db, contract_id, tags)
+    _save_fee_items(db, contract_id, result["fee_items"])
     db.commit()
     if renewed_from_id:
         log_action("contract", "create", object_id=contract_id,
@@ -659,8 +786,6 @@ IMPORT_HEADERS = {
     "相对方": "counterparty", "counterparty": "counterparty",
     "金额": "amount", "amount": "amount",
     "计价方式": "pricing_type", "pricing_type": "pricing_type",
-    "单价": "unit_price", "unit_price": "unit_price",
-    "计价单位": "price_unit", "price_unit": "price_unit",
     "币种": "currency", "currency": "currency",
     "开始日期": "start_date", "start_date": "start_date",
     "签订日期": "signed_date", "signed_date": "signed_date",
@@ -671,7 +796,7 @@ IMPORT_HEADERS = {
     "备注": "remark", "remark": "remark",
 }
 IMPORT_TEMPLATE_HEADERS = [
-    "标题", "合同类型", "相对方", "金额", "计价方式", "单价", "计价单位", "币种",
+    "标题", "合同类型", "相对方", "金额", "计价方式", "币种",
     "开始日期", "签订日期", "结束日期", "分组", "部门", "签署人", "备注",
 ]
 
@@ -848,7 +973,9 @@ def update_contract(contract_id):
     user = resolve_user()
     payload = body() or {}
     form = _form(payload)
-    result = _validate(db, form, contract=contract, user=user)
+    result = _validate(
+        db, form, contract=contract, user=user, fee_items=payload.get("fee_items")
+    )
     existing_tags = [
         row["tag"] for row in db.execute(
             "SELECT tag FROM contract_tag WHERE contract_id = ?",
@@ -894,7 +1021,7 @@ def update_contract(contract_id):
     db.execute(
         """UPDATE contract SET
              title = ?, contract_type = ?, counterparty = ?, amount = ?,
-             pricing_type = ?, unit_price = ?, price_unit = ?, currency = ?,
+             pricing_type = ?, currency = ?,
              start_date = ?, signed_date = ?, end_date = ?,
              department = ?, department_id = ?, template_id = ?, template_values = ?,
              seal_enabled = ?, group_name = ?, original_location = ?, remark = ?,
@@ -902,8 +1029,8 @@ def update_contract(contract_id):
            WHERE id = ?""",
         (
             result["title"], result["contract_type"], result["counterparty"],
-            result["amount"], result["pricing_type"], result["unit_price"],
-            result["price_unit"], result["currency"], result["start_date"],
+            result["amount"], result["pricing_type"], result["currency"],
+            result["start_date"],
             result["signed_date"], result["end_date"], result["department"],
             _department_id(db, result["department"]), result["template_id"],
             template_values, seal_enabled, result["group_name"], location,
@@ -912,6 +1039,7 @@ def update_contract(contract_id):
         ),
     )
     save_contract_tags(db, contract_id, tags)
+    _save_fee_items(db, contract_id, result["fee_items"])
     db.commit()
     log_action("contract", "update", object_id=contract_id,
                contract_id=contract_id, detail="编辑合同基本信息")
@@ -1001,8 +1129,9 @@ def create_external_contract():
     contract_type, currency = _check_contract_enums(db, form, errors)
     signed_date = parse_form_date(raw_signed, "签订日期", errors)
     end_date = parse_form_date(raw_end, "到期日期", errors)
-    amount = parse_amount(form["amount"], errors)
-    pricing_type, unit_price, price_unit = _validate_pricing(db, form, errors)
+    pricing_type, amount, fee_rows = _validate_pricing(
+        db, form, errors, fee_items=request.form.get("fee_items")
+    )
     validate_date_order(None, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
     validated_dept = _validate_department(db, form["department"], user, errors)
@@ -1031,14 +1160,14 @@ def create_external_contract():
     cursor = db.execute(
         """INSERT INTO contract
              (contract_no, title, contract_type, counterparty, amount, pricing_type,
-              unit_price, price_unit, currency,
+              currency,
               start_date, end_date, owner_id, department, department_id, template_id,
               source, group_name, status, signed_date, signer,
               original_location, remark, renewed_from_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, form["title"], contract_type, form["counterparty"],
-            amount, pricing_type, unit_price, price_unit,
+            amount, pricing_type,
             currency, form["start_date"] or None, end_date,
             user["id"], validated_dept or user["department"],
             _department_id(db, validated_dept or user["department"]),
@@ -1049,6 +1178,7 @@ def create_external_contract():
     )
     contract_id = cursor.lastrowid
     save_contract_tags(db, contract_id, tags)
+    _save_fee_items(db, contract_id, fee_rows)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "外部合同盖章件", warnings)
     attachments = [
@@ -1120,8 +1250,9 @@ def create_signed_contract():
     signed_date = parse_form_date(raw_signed, "签订日期", errors)
     end_date = parse_form_date(raw_end, "到期日期", errors)
     start_date = parse_form_date(form["start_date"], "开始日期", errors)
-    amount = parse_amount(form["amount"], errors)
-    pricing_type, unit_price, price_unit = _validate_pricing(db, form, errors)
+    pricing_type, amount, fee_rows = _validate_pricing(
+        db, form, errors, fee_items=request.form.get("fee_items")
+    )
     validate_date_order(start_date, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
     validated_dept = _validate_department(db, form["department"], user, errors)
@@ -1150,14 +1281,14 @@ def create_signed_contract():
     cursor = db.execute(
         """INSERT INTO contract
              (contract_no, title, contract_type, counterparty, amount, pricing_type,
-              unit_price, price_unit, currency,
+              currency,
               start_date, signed_date, end_date, owner_id, department, department_id,
               template_id, source, group_name, status, signer,
               original_location, remark, renewed_from_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             contract_no, form["title"], contract_type, form["counterparty"],
-            amount, pricing_type, unit_price, price_unit,
+            amount, pricing_type,
             currency, start_date, signed_date, end_date,
             user["id"], validated_dept or user["department"],
             _department_id(db, validated_dept or user["department"]),
@@ -1168,6 +1299,7 @@ def create_signed_contract():
     )
     contract_id = cursor.lastrowid
     save_contract_tags(db, contract_id, tags)
+    _save_fee_items(db, contract_id, fee_rows)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "已签合同扫描件", warnings)
     attachments = [
@@ -1827,10 +1959,11 @@ def export_contracts():
     sheet.title = "合同台账"
     sheet.append([
         "合同编号", "标题", "来源", "分组", "合同类型", "相对方", "金额",
-        "计价方式", "单价", "计价单位", "币种",
+        "计价方式", "处理费用明细", "币种",
         "开始日期", "签订日期", "结束日期", "负责人", "部门", "状态",
         "签署人", "原件位置", "备注", "创建时间",
     ])
+    fee_map = _fee_items_summary(db, [row["id"] for row in rows])
     for row in rows:
         sheet.append([
             row["contract_no"], row["title"],
@@ -1839,7 +1972,7 @@ def export_contracts():
             ),
             row["group_name"], row["contract_type"], row["counterparty"],
             row["amount"], dict_label(db, "pricing_type", row["pricing_type"]),
-            row["unit_price"], row["price_unit"], row["currency"],
+            fee_map.get(row["id"], ""), row["currency"],
             row["start_date"], row["signed_date"],
             row["end_date"], row["owner_name"], row["department"],
             STATUS_LABELS.get(row["status"], row["status"]),

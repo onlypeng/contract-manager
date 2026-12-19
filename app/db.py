@@ -112,9 +112,7 @@ CREATE TABLE IF NOT EXISTS contract (
   contract_type TEXT NOT NULL,
   counterparty TEXT NOT NULL,
   amount REAL,
-  pricing_type TEXT NOT NULL DEFAULT 'fixed_total',  -- 计价方式：fixed_total 固定总价 / unit_price 按单价计费（字典）
-  unit_price REAL,                                   -- 单价（按单价计费时填写）
-  price_unit TEXT,                                   -- 计价单位，如 吨 / 立方米
+  pricing_type TEXT NOT NULL DEFAULT 'fixed_total',  -- 计价方式：fixed_total 付款 / unit_price 按量计费 / mixed 付款+按量（字典）
   currency TEXT DEFAULT 'CNY',
   start_date TEXT,
   end_date TEXT,
@@ -140,6 +138,20 @@ CREATE TABLE IF NOT EXISTS contract (
 );
 CREATE INDEX IF NOT EXISTS idx_contract_status ON contract(status);
 CREATE INDEX IF NOT EXISTS idx_contract_end_date ON contract(end_date);
+
+-- 合同处理费明细（按量计费/付款+按量：每项一行，项目取自标签，单价不进金额统计）
+CREATE TABLE IF NOT EXISTS contract_fee_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  contract_id INTEGER NOT NULL,
+  item_name TEXT NOT NULL,        -- 处理项目（标签名）
+  unit_price REAL NOT NULL,       -- 单价
+  price_unit TEXT,                -- 计价单位，如 吨 / 立方米
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (contract_id) REFERENCES contract(id)
+);
+CREATE INDEX IF NOT EXISTS idx_fee_item_contract ON contract_fee_item(contract_id);
 
 -- 合同编号按日原子自增，避免并发下 COUNT(*) 产生重号
 CREATE TABLE IF NOT EXISTS contract_sequence (
@@ -473,9 +485,10 @@ DEFAULT_DICTIONARIES = (
         ("JPY", "日元 (JPY)", 0),
         ("GBP", "英镑 (GBP)", 0),
     )),
-    ("pricing_type", "计价方式", "合同金额的计价方式：固定总价 / 按单价计费（按量结算）", 25, (
-        ("fixed_total", "固定总价", 1),
-        ("unit_price", "按单价计费", 0),
+    ("pricing_type", "计价方式", "合同金额的计价方式：付款 / 按量计费（单价×实际量）/ 付款+按量；仅付款部分计入金额统计", 25, (
+        ("fixed_total", "付款", 1),
+        ("unit_price", "按量计费", 0),
+        ("mixed", "付款+按量", 0),
     )),
     ("gender", "性别", "用户档案中的性别选项", 30, (
         ("male", "男", 1),
@@ -662,6 +675,30 @@ def _seed_dictionaries(conn, now):
                    VALUES (?, ?, ?, ?, 1, ?, NULL, ?, ?)""",
                 (code, value, label, order + index, is_default, now, now),
             )
+
+    # v2.18.0 pricing_type 三模式迁移：修正旧 label、补齐 mixed 选项、恢复默认标记。
+    # 不删除任何行以保留管理员自定义；只按已知 value 更新 label/sort/default/is_active。
+    pricing_entries = (
+        ("fixed_total", "付款", 25, 1),
+        ("unit_price", "按量计费", 26, 0),
+        ("mixed", "付款+按量", 27, 0),
+    )
+    for value, label, sort_order, is_default in pricing_entries:
+        conn.execute(
+            """UPDATE dict_entry
+                 SET label = ?, sort_order = ?, is_default = ?, is_active = 1,
+                     updated_at = ?
+               WHERE type_code = 'pricing_type' AND value = ?""",
+            (label, sort_order, is_default, now, value),
+        )
+    conn.execute(
+        """UPDATE dict_type SET description = ?, updated_at = ?
+           WHERE code = 'pricing_type'""",
+        (
+            "合同金额的计价方式：付款 / 按量计费（单价×实际量）/ 付款+按量；仅付款部分计入金额统计",
+            now,
+        ),
+    )
 
     # Pull distinct legacy values used by real data into the dictionary.
     # ``default`` is an approval-flow fallback key, not a real contract type.
@@ -992,10 +1029,11 @@ def init_db(app=None):
                 "ALTER TABLE contract ADD COLUMN pricing_type "
                 "TEXT NOT NULL DEFAULT 'fixed_total'"
             )
-        if "unit_price" not in columns:
-            conn.execute("ALTER TABLE contract ADD COLUMN unit_price REAL")
-        if "price_unit" not in columns:
-            conn.execute("ALTER TABLE contract ADD COLUMN price_unit TEXT")
+        # v2.18.0: 单价从合同主字段移除，改由 contract_fee_item 明细承载。
+        # SQLite 3.35+ 支持 DROP COLUMN；仅当列仍存在时移除（幂等）。
+        for legacy_col in ("unit_price", "price_unit"):
+            if legacy_col in columns:
+                conn.execute(f"ALTER TABLE contract DROP COLUMN {legacy_col}")
         for table in ("user", "contract"):
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "department_id" not in cols:

@@ -29,6 +29,9 @@ const importResult = ref(null);
 const meta = computed(() => session.meta || {});
 const statuses = computed(() => meta.value.statuses || []);
 const types = computed(() => meta.value.dicts?.contract_type || []);
+const pricingLabels = computed(() =>
+  Object.fromEntries((meta.value.dicts?.pricing_type || []).map((p) => [p.value, p.label]))
+);
 const tagOptions = computed(() => meta.value.tags || []);
 const tagGroups = computed(() => {
   const map = new Map();
@@ -480,12 +483,12 @@ watch(
           </template>
         </el-table-column>
         <el-table-column prop="counterparty" label="相对方" min-width="150" show-overflow-tooltip />
-        <el-table-column label="金额 / 计价" min-width="160" align="right">
+        <el-table-column label="付款金额 / 计价" min-width="150" align="right">
           <template #default="{ row }">
-            <span class="num-strong">{{ row.amount != null ? Number(row.amount).toFixed(2) : "-" }}</span>
+            <span class="num-strong">{{ row.amount != null ? Number(row.amount).toFixed(2) : (row.pricing_type === "unit_price" ? "按量" : "-") }}</span>
             <span class="tool-hint" v-if="row.amount != null"> {{ row.currency }}</span>
-            <div v-if="row.pricing_type === 'unit_price'" class="tool-hint">
-              按单价 ¥{{ row.unit_price != null ? Number(row.unit_price).toFixed(2) : "-" }}{{ row.price_unit ? "/" + row.price_unit : "" }}
+            <div v-if="row.pricing_type && row.pricing_type !== 'fixed_total'" class="tool-hint">
+              {{ pricingLabels[row.pricing_type] || row.pricing_type }}
             </div>
           </template>
         </el-table-column>

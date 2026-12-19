@@ -95,8 +95,9 @@ const statusMap = computed(() =>
 );
 const pricingLabel = computed(() => {
   const code = contract.value?.pricing_type || "fixed_total";
-  return (session.meta?.dicts?.pricing_type || []).find((p) => p.value === code)?.label || "固定总价";
+  return (session.meta?.dicts?.pricing_type || []).find((p) => p.value === code)?.label || "付款";
 });
+const feeItems = computed(() => detail.value?.fee_items || []);
 const statusTag = {
   draft: "info",
   approving: "warning",
@@ -769,15 +770,10 @@ useDataRefresh(() => {
           <span class="meta-chip"><el-icon><OfficeBuilding /></el-icon>{{ contract.counterparty }}</span>
           <span class="meta-chip">
             <el-icon><Money /></el-icon>
-            {{ contract.amount != null ? Number(contract.amount).toFixed(2) + " " + contract.currency : "未填写金额" }}
-            <template v-if="contract.pricing_type === 'unit_price' && contract.unit_price != null">
-              （{{ pricingLabel }}：¥{{ Number(contract.unit_price).toFixed(2) }}/{{ contract.price_unit || '单位' }}）
-            </template>
-            <template v-else-if="contract.pricing_type && contract.pricing_type !== 'fixed_total'">
-              （{{ pricingLabel }}）
-            </template>
+            付款金额 {{ contract.amount != null ? Number(contract.amount).toFixed(2) + " " + contract.currency : (contract.pricing_type === "unit_price" ? "（按量计费，无付款）" : "未填写") }}
           </span>
           <span class="meta-chip"><el-icon><Calendar /></el-icon>{{ contract.start_date || "—" }} 至 {{ contract.end_date || "—" }}</span>
+          <span class="meta-chip" v-if="contract.pricing_type && contract.pricing_type !== 'fixed_total'">计价方式：{{ pricingLabel }}</span>
           <span v-if="detail.days_left != null && detail.days_left < 0" class="meta-chip is-danger">
             <el-icon><WarningFilled /></el-icon>已逾期 {{ -detail.days_left }} 天
           </span>
@@ -892,6 +888,23 @@ useDataRefresh(() => {
                     {{ contract.remark }}
                   </el-descriptions-item>
                 </el-descriptions>
+
+                <div v-if="feeItems.length" class="fee-detail-block">
+                  <div class="section-title" style="margin-top: 18px">
+                    处理费用明细
+                    <span class="tool-hint">（单价仅供商务参考，不计入金额统计）</span>
+                  </div>
+                  <el-table :data="feeItems" border size="small">
+                    <el-table-column type="index" label="#" width="50" />
+                    <el-table-column prop="item_name" label="处理项目" />
+                    <el-table-column label="单价" align="right">
+                      <template #default="{ row }">¥{{ Number(row.unit_price).toFixed(2) }}</template>
+                    </el-table-column>
+                    <el-table-column prop="price_unit" label="计价单位">
+                      <template #default="{ row }">{{ row.price_unit || "-" }}</template>
+                    </el-table-column>
+                  </el-table>
+                </div>
 
                 <div v-if="counterpartyProfile" class="cp-block">
                   <div class="section-title" style="margin-top: 18px">

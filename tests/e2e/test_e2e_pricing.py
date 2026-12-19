@@ -1,8 +1,13 @@
-"""E2E: 计价方式（固定总价 / 按单价计费）全链路。
+"""E2E: 计价方式三模式（付款 / 按量计费 / 付款+按量）与处理费明细全链路。
 
-覆盖：字典下发、按单价创建/编辑、字段校验（按单价时单价必填且>0）、
-详情/台账返回新字段、导出列、模板变量（计价方式标签 / 单价 / 单价大写），
-以及金额大写仍基于「暂定金额」字段。
+覆盖：
+- 字典下发三模式、fixed_total 为默认；旧单价系统变量已移除
+- 付款模式：金额必填>0、无明细；金额计入统计
+- 按量计费：金额必须留空、明细必填；明细不进金额统计
+- 付款+按量：金额>0 且明细必填
+- 处理费明细 CRUD：详情返回、编辑覆盖、校验（项目/单价）
+- 台账返回 pricing_type、导出列不崩溃、含明细摘要
+- 正文：计价方式显示字典 label；合同金额大写仍基于金额字段
 """
 import json
 import os
@@ -47,55 +52,96 @@ r = client.post("/api/auth/login", json={"username": "admin", "password": "Admin
 H = {"Authorization": "Bearer " + (jr(r).get("data") or {}).get("token", "")}
 check("admin login", "Authorization" in H and len(H["Authorization"]) > 20)
 
-# ---- 字典：计价方式随 meta 下发 ----
+# ---- 数据库结构：旧单价字段已移除，明细子表存在 ----
+from app.db import get_db  # noqa: E402
+with app.app_context():
+    db = get_db()
+    cols = [row[1] for row in db.execute("PRAGMA table_info(contract)")]
+    check("legacy unit_price column removed", "unit_price" not in cols, str(cols))
+    check("legacy price_unit column removed", "price_unit" not in cols, str(cols))
+    tables = [row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")]
+    check("fee item table exists", "contract_fee_item" in tables)
+
+# ---- 字典：三模式随 meta 下发 ----
 meta = (jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {})
 pt = meta.get("dicts", {}).get("pricing_type") or []
-check("pricing_type dict loaded", {x["value"] for x in pt} >= {"fixed_total", "unit_price"},
-      str(pt))
+pt_values = {x["value"] for x in pt}
+check("pricing_type dict has 3 modes",
+      pt_values == {"fixed_total", "unit_price", "mixed"}, str(pt))
 check("fixed_total is default",
       any(x["value"] == "fixed_total" and x["is_default"] for x in pt), str(pt))
+check("mode labels",
+      {x["value"]: x["label"] for x in pt} == {
+          "fixed_total": "付款", "unit_price": "按量计费", "mixed": "付款+按量"},
+      str([(x["value"], x["label"]) for x in pt]))
 
-# ---- 系统变量表包含计价变量 ----
+# ---- 系统变量：单价变量已移除，计价方式保留 ----
 r = client.get("/api/templates/system-vars", headers=H)
 items = (jr(r).get("data") or {}).get("items") or []
 names = {i.get("name"): i for i in items}
-for name, source in (
-    ("计价方式", "contract.pricing_type"),
-    ("单价", "contract.unit_price"),
-    ("单价大写", "contract.unit_price_upper"),
-    ("计价单位", "contract.price_unit"),
-):
-    check(f"system var {name}", names.get(name, {}).get("source") == source,
-          str(names.get(name)))
+check("system var 计价方式 kept",
+      names.get("计价方式", {}).get("source") == "contract.pricing_type")
+for gone in ("单价", "单价大写", "计价单位"):
+    check(f"system var {gone} removed", gone not in names, str(names.get(gone)))
 
 base = {
     "title": "污泥处置合同",
     "contract_type": "危废处置合同",
     "counterparty": "测试环保公司",
-    "amount": "80000",
     "currency": "CNY",
     "start_date": "2026-01-01",
     "signed_date": "2026-01-01",
     "end_date": "2026-12-31",
 }
+fee_rows = [
+    {"item_name": "污泥", "unit_price": "800", "price_unit": "吨"},
+    {"item_name": "废渣", "unit_price": "500", "price_unit": "吨"},
+    {"item_name": "飞灰", "unit_price": "1200", "price_unit": "吨"},
+]
 
-# ---- 按单价计费：单价必填且 > 0 ----
+# ---- 校验：付款模式金额必填 ----
 bad = client.post("/api/contracts", headers=H,
-                  json={**base, "pricing_type": "unit_price", "unit_price": ""})
-check("unit_price mode rejects empty unit price", bad.status_code == 422,
+                  json={**base, "pricing_type": "fixed_total", "amount": ""})
+check("fixed_total rejects empty amount", bad.status_code == 422,
+      f"{bad.status_code} {str(jr(bad))[:200]}")
+
+# ---- 校验：按量计费金额须留空 + 明细必填 ----
+bad = client.post("/api/contracts", headers=H,
+                  json={**base, "pricing_type": "unit_price", "amount": "", "fee_items": []})
+check("unit_price requires fee items", bad.status_code == 422,
       f"{bad.status_code} {str(jr(bad))[:200]}")
 bad = client.post("/api/contracts", headers=H,
-                  json={**base, "pricing_type": "unit_price", "unit_price": "0"})
-check("unit_price mode rejects zero unit price", bad.status_code == 422,
+                  json={**base, "pricing_type": "unit_price", "amount": "80000",
+                        "fee_items": fee_rows})
+check("unit_price rejects non-empty amount", bad.status_code == 422,
       f"{bad.status_code} {str(jr(bad))[:200]}")
 bad = client.post("/api/contracts", headers=H,
-                  json={**base, "pricing_type": "not_in_dict", "unit_price": "800"})
+                  json={**base, "pricing_type": "unit_price", "amount": "",
+                        "fee_items": [{"item_name": "污泥", "unit_price": "0"}]})
+check("unit_price rejects zero unit price", bad.status_code == 422,
+      f"{bad.status_code} {str(jr(bad))[:200]}")
+
+# ---- 校验：付款+按量金额与明细都要 ----
+bad = client.post("/api/contracts", headers=H,
+                  json={**base, "pricing_type": "mixed", "amount": "10000", "fee_items": []})
+check("mixed requires fee items", bad.status_code == 422,
+      f"{bad.status_code} {str(jr(bad))[:200]}")
+bad = client.post("/api/contracts", headers=H,
+                  json={**base, "pricing_type": "mixed", "amount": "", "fee_items": fee_rows})
+check("mixed requires amount", bad.status_code == 422,
+      f"{bad.status_code} {str(jr(bad))[:200]}")
+
+# ---- 无效模式 ----
+bad = client.post("/api/contracts", headers=H,
+                  json={**base, "pricing_type": "not_in_dict", "amount": "1000"})
 check("invalid pricing_type rejected", bad.status_code == 422,
       f"{bad.status_code} {str(jr(bad))[:200]}")
 
-# ---- 正常创建：按单价计费 800 元/吨，暂定总额 80000 ----
-payload = {**base, "pricing_type": "unit_price", "unit_price": "800", "price_unit": "吨"}
-r = client.post("/api/contracts", headers=H, json=payload)
+# ---- 正常创建：按量计费 + 3 项处理费，金额留空 ----
+cid = None
+r = client.post("/api/contracts", headers=H,
+                json={**base, "pricing_type": "unit_price", "amount": "", "fee_items": fee_rows})
 cr = jr(r)
 cid = (cr.get("data") or {}).get("id")
 check("create unit-price contract", r.status_code in (200, 201) and bool(cid),
@@ -104,52 +150,79 @@ check("create unit-price contract", r.status_code in (200, 201) and bool(cid),
 if cid:
     detail = (jr(client.get(f"/api/contracts/{cid}", headers=H)).get("data") or {})
     c = detail.get("contract") or {}
-    check("detail returns pricing_type", c.get("pricing_type") == "unit_price", str(c.get("pricing_type")))
-    check("detail returns unit_price", float(c.get("unit_price") or 0) == 800.0, str(c.get("unit_price")))
-    check("detail returns price_unit", c.get("price_unit") == "吨", str(c.get("price_unit")))
-    check("detail type label resolved", detail.get("pricing_label") == "按单价计费"
-          or detail.get("type_label") == "危废处置合同", "label check")
+    check("detail pricing_type", c.get("pricing_type") == "unit_price", str(c.get("pricing_type")))
+    check("detail amount empty", c.get("amount") in (None, 0), str(c.get("amount")))
+    check("pricing_label resolved", detail.get("pricing_label") == "按量计费",
+          str(detail.get("pricing_label")))
+    items = detail.get("fee_items") or []
+    check("detail returns 3 fee items", len(items) == 3, str(items))
+    check("fee item fields",
+          bool(items) and items[0].get("item_name") == "污泥"
+          and float(items[0].get("unit_price") or 0) == 800.0
+          and items[0].get("price_unit") == "吨",
+          str(items[0]) if items else "no items")
+    check("fee items sorted", [i["item_name"] for i in items] == ["污泥", "废渣", "飞灰"],
+          str([i["item_name"] for i in items]))
 
-    # ---- 编辑：改为固定总价并保留单价信息 ----
+    # ---- 编辑：改为付款+按量，覆盖明细 ----
     r = client.put(f"/api/contracts/{cid}", headers=H,
-                   json={**payload, "pricing_type": "fixed_total", "unit_price": "800", "price_unit": "吨"})
-    check("update contract pricing mode", r.status_code == 200,
-          f"{r.status_code} {str(jr(r))[:200]}")
-    c2 = (jr(client.get(f"/api/contracts/{cid}", headers=H)).get("data") or {}).get("contract") or {}
-    check("update persisted pricing_type", c2.get("pricing_type") == "fixed_total",
-          str(c2.get("pricing_type")))
+                   json={**base, "pricing_type": "mixed", "amount": "20000",
+                         "fee_items": [{"item_name": "污泥", "unit_price": "850", "price_unit": "吨"}]})
+    check("update to mixed mode", r.status_code == 200, f"{r.status_code} {str(jr(r))[:200]}")
+    detail2 = (jr(client.get(f"/api/contracts/{cid}", headers=H)).get("data") or {})
+    c2 = detail2.get("contract") or {}
+    items2 = detail2.get("fee_items") or []
+    check("update persisted mode", c2.get("pricing_type") == "mixed", str(c2.get("pricing_type")))
+    check("update persisted amount", float(c2.get("amount") or 0) == 20000.0, str(c2.get("amount")))
+    check("fee items replaced not appended", len(items2) == 1 and items2[0]["item_name"] == "污泥"
+          and float(items2[0]["unit_price"]) == 850.0, str(items2))
 
-# ---- 模板正文变量：计价方式显示字典 label，单价大写中文 ----
+    # ---- 编辑：改回付款模式，明细应被清空 ----
+    r = client.put(f"/api/contracts/{cid}", headers=H,
+                   json={**base, "pricing_type": "fixed_total", "amount": "30000", "fee_items": []})
+    check("update to fixed_total", r.status_code == 200, f"{r.status_code} {str(jr(r))[:200]}")
+    detail3 = (jr(client.get(f"/api/contracts/{cid}", headers=H)).get("data") or {})
+    check("fixed_total clears fee items", not detail3.get("fee_items"),
+          str(detail3.get("fee_items")))
+
+# ---- 统计口径：按量模式金额不进合计 ----
+r = client.post("/api/contracts", headers=H,
+                json={**base, "title": "纯按量固废合同", "pricing_type": "unit_price",
+                      "amount": "", "fee_items": fee_rows})
+cid2 = (jr(r).get("data") or {}).get("id")
+r = client.get("/api/contracts", headers=H)
+rows = (jr(r).get("data") or {}).get("items") or []
+row2 = next((x for x in rows if x.get("id") == cid2), None)
+check("ledger returns pricing_type", bool(rows) and "pricing_type" in rows[0],
+      str(list(rows[0].keys())[:20]) if rows else "no rows")
+check("unit-only contract amount not counted",
+      row2 is not None and row2.get("amount") in (None, 0),
+      str(row2.get("amount")) if row2 else "row missing")
+
+# ---- 正文变量：计价方式 label + 金额大写仍基于 amounts ----
 from app.template_vars import (  # noqa: E402
     apply_system_values, contract_context, resolve_pricing_label, system_values,
 )
-from app.db import get_db  # noqa: E402
-
+from app.db import get_db as _get_db  # noqa: E402
 with app.app_context():
     ctx = contract_context({
-        "amount": "80000", "pricing_type": "unit_price",
-        "unit_price": "800", "price_unit": "吨", "title": "污泥处置",
+        "amount": "80000", "pricing_type": "unit_price", "title": "污泥处置",
     })
     vals = system_values(contract=ctx)
-    check("单价大写 derived", vals["单价大写"] == "捌佰元整", vals.get("单价大写"))
-    check("合同金额大写 still from amount", vals["合同金额大写"] == "捌万元整",
+    check("合同金额大写 from amount", vals["合同金额大写"] == "捌万元整",
           vals.get("合同金额大写"))
-    labelled = resolve_pricing_label(get_db(), dict(ctx))
-    check("pricing label resolved", labelled["pricing_type"] == "按单价计费",
+    labelled = resolve_pricing_label(_get_db(), dict(ctx))
+    check("pricing label resolved", labelled["pricing_type"] == "按量计费",
           str(labelled.get("pricing_type")))
     merged = apply_system_values({}, contract=labelled)
-    check("计价方式 value rendered", merged["计价方式"] == "按单价计费",
+    check("计价方式 rendered as label", merged["计价方式"] == "按量计费",
           merged.get("计价方式"))
+    check("单价 var no longer rendered", "单价" not in merged,
+          str(merged.get("单价")))
 
-# ---- 台账列表返回新字段 ----
-r = client.get("/api/contracts", headers=H)
-rows = (jr(r).get("data") or {}).get("items") or []
-check("ledger returns pricing fields", bool(rows) and "pricing_type" in rows[0],
-      str(list(rows[0].keys())[:20]) if rows else "no rows")
-
-# ---- 导出列包含计价信息（不崩溃） ----
+# ---- 导出列不崩溃 ----
 r = client.get("/api/contracts/export", headers=H)
-check("export succeeds with pricing columns", r.status_code == 200, str(r.status_code))
+check("export succeeds with fee summary column", r.status_code == 200, str(r.status_code))
 
 print("=" * 70)
 print(f"RESULT: {len(PASS)} passed, {len(FAIL)} failed")

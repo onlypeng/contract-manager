@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
-import { isNonNegativeAmount, firstFieldError } from "../validators";
+import { isPositiveAmount, firstFieldError } from "../validators";
 
 const props = defineProps({
   renew: { type: Boolean, default: false },
@@ -53,8 +53,6 @@ const form = reactive({
   counterparty: "",
   amount: "",
   pricing_type: "fixed_total",
-  unit_price: "",
-  price_unit: "",
   currency: "CNY",
   start_date: "",
   signed_date: "",
@@ -65,6 +63,29 @@ const form = reactive({
   remark: "",
   tags: [],
 });
+
+// 处理费明细（按量计费/付款+按量模式）
+const feeItems = reactive([]);
+const feeItemsEnabled = computed(
+  () => form.pricing_type === "unit_price" || form.pricing_type === "mixed"
+);
+const isUnitOnly = computed(() => form.pricing_type === "unit_price");
+function addFeeItem() {
+  feeItems.push({ item_name: "", unit_price: "", price_unit: "" });
+}
+function removeFeeItem(index) {
+  feeItems.splice(index, 1);
+}
+function loadFeeItems(items) {
+  feeItems.splice(0, feeItems.length);
+  (items || []).forEach((row) => {
+    feeItems.push({
+      item_name: row.item_name || "",
+      unit_price: row.unit_price ?? "",
+      price_unit: row.price_unit || "",
+    });
+  });
+}
 
 watch(() => form.group_name, (next) => {
   form.tags = pruneTagsForGroup(form.tags, tagOptions.value, next);
@@ -99,8 +120,6 @@ async function loadRenewalSource() {
       counterparty: source.counterparty,
       amount: source.amount ?? "",
       pricing_type: source.pricing_type || "fixed_total",
-      unit_price: source.unit_price ?? "",
-      price_unit: source.price_unit || "",
       currency: source.currency || "CNY",
       start_date: newStart,
       signed_date: fmtIso(new Date()),
@@ -111,6 +130,7 @@ async function loadRenewalSource() {
       remark: source.remark || "",
       tags: [...(data.tags || data.waste_types || [])],
     });
+    loadFeeItems(data.fee_items || source.fee_items);
   } catch (error) {
     ElMessage.error(error.message);
   } finally {
@@ -159,17 +179,32 @@ async function submit() {
   });
   if (fieldError) { ElMessage.warning(fieldError); return; }
   if (!formRef.value) return;
-  if (!isNonNegativeAmount(form.amount)) {
-    ElMessage.warning("金额必须是数字（最多两位小数），且不能为负数。");
+  const amountText = String(form.amount ?? "").trim();
+  if (isUnitOnly.value) {
+    if (amountText) {
+      ElMessage.warning("按量计费的合同金额应留空，只有付款金额才计入统计。");
+      return;
+    }
+  } else if (!isPositiveAmount(form.amount)) {
+    ElMessage.warning("付款金额必须是大于 0 的数字（最多两位小数）。");
     return;
   }
-  if (!isNonNegativeAmount(form.unit_price)) {
-    ElMessage.warning("单价必须是数字（最多两位小数），且不能为负数。");
-    return;
-  }
-  if (form.pricing_type === "unit_price" && !(Number(form.unit_price) > 0)) {
-    ElMessage.warning("按单价计费时，单价必须大于 0。");
-    return;
+  if (feeItemsEnabled.value) {
+    if (!feeItems.length) {
+      ElMessage.warning("请至少填写一项处理费用。");
+      return;
+    }
+    for (let i = 0; i < feeItems.length; i += 1) {
+      const row = feeItems[i];
+      if (!String(row.item_name || "").trim()) {
+        ElMessage.warning(`处理费用第 ${i + 1} 项请选择处理项目。`);
+        return;
+      }
+      if (!isPositiveAmount(row.unit_price)) {
+        ElMessage.warning(`处理费用第 ${i + 1} 项的单价必须大于 0。`);
+        return;
+      }
+    }
   }
   try {
     await formRef.value.validate();
@@ -193,6 +228,18 @@ async function submit() {
     scanFiles.value.forEach((file) => payload.append("sealed_scan", file));
     attachmentFiles.value.forEach((file) => payload.append("attachment", file));
     if (renewFromId.value) payload.append("renewed_from_id", renewFromId.value);
+    if (feeItemsEnabled.value) {
+      payload.append(
+        "fee_items",
+        JSON.stringify(
+          feeItems.map((row) => ({
+            item_name: row.item_name,
+            unit_price: row.unit_price,
+            price_unit: row.price_unit || "",
+          }))
+        )
+      );
+    }
     const response = await api.upload("/contracts/signed", payload);
     const warnings = response.data.warnings || [];
     ElMessage.success(response.message || "已签订合同已录入。");
@@ -245,8 +292,8 @@ async function submit() {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :md="8">
-              <el-form-item label="暂定金额">
-                <el-input v-model="form.amount" placeholder="0.00">
+              <el-form-item :label="isUnitOnly ? '金额（按量模式留空）' : '付款金额'">
+                <el-input v-model="form.amount" :placeholder="isUnitOnly ? '留空' : '0.00'" :disabled="isUnitOnly">
                   <template #prefix>¥</template>
                 </el-input>
               </el-form-item>
@@ -272,17 +319,52 @@ async function submit() {
                 </el-select>
               </el-form-item>
             </el-col>
-            <el-col :xs="24" :sm="12" :md="8">
-              <el-form-item :label="form.pricing_type === 'unit_price' ? '单价（必填）' : '单价'">
-                <el-input v-model="form.unit_price" placeholder="0.00">
-                  <template #prefix>¥</template>
-                </el-input>
-              </el-form-item>
+            <el-col :xs="24" :sm="12" :md="16">
+              <div class="tool-hint" style="padding-top: 6px; line-height: 1.5">
+                <template v-if="isUnitOnly">
+                  按量计费：付款金额留空，仅登记各处理项目的单价（如污泥 800 元/吨）；实际消费金额不参与统计。
+                </template>
+                <template v-else-if="form.pricing_type === 'mixed'">
+                  付款+按量：填写付款金额（计入统计）并登记各处理项目单价；处理费仅作商务条款，不计入统计。
+                </template>
+                <template v-else>
+                  付款：金额即签约应付金额，计入台账、看板与金额大写；不登记处理费单价。
+                </template>
+              </div>
             </el-col>
-            <el-col :xs="24" :sm="12" :md="8">
-              <el-form-item label="计价单位">
-                <el-input v-model="form.price_unit" placeholder="如：吨 / 立方米" maxlength="20" />
-              </el-form-item>
+          </el-row>
+          <el-row v-if="feeItemsEnabled">
+            <el-col :span="24">
+              <div class="fee-items">
+                <div class="fee-items-head">
+                  <span class="tool-hint">处理费用明细（项目取自标签，可多项；单价不计入金额统计）</span>
+                  <el-button link type="primary" @click="addFeeItem"><el-icon><Plus /></el-icon>添加一项</el-button>
+                </div>
+                <div v-if="!tagOptions.length" class="tool-hint fee-empty-hint">
+                  暂无标签，请先到「标签管理」创建处理项目标签。
+                </div>
+                <div v-for="(row, index) in feeItems" :key="index" class="fee-item-row">
+                  <el-select
+                    v-model="row.item_name"
+                    filterable
+                    allow-create
+                    placeholder="选择或输入处理项目"
+                    style="width: 42%"
+                  >
+                    <el-option
+                      v-for="opt in tagOptions"
+                      :key="opt.value || opt.label"
+                      :label="opt.label || opt.value"
+                      :value="opt.value || opt.label"
+                    />
+                  </el-select>
+                  <el-input v-model="row.unit_price" placeholder="单价 0.00" style="width: 26%">
+                    <template #prefix>¥</template>
+                  </el-input>
+                  <el-input v-model="row.price_unit" placeholder="单位（吨/立方米）" maxlength="20" style="width: 22%" />
+                  <el-button link type="danger" @click="removeFeeItem(index)"><el-icon><Delete /></el-icon></el-button>
+                </div>
+              </div>
             </el-col>
           </el-row>
         </div>
@@ -445,4 +527,29 @@ async function submit() {
 <style scoped>
 .mb { margin-bottom: 14px; }
 .form-actions { display: flex; gap: 10px; padding: 4px 0 24px; }
+.fee-items {
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--app-surface-soft, #fff);
+}
+.fee-items-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.fee-empty-hint { padding: 4px 0; }
+.fee-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.fee-item-row:last-child { margin-bottom: 0; }
+@media (max-width: 768px) {
+  .fee-item-row { flex-wrap: wrap; }
+  .fee-item-row > * { width: 100% !important; }
+}
 </style>

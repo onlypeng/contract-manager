@@ -38,12 +38,9 @@ _VARIABLE_TABLE = [
     ("contract", "contract_no", "合同编号", "合同", "合同编号"),
     ("contract", "title", "合同标题", "合同", "合同标题"),
     ("contract", "contract_type", "合同类型", "合同", "合同类型"),
-    ("contract", "amount", "合同金额", "合同", "合同金额（暂定/上限）"),
-    ("contract", "amount_upper", "合同金额大写", "合同", "合同金额（中文大写）"),
-    ("contract", "pricing_type", "计价方式", "合同", "计价方式（固定总价/按单价计费）"),
-    ("contract", "unit_price", "单价", "合同", "单价（按单价计费时）"),
-    ("contract", "unit_price_upper", "单价大写", "合同", "单价（中文大写）"),
-    ("contract", "price_unit", "计价单位", "合同", "计价单位（如 吨）"),
+    ("contract", "amount", "合同金额", "合同", "付款金额（计入统计的部分）"),
+    ("contract", "amount_upper", "合同金额大写", "合同", "付款金额（中文大写）"),
+    ("contract", "pricing_type", "计价方式", "合同", "计价方式（付款/按量计费/付款+按量）"),
     ("contract", "currency", "币种", "合同", "币种"),
     ("contract", "start_date", "开始日期", "合同", "开始日期"),
     ("contract", "signed_date", "签订日期", "合同", "签订日期"),
@@ -60,7 +57,7 @@ SYSTEM_VARIABLES = {
 
 CONTRACT_KEYS = (
     "contract_no", "title", "contract_type", "counterparty", "amount",
-    "pricing_type", "unit_price", "price_unit",
+    "pricing_type",
     "currency", "start_date", "signed_date", "end_date", "department", "remark",
 )
 
@@ -94,9 +91,9 @@ def contract_context(source):
 def resolve_pricing_label(db, context):
     """Replace the ``pricing_type`` code in a context with its dictionary label.
 
-    Stored contracts keep the machine code (e.g. ``unit_price``) for logic, but
-    a rendered document should read "按单价计费". Safe to call repeatedly: an
-    already-resolved label simply fails the dictionary lookup and is kept.
+    Stored contracts keep the machine code (e.g. ``unit_price`` / ``mixed``) for
+    logic, but a rendered document should read "按量计费" / "付款+按量". Safe to
+    call repeatedly: an already-resolved label fails the lookup and is kept.
     """
     if not context or not context.get("pricing_type"):
         return context
@@ -129,11 +126,8 @@ def _scope_value(scope, field, company, counterparty, contract):
         return value
     if scope == "contract":
         if field == "amount_upper":
-            # Derived variable: Chinese uppercase text of the entered amount.
+            # Derived variable: Chinese uppercase text of the payment amount.
             return amount_to_chinese((contract or {}).get("amount"))
-        if field == "unit_price_upper":
-            # Derived variable: Chinese uppercase of the unit price.
-            return amount_to_chinese((contract or {}).get("unit_price"))
         return (contract or {}).get(field, "")
     return ""
 
