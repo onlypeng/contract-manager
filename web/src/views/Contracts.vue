@@ -56,22 +56,51 @@ const perms = computed(() => meta.value.permissions || {});
 // approval) and signed (already-signed entry). Signed-specific summary and
 // row actions live in this same ledger keyed off source/status.
 const SOURCE_VALUES = ["internal", "external", "signed"];
-const initialSource = (route.query.source || "").toString();
+const EXPIRY_VALUES = ["overdue", "within30", "31_90", "90plus"];
+const EXPIRY_LABELS = {
+  overdue: "已过期",
+  within30: "30 天内到期",
+  "31_90": "31-90 天内到期",
+  "90plus": "90 天以上到期",
+};
+const PRICING_GROUP_LABELS = {
+  payment: "有付款金额（付款 + 付款+按量）",
+  variable: "按量计费（按量 + 付款+按量）",
+};
+// Every filter the ledger accepts from the URL (workbench cards, deep links).
+const FILTER_KEYS = [
+  "keyword", "status", "source", "group_name", "contract_type", "tag",
+  "tag_group", "pricing_type", "expiry", "fee_item", "fee_unit",
+  "counterparty", "date_from", "date_to",
+];
+
+function normalizeQueryValue(key, raw) {
+  const value = (raw ?? "").toString().trim();
+  if (key === "source") return SOURCE_VALUES.includes(value) ? value : "";
+  if (key === "expiry") return EXPIRY_VALUES.includes(value) ? value : "";
+  return value;
+}
+
+function filtersFromQuery(query = {}) {
+  const out = {};
+  for (const key of FILTER_KEYS) {
+    const raw = key === "tag" ? (query.tag ?? query.waste_type) : query[key];
+    out[key] = normalizeQueryValue(key, raw);
+  }
+  const sort = (query.sort ?? "").toString().trim();
+  out.sort = sorts.value.some((s) => s.value === sort) ? sort : "updated_desc";
+  return out;
+}
+
+const pricingOptions = computed(() => meta.value.dicts?.pricing_type || []);
+const pricingFilterLabels = computed(() => ({
+  ...PRICING_GROUP_LABELS,
+  ...pricingLabels.value,
+}));
 const signedSummary = ref({ total: 0, active: 0, archived: 0, expiring: 0, amount_total: 0 });
 const { isBusy, run: runRow } = useRowBusy();
 
-const filters = reactive({
-  keyword: "",
-  status: (route.query.status || "").toString(),
-  source: SOURCE_VALUES.includes(initialSource) ? initialSource : "",
-  group_name: "",
-  contract_type: "",
-  tag: (route.query.tag || route.query.waste_type || "").toString(),
-  tag_group: (route.query.tag_group || "").toString(),
-  date_from: "",
-  date_to: "",
-  sort: "updated_desc",
-});
+const filters = reactive(filtersFromQuery(route.query));
 
 const statusMap = computed(() =>
   Object.fromEntries(statuses.value.map((item) => [item.value, item.label]))
@@ -98,6 +127,10 @@ const advancedCount = computed(() => {
   if (filters.contract_type) count += 1;
   if (filters.tag) count += 1;
   if (filters.tag_group) count += 1;
+  if (filters.pricing_type) count += 1;
+  if (filters.expiry) count += 1;
+  if (filters.fee_item || filters.fee_unit) count += 1;
+  if (filters.counterparty) count += 1;
   if (filters.date_from) count += 1;
   if (filters.date_to) count += 1;
   if (filters.sort && filters.sort !== "updated_desc") count += 1;
@@ -114,6 +147,22 @@ const chips = computed(() => {
   });
   if (filters.group_name) list.push({ key: "group_name", label: `分组：${filters.group_name === "__none__" ? "未分组" : filters.group_name}` });
   if (filters.contract_type) list.push({ key: "contract_type", label: `类型：${typeMap.value[filters.contract_type] || filters.contract_type}` });
+  if (filters.pricing_type) list.push({
+    key: "pricing_type",
+    label: `计价：${pricingFilterLabels.value[filters.pricing_type] || filters.pricing_type}`,
+  });
+  if (filters.expiry) list.push({
+    key: "expiry",
+    label: `到期：${EXPIRY_LABELS[filters.expiry] || filters.expiry}`,
+  });
+  if (filters.counterparty) list.push({ key: "counterparty", label: `相对方：${filters.counterparty}` });
+  if (filters.fee_item || filters.fee_unit) {
+    const unit = filters.fee_unit ? `（${filters.fee_unit}）` : "";
+    list.push({
+      key: "fee_item",
+      label: `处理费项目：${filters.fee_item || "任意项目"}${unit}`,
+    });
+  }
   if (filters.tag) {
     const tagLabel = filters.tag === "__none__" ? "未打标签" : (tagMap.value[filters.tag] || filters.tag);
     list.push({ key: "tag", label: `标签：${tagLabel}` });
@@ -173,47 +222,91 @@ function applyFilters() {
   debouncedSearch.cancel();
   page.value = 1;
   filterOpen.value = false;
+  syncQueryFromFilters();
   reload();
 }
 
-function syncSourceQuery() {
-  const current = (route.query.source || "").toString();
-  const next = filters.source || "";
-  if (current === next) return;
-  const query = { ...route.query };
-  if (next) query.source = next;
-  else delete query.source;
-  router.replace({ path: "/contracts", query });
+// ---- URL query ↔ filters ---------------------------------------------------
+// The workbench jumps here with query conditions (status=…, pricing_type=…,
+// expiry=…, fee_item=…, counterparty=…, tag=…); filters are also mirrored back
+// into the URL so a deep link/tab restore reproduces the same list.
+function queryFromFilters() {
+  const query = {};
+  for (const key of FILTER_KEYS) {
+    const value = (filters[key] ?? "").toString().trim();
+    if (value) query[key] = value;
+  }
+  if (filters.sort && filters.sort !== "updated_desc") query.sort = filters.sort;
+  return query;
+}
+
+function queryFromRoute() {
+  const query = {};
+  for (const key of FILTER_KEYS) {
+    const raw = key === "tag" ? (route.query?.tag ?? route.query?.waste_type) : route.query?.[key];
+    const value = normalizeQueryValue(key, raw);
+    if (value) query[key] = value;
+  }
+  const sort = (route.query?.sort ?? "").toString().trim();
+  if (sort && sort !== "updated_desc" && sorts.value.some((s) => s.value === sort)) {
+    query.sort = sort;
+  }
+  return query;
+}
+
+function sameQuery(a, b) {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => a[key] === b[key]);
+}
+
+function syncQueryFromFilters() {
+  const next = queryFromFilters();
+  if (sameQuery(next, queryFromRoute())) return;
+  router.replace({ path: "/contracts", query: next });
+}
+
+function applyRouteQuery() {
+  if (route.path !== "/contracts") return;
+  const next = filtersFromQuery(route.query || {});
+  let changed = false;
+  for (const key of [...FILTER_KEYS, "sort"]) {
+    if (filters[key] !== next[key]) {
+      filters[key] = next[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    debouncedSearch.cancel();
+    page.value = 1;
+    reload();
+  }
 }
 
 function onSourceChange() {
   page.value = 1;
-  syncSourceQuery();
+  syncQueryFromFilters();
   reload();
 }
 
 function resetFilters() {
-  Object.assign(filters, {
-    keyword: "",
-    status: "",
-    source: "",
-    group_name: "",
-    contract_type: "",
-    tag: "",
-    tag_group: "",
-    date_from: "",
-    date_to: "",
-    sort: "updated_desc",
-  });
+  Object.assign(filters, filtersFromQuery({}));
   page.value = 1;
-  syncSourceQuery();
+  syncQueryFromFilters();
   reload();
 }
 
 function removeChip(key) {
-  filters[key] = key === "sort" ? "updated_desc" : "";
+  if (key === "fee_item") {
+    filters.fee_item = "";
+    filters.fee_unit = "";
+  } else if (key === "sort") {
+    filters.sort = "updated_desc";
+  } else {
+    filters[key] = "";
+  }
   page.value = 1;
-  if (key === "source") syncSourceQuery();
+  syncQueryFromFilters();
   reload();
 }
 
@@ -306,37 +399,8 @@ async function submitImport() {
 }
 
 watch(
-  () => [route.query.tag, route.query.tag_group],
-  ([tag, tagGroup]) => {
-    const nextTag = (tag || "").toString();
-    const nextGroup = (tagGroup || "").toString();
-    let changed = false;
-    if (nextTag !== filters.tag) {
-      filters.tag = nextTag;
-      changed = true;
-    }
-    if (nextGroup !== filters.tag_group) {
-      filters.tag_group = nextGroup;
-      changed = true;
-    }
-    if (changed) {
-      page.value = 1;
-      reload();
-    }
-  }
-);
-
-watch(
-  () => route.query.source,
-  (value) => {
-    const raw = (value || "").toString();
-    const next = SOURCE_VALUES.includes(raw) ? raw : "";
-    if (next !== filters.source) {
-      filters.source = next;
-      page.value = 1;
-      reload();
-    }
-  }
+  () => route.fullPath,
+  () => applyRouteQuery()
 );
 
 </script>
@@ -550,6 +614,31 @@ watch(
             <el-form-item label="合同类型">
               <el-select v-model="filters.contract_type" clearable placeholder="全部类型">
                 <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <el-form-item label="计价方式">
+              <el-select v-model="filters.pricing_type" clearable placeholder="全部计价方式">
+                <el-option
+                  v-for="(label, value) in PRICING_GROUP_LABELS"
+                  :key="value"
+                  :label="label"
+                  :value="value"
+                />
+                <el-option v-for="p in pricingOptions" :key="p.value" :label="p.label" :value="p.value" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="8">
+            <el-form-item label="到期范围">
+              <el-select v-model="filters.expiry" clearable placeholder="全部到期状态">
+                <el-option
+                  v-for="(label, value) in EXPIRY_LABELS"
+                  :key="value"
+                  :label="label"
+                  :value="value"
+                />
               </el-select>
             </el-form-item>
           </el-col>

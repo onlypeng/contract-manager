@@ -212,21 +212,18 @@ def dashboard_stats():
 
     # Expiry buckets for active contracts.
     today = date.today()
+    today_iso = today.isoformat()
+    d30_iso = (today + timedelta(days=30)).isoformat()
+    d90_iso = (today + timedelta(days=90)).isoformat()
+    # Buckets match the ledger's `expiry` filter exactly (no overlap on day 30/90).
     buckets = [
-        ("已过期", None, today.isoformat()),
-        ("30 天内", today.isoformat(), (today + timedelta(days=30)).isoformat()),
-        ("31-90 天", (today + timedelta(days=30)).isoformat(),
-         (today + timedelta(days=90)).isoformat()),
-        ("90 天以上", (today + timedelta(days=90)).isoformat(), "9999-12-31"),
+        ("已过期", "c.end_date IS NOT NULL AND c.end_date < ?", [today_iso]),
+        ("30 天内", "c.end_date >= ? AND c.end_date <= ?", [today_iso, d30_iso]),
+        ("31-90 天", "c.end_date > ? AND c.end_date <= ?", [d30_iso, d90_iso]),
+        ("90 天以上", "c.end_date > ?", [d90_iso]),
     ]
     expiry = []
-    for label, start, end in buckets:
-        if label == "已过期":
-            clause = "c.end_date < ? AND c.end_date IS NOT NULL"
-            params = [end]
-        else:
-            clause = "c.end_date >= ? AND c.end_date <= ?"
-            params = [start, end]
+    for label, clause, params in buckets:
         row = db.execute(
             f"""SELECT COUNT(*) AS count FROM contract c
                  WHERE ({scope_sql}) AND {clause}

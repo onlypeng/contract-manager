@@ -44,6 +44,7 @@ const statusSlices = computed(() => {
     const pct = total ? (r.count / total) * 100 : 0;
     acc += pct;
     return {
+      key: r.key,
       label: statusName[r.key] || r.key,
       count: r.count,
       color: statusColors[r.key] || "#94a3b8",
@@ -151,8 +152,35 @@ async function load({ silent = false } = {}) {
   }
 }
 
+// ---- 卡片 click-through：携带对应查询条件跳转合同台账 ----------------------
+const expiryKeys = {
+  "已过期": "overdue",
+  "30 天内": "within30",
+  "31-90 天": "31_90",
+  "90 天以上": "90plus",
+};
+
+function openLedger(query = {}) {
+  const clean = Object.fromEntries(
+    Object.entries(query).filter(([, value]) => value !== "" && value != null)
+  );
+  router.push({ path: "/contracts", query: clean });
+}
 function openList(status) {
-  router.push({ path: "/contracts", query: { status } });
+  openLedger({ status });
+}
+function openPricing(key) {
+  openLedger({ pricing_type: key });
+}
+function openExpiry(label) {
+  const key = expiryKeys[label];
+  if (key) openLedger({ expiry: key });
+}
+function openCounterparty(name) {
+  if (name) openLedger({ counterparty: name });
+}
+function openFeeProject(p) {
+  openLedger({ fee_item: p.item_name, fee_unit: p.price_unit || "" });
 }
 
 onMounted(() => load());
@@ -186,24 +214,24 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card">
+      <div class="kpi-card is-clickable" @click="openLedger()">
         <div class="kpi-label">合同总数</div>
         <div class="kpi-value">{{ stats?.total_count ?? data?.total ?? 0 }}</div>
         <div class="kpi-hint">当前可见范围内的全部合同</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'payment' })">
         <div class="kpi-label">付款金额合计</div>
         <div class="kpi-value">¥{{ moneyExact(stats?.total_amount) }}</div>
         <div class="kpi-hint">仅统计付款 / 付款+按量模式</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'variable' })">
         <div class="kpi-label">按量计费合同</div>
         <div class="kpi-value">{{ variableContracts }}</div>
         <div class="kpi-hint">
           处理费 {{ feeStats.item_count ?? 0 }} 项 · 涉及 {{ feeStats.contract_count ?? 0 }} 份合同
         </div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card is-clickable" @click="router.push('/tags/summary')">
         <div class="kpi-label">需关注续签标签</div>
         <div class="kpi-value" :class="{ 'is-alert': renewalAlertCount > 0 }">{{ renewalAlertCount }}</div>
         <div class="kpi-hint">
@@ -242,7 +270,12 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
             </div>
           </div>
           <div class="donut-legend">
-            <div v-for="s in statusSlices" :key="s.label" class="legend-row">
+            <div
+              v-for="s in statusSlices"
+              :key="s.label"
+              class="legend-row is-clickable"
+              @click="openList(s.key)"
+            >
               <span class="legend-dot" :style="{ background: s.color }"></span>
               <span class="legend-label">{{ s.label }}</span>
               <span class="legend-value">{{ s.count }}</span>
@@ -265,7 +298,12 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
             </div>
           </div>
           <div class="donut-legend">
-            <div v-for="p in pricingSlices" :key="p.key" class="legend-row">
+            <div
+              v-for="p in pricingSlices"
+              :key="p.key"
+              class="legend-row is-clickable"
+              @click="openPricing(p.key)"
+            >
               <span class="legend-dot" :style="{ background: p.color }"></span>
               <span class="legend-label">{{ p.label }}</span>
               <span class="legend-value">{{ p.count }}</span>
@@ -294,7 +332,12 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
       <div class="panel chart-card">
         <div class="panel-head"><span class="panel-title"><el-icon><Timer /></el-icon>合同到期分布</span></div>
         <div class="hbar-list">
-          <div v-for="e in stats?.expiry || []" :key="e.key" class="hbar-row">
+          <div
+            v-for="e in stats?.expiry || []"
+            :key="e.key"
+            class="hbar-row is-clickable"
+            @click="openExpiry(e.key)"
+          >
             <span class="hbar-label">{{ e.key }}</span>
             <div class="hbar-track">
               <div class="hbar-fill" :style="{ width: `${(e.count / maxBarValue(stats?.expiry, 'count')) * 100}%` }"></div>
@@ -307,7 +350,12 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
       <div class="panel chart-card">
         <div class="panel-head"><span class="panel-title"><el-icon><OfficeBuilding /></el-icon>相对方金额 TOP6</span></div>
         <div class="hbar-list">
-          <div v-for="(r, i) in stats?.top_counterparties || []" :key="r.key" class="hbar-row">
+          <div
+            v-for="(r, i) in stats?.top_counterparties || []"
+            :key="r.key"
+            class="hbar-row is-clickable"
+            @click="openCounterparty(r.key)"
+          >
             <span class="hbar-label" :title="r.key">{{ r.key }}</span>
             <div class="hbar-track">
               <div class="hbar-fill" :style="{ width: `${(r.amount / maxBarValue(stats?.top_counterparties)) * 100}%`, background: chartColors[i % chartColors.length] }"></div>
@@ -327,7 +375,8 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
           <div
             v-for="p in feeProjects"
             :key="`${p.item_name}|${p.price_unit}`"
-            class="fee-project-row"
+            class="fee-project-row is-clickable"
+            @click="openFeeProject(p)"
           >
             <div class="fee-project-main">
               <div class="fee-project-name">{{ p.item_name }}</div>
@@ -349,7 +398,7 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
         <div class="panel h100">
           <div class="panel-head">
             <span class="panel-title"><el-icon><AlarmClock /></el-icon>未来 30 天到期</span>
-            <el-button link type="primary" @click="router.push('/contracts')">查看全部</el-button>
+            <el-button link type="primary" @click="openLedger({ expiry: 'within30' })">查看全部</el-button>
           </div>
           <div v-if="data?.due_soon?.length" class="feed">
             <div
@@ -550,6 +599,11 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
   padding: 14px 16px;
   min-width: 0;
 }
+.kpi-card.is-clickable { cursor: pointer; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.kpi-card.is-clickable:hover {
+  border-color: rgba(79, 70, 229, 0.35);
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.08);
+}
 .kpi-label { font-size: 12px; color: var(--app-muted); font-weight: 600; }
 .kpi-value {
   font-size: 24px;
@@ -567,8 +621,11 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 .fee-project-list { padding: 6px 16px 12px; }
 .fee-project-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 9px 0; border-bottom: 1px solid var(--app-line-soft);
+  padding: 9px 4px; border-bottom: 1px solid var(--app-line-soft);
+  border-radius: 6px;
 }
+.fee-project-row.is-clickable { cursor: pointer; }
+.fee-project-row.is-clickable:hover { background: #f8faff; }
 .fee-project-row:last-child { border-bottom: 0; }
 .fee-project-main { min-width: 0; }
 .fee-project-name {
@@ -630,6 +687,8 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 .donut-total { font-size: 22px; font-weight: 700; color: var(--app-ink); line-height: 1; }
 .donut-legend { flex: 1; min-width: 0; }
 .legend-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
+.legend-row.is-clickable { cursor: pointer; border-radius: 4px; padding: 2px 4px; margin: 0 -4px; }
+.legend-row.is-clickable:hover { background: #f4f6fb; }
 .legend-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
 .legend-label { color: var(--app-ink-soft); flex: 1; }
 .legend-value { font-weight: 700; color: var(--app-ink); }
@@ -643,6 +702,8 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 .bar-label { font-size: 10px; color: var(--app-muted); margin-top: 6px; white-space: nowrap; }
 .hbar-list { padding: 12px 18px 18px; }
 .hbar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; }
+.hbar-row.is-clickable { cursor: pointer; border-radius: 6px; padding: 3px 4px; margin: -3px -4px 7px; }
+.hbar-row.is-clickable:hover { background: #f8faff; }
 .hbar-label { width: 74px; flex: none; color: var(--app-ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hbar-track { flex: 1; height: 10px; background: var(--app-line-soft); border-radius: 6px; overflow: hidden; }
 .hbar-fill { height: 100%; border-radius: 6px; background: var(--app-primary); transition: width 0.3s ease; }

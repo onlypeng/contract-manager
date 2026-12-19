@@ -326,6 +326,11 @@ def _build_filters(user, args):
     group_name = args.get("group_name", "").strip()
     tag = (args.get("tag") or args.get("waste_type") or "").strip()
     tag_group = (args.get("tag_group") or "").strip()
+    pricing_type = (args.get("pricing_type") or "").strip()
+    expiry = (args.get("expiry") or "").strip()
+    fee_item = (args.get("fee_item") or "").strip()
+    fee_unit = (args.get("fee_unit") or "").strip()
+    counterparty = (args.get("counterparty") or "").strip()
     date_from = args.get("date_from", "").strip()
     date_to = args.get("date_to", "").strip()
     sort = args.get("sort", "updated_desc").strip()
@@ -338,6 +343,52 @@ def _build_filters(user, args):
     if source:
         conditions.append("c.source = ?")
         params.append(source)
+    if pricing_type:
+        # Workbench shortcuts: variable = 按量计费/付款+按量; payment = 付款/付款+按量
+        pricing_groups = {
+            "variable": ("unit_price", "mixed"),
+            "payment": ("fixed_total", "mixed"),
+        }
+        if pricing_type in pricing_groups:
+            conditions.append("c.pricing_type IN (?, ?)")
+            params.extend(pricing_groups[pricing_type])
+        else:
+            conditions.append("c.pricing_type = ?")
+            params.append(pricing_type)
+    if expiry in ("overdue", "within30", "31_90", "90plus"):
+        today = date.today()
+        d30 = (today + timedelta(days=30)).isoformat()
+        d90 = (today + timedelta(days=90)).isoformat()
+        conditions.append(
+            "c.end_date IS NOT NULL AND c.status NOT IN ('archived', 'terminated')"
+        )
+        if expiry == "overdue":
+            conditions.append("c.end_date < ?")
+            params.append(today.isoformat())
+        elif expiry == "within30":
+            conditions.append("c.end_date >= ? AND c.end_date <= ?")
+            params.extend([today.isoformat(), d30])
+        elif expiry == "31_90":
+            conditions.append("c.end_date > ? AND c.end_date <= ?")
+            params.extend([d30, d90])
+        else:
+            conditions.append("c.end_date > ?")
+            params.append(d90)
+    if counterparty:
+        conditions.append("TRIM(c.counterparty) = ?")
+        params.append(counterparty)
+    if fee_item or fee_unit:
+        # Contracts carrying a processing-fee row for this item (and unit).
+        sub = "EXISTS (SELECT 1 FROM contract_fee_item fi WHERE fi.contract_id = c.id"
+        sub_params = []
+        if fee_item:
+            sub += " AND TRIM(fi.item_name) = ?"
+            sub_params.append(fee_item)
+        if fee_unit:
+            sub += " AND COALESCE(TRIM(fi.price_unit), '') = ?"
+            sub_params.append(fee_unit)
+        conditions.append(sub + ")")
+        params.extend(sub_params)
     if group_name == "__none__":
         conditions.append("(c.group_name IS NULL OR c.group_name = '')")
     elif group_name:
@@ -400,6 +451,11 @@ def _build_filters(user, args):
         "group_name": group_name,
         "tag": tag,
         "tag_group": tag_group,
+        "pricing_type": pricing_type,
+        "expiry": expiry,
+        "fee_item": fee_item,
+        "fee_unit": fee_unit,
+        "counterparty": counterparty,
         "date_from": date_from,
         "date_to": date_to,
         "sort": sort,

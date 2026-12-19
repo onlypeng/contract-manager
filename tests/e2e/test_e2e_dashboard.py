@@ -221,6 +221,61 @@ check("fee_projects includes single-price item",
       slag.get("contract_count") == 1 and round(slag.get("min_price", 0), 2) == 500,
       str(slag))
 
+# ---- 台账筛选：工作台携带的查询条件 ----
+def list_ids(**params):
+    r = client.get("/api/contracts", headers=H, query_string={**params, "page_size": 200})
+    data = jr(r).get("data") or {}
+    return {item["id"] for item in data.get("items", [])}
+
+
+check("filter pricing_type=unit_price",
+      list_ids(pricing_type="unit_price") == {c_expiring},
+      str(list_ids(pricing_type="unit_price")))
+check("filter pricing_type=fixed_total",
+      list_ids(pricing_type="fixed_total") == {c_expired, c_old, c_new, c_oneoff, c_plain},
+      str(list_ids(pricing_type="fixed_total")))
+check("filter pricing_type=variable covers unit_price+mixed",
+      list_ids(pricing_type="variable") == {c_expiring, c_mixed},
+      str(list_ids(pricing_type="variable")))
+check("filter pricing_type=payment covers fixed_total+mixed",
+      list_ids(pricing_type="payment") == {c_expired, c_old, c_new, c_oneoff, c_mixed, c_plain},
+      str(list_ids(pricing_type="payment")))
+check("filter counterparty exact",
+      list_ids(counterparty="环保处置公司") == {c_expiring}
+      and list_ids(counterparty="运维公司") == {c_new},
+      str(list_ids(counterparty="环保处置公司")))
+check("filter fee_item without unit",
+      list_ids(fee_item="污泥") == {c_expiring, c_mixed},
+      str(list_ids(fee_item="污泥")))
+check("filter fee_item + fee_unit",
+      list_ids(fee_item="污泥", fee_unit="吨") == {c_expiring, c_mixed}
+      and list_ids(fee_item="废渣", fee_unit="吨") == {c_expiring}
+      and not list_ids(fee_item="污泥", fee_unit="千克"),
+      str(list_ids(fee_item="废渣", fee_unit="吨")))
+check("filter expiry=overdue",
+      list_ids(expiry="overdue") == {c_expired, c_old, c_oneoff},
+      str(list_ids(expiry="overdue")))
+check("filter expiry=within30",
+      list_ids(expiry="within30") == {c_expiring},
+      str(list_ids(expiry="within30")))
+check("filter expiry=31_90 empty",
+      not list_ids(expiry="31_90"), str(list_ids(expiry="31_90")))
+check("filter expiry=90plus",
+      list_ids(expiry="90plus") == {c_new, c_mixed, c_plain},
+      str(list_ids(expiry="90plus")))
+check("filter combinations compose",
+      list_ids(status="signed", pricing_type="unit_price") == {c_expiring}
+      and not list_ids(status="approving", pricing_type="variable"),
+      str(list_ids(status="signed", pricing_type="unit_price")))
+# Expiry buckets in stats match the ledger filter counts.
+expiry_counts = {row["key"]: row["count"] for row in stats.get("expiry", [])}
+check("stats expiry buckets match ledger filter",
+      expiry_counts.get("已过期") == len(list_ids(expiry="overdue"))
+      and expiry_counts.get("30 天内") == len(list_ids(expiry="within30"))
+      and expiry_counts.get("31-90 天") == len(list_ids(expiry="31_90"))
+      and expiry_counts.get("90 天以上") == len(list_ids(expiry="90plus")),
+      f"{expiry_counts}")
+
 print("=" * 70)
 print(f"RESULT: {len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:
