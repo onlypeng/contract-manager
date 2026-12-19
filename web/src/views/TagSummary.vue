@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
@@ -8,7 +8,18 @@ import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const items = ref([]);
+const tableRef = ref(null);
 const { isBusy, run: runRow } = useRowBusy();
+const filters = reactive({ keyword: "", group: "", renewal: "" });
+const renewalOptions = [
+  { value: "expired", label: "已到期需续签" },
+  { value: "expiring", label: "即将到期" },
+  { value: "pending", label: "续签办理中" },
+  { value: "active", label: "有效 / 已续签 / 已换公司" },
+  { value: "no_end_date", label: "未设到期日" },
+  { value: "not_required", label: "无需续签" },
+  { value: "none", label: "未打标签 / 无状态" },
+];
 const totals = ref({
   tag_count: 0,
   total_count: 0,
@@ -22,6 +33,50 @@ const totals = ref({
 });
 const canRenew = computed(() => Boolean(session.meta?.permissions?.can_renew_contract));
 const canManageTags = computed(() => Boolean(session.meta?.permissions?.can_manage_tags));
+const canGroupSummary = computed(() => Boolean(session.meta?.permissions?.menus?.group_summary));
+const groupOptions = computed(() =>
+  [...new Set(items.value.map((item) => item.group_name || "").filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, "zh"))
+);
+const hasFilters = computed(() =>
+  Boolean(filters.keyword.trim() || filters.group || filters.renewal)
+);
+const filteredItems = computed(() => {
+  const keyword = filters.keyword.trim().toLowerCase();
+  return items.value.filter((item) => {
+    if (filters.group === "__none__") {
+      if (item.group_name) return false;
+    } else if (filters.group && (item.group_name || "") !== filters.group) {
+      return false;
+    }
+    if (filters.renewal) {
+      const status = item.renewal_status || "none";
+      if (filters.renewal === "active") {
+        if (status !== "active") return false;
+      } else if (status !== filters.renewal) {
+        return false;
+      }
+    }
+    if (!keyword) return true;
+    return [
+      item.tag_label,
+      item.description,
+      item.group_name,
+      item.latest_contract_no,
+      item.latest_counterparty,
+      item.latest_contract_title,
+    ].some((value) => String(value || "").toLowerCase().includes(keyword));
+  });
+});
+watch(
+  () => [filters.keyword, filters.group, filters.renewal],
+  () => tableRef.value?.resetPage()
+);
+function resetSummaryFilters() {
+  filters.keyword = "";
+  filters.group = "";
+  filters.renewal = "";
+}
 const renewalTone = {
   active: "success",
   expiring: "warning",
@@ -73,7 +128,10 @@ async function toggleRenewal(row) {
   <div>
     <div class="page-heading">
       <div class="page-actions">
-        <el-button @click="router.push('/')"><el-icon><Back /></el-icon>返回</el-button>
+        <el-button @click="router.push('/')"><el-icon><Back /></el-icon>工作台</el-button>
+        <el-button v-if="canGroupSummary" @click="router.push('/groups/summary')">
+          <el-icon><DataAnalysis /></el-icon>分组视图
+        </el-button>
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
       </div>
     </div>
@@ -116,7 +174,28 @@ async function toggleRenewal(row) {
         <span class="panel-title"><el-icon><CollectionTag /></el-icon>标签明细</span>
         <span class="tool-hint">点击行查看该标签下的合同；续签状态按标签下最近到期的未终止合同自动判断，续签或更换公司后新合同沿用同一标签即可更新；单次设备维修/单次技术支持等一次性合同可在「标签维护」或行尾「关闭提醒」设为无需续签</span>
       </div>
-      <DataTable :loading="loading" :data="items" empty-text="暂无标签" @row-click="openTag">
+      <div class="summary-filters">
+        <el-input
+          v-model="filters.keyword"
+          placeholder="搜索标签 / 说明 / 分组 / 最新合同"
+          clearable
+          style="width: 260px"
+        >
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="filters.group" clearable placeholder="全部分组" style="width: 150px">
+          <el-option label="未分组" value="__none__" />
+          <el-option v-for="name in groupOptions" :key="name" :label="name" :value="name" />
+        </el-select>
+        <el-select v-model="filters.renewal" clearable placeholder="全部续签状态" style="width: 200px">
+          <el-option v-for="opt in renewalOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+        <el-button v-if="hasFilters" text @click="resetSummaryFilters">
+          <el-icon><RefreshLeft /></el-icon>重置
+        </el-button>
+        <span class="tool-hint summary-count">共 {{ filteredItems.length }} / {{ items.length }} 个标签</span>
+      </div>
+      <DataTable ref="tableRef" :loading="loading" :data="filteredItems" empty-text="没有符合条件的标签" @row-click="openTag">
         <el-table-column prop="tag_label" label="标签" min-width="200">
           <template #default="{ row }">
             <strong>{{ row.tag_label }}</strong>
@@ -180,3 +259,15 @@ async function toggleRenewal(row) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.summary-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--app-line-soft);
+}
+.summary-count { margin-left: auto; }
+</style>

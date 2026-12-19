@@ -54,16 +54,10 @@ const settingsMenuVisible = computed(() =>
   ["dictionaries", "email", "logs", "system_upgrade"].some((key) => menus.value[key])
 );
 
-const SIGNED_LEDGER_INDEX = "/contracts?source=signed";
-
 const activeMenu = computed(() => {
-  const { path, query } = route;
-  if (path === "/contracts" && query.source === "signed") return SIGNED_LEDGER_INDEX;
+  const { path } = route;
   if (path.startsWith("/contracts") || path.startsWith("/signed-contracts")) return "/contracts";
-  if (path.startsWith("/groups/summary")) return "/groups/summary";
   if (path.startsWith("/groups")) return "/groups";
-  if (path.startsWith("/notifications")) return "/notifications";
-  if (path.startsWith("/templates/guide")) return "/templates/guide";
   if (path.startsWith("/templates")) return "/templates";
   return path;
 });
@@ -194,7 +188,7 @@ watch(() => route.fullPath, () => loadUnread());
         <el-button v-if="perms.can_create_contract" text @click="go('/contracts/new')">
           <el-icon><Plus /></el-icon><span class="header-create-text">新建合同</span>
         </el-button>
-        <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99" class="notice-bell">
+        <el-badge v-if="menus.notifications" :value="unreadCount" :hidden="!unreadCount" :max="99" class="notice-bell">
           <el-button text circle @click="go('/notifications')"
                      :title="todoBellTitle(unreadTodos)">
             <el-icon><Bell /></el-icon>
@@ -260,27 +254,18 @@ watch(() => route.fullPath, () => loadUnread());
           <el-icon><FolderOpened /></el-icon>
           <template #title><span class="menu-label">合同台账</span></template>
         </el-menu-item>
-        <el-menu-item v-if="menus.signed_contracts && menus.contracts" :index="SIGNED_LEDGER_INDEX" data-rail-label="已签合同">
-          <el-icon><CircleCheck /></el-icon>
-          <template #title><span class="menu-label">已签合同</span></template>
-        </el-menu-item>
         <el-menu-item v-if="menus.approvals" index="/approvals" data-rail-label="待办审批">
           <el-icon><Tickets /></el-icon>
           <template #title><span class="menu-label">待办审批</span></template>
         </el-menu-item>
-        <el-menu-item v-if="menus.notifications" index="/notifications" data-rail-label="通知中心">
-          <el-icon><Bell /></el-icon>
-          <template #title><span class="menu-label">通知中心</span></template>
-        </el-menu-item>
 
-        <template v-if="menus.groups || menus.contract_tags || menus.group_summary">
+        <template v-if="menus.groups || menus.contract_tags">
           <el-sub-menu index="group">
             <template #title>
               <el-icon><CollectionTag /></el-icon>
               <span class="menu-label">分组与标签</span>
             </template>
             <el-menu-item v-if="menus.groups" index="/groups">分组维护</el-menu-item>
-            <el-menu-item v-if="menus.group_summary" index="/groups/summary">分组汇总</el-menu-item>
             <el-menu-item v-if="menus.contract_tags" index="/tags">标签管理</el-menu-item>
           </el-sub-menu>
         </template>
@@ -292,10 +277,6 @@ watch(() => route.fullPath, () => loadUnread());
         <el-menu-item v-if="menus.templates" index="/templates" data-rail-label="模板管理">
           <el-icon><Files /></el-icon>
           <template #title><span class="menu-label">模板管理</span></template>
-        </el-menu-item>
-        <el-menu-item v-if="menus.template_guide" index="/templates/guide" data-rail-label="模板制作说明">
-          <el-icon><Document /></el-icon>
-          <template #title><span class="menu-label">模板制作说明</span></template>
         </el-menu-item>
 
         <template v-if="orgMenuVisible">

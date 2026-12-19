@@ -1,12 +1,42 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { api } from "../api";
+import { api, session } from "../api";
 import { useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const items = ref([]);
+const tableRef = ref(null);
+const filters = reactive({ keyword: "", status: "", hasContracts: "" });
+const canTagSummary = computed(() => Boolean(
+  session.meta?.permissions?.menus?.contracts
+  || session.meta?.permissions?.menus?.contract_tags
+));
+const hasFilters = computed(() =>
+  Boolean(filters.keyword.trim() || filters.status || filters.hasContracts)
+);
+const filteredItems = computed(() => {
+  const keyword = filters.keyword.trim().toLowerCase();
+  return items.value.filter((item) => {
+    if (filters.status === "active" && item.is_active === false) return false;
+    if (filters.status === "inactive" && item.is_active !== false) return false;
+    if (filters.hasContracts === "yes" && !(item.total_count > 0)) return false;
+    if (filters.hasContracts === "no" && item.total_count > 0) return false;
+    if (!keyword) return true;
+    return [item.group_label, item.description]
+      .some((value) => String(value || "").toLowerCase().includes(keyword));
+  });
+});
+watch(
+  () => [filters.keyword, filters.status, filters.hasContracts],
+  () => tableRef.value?.resetPage()
+);
+function resetSummaryFilters() {
+  filters.keyword = "";
+  filters.status = "";
+  filters.hasContracts = "";
+}
 
 const totals = computed(() =>
   items.value.reduce(
@@ -40,7 +70,10 @@ function openGroup(item) {
   <div>
     <div class="page-heading">
       <div class="page-actions">
-        <el-button @click="router.push('/')"><el-icon><Back /></el-icon>返回</el-button>
+        <el-button @click="router.push('/')"><el-icon><Back /></el-icon>工作台</el-button>
+        <el-button v-if="canTagSummary" @click="router.push('/tags/summary')">
+          <el-icon><CollectionTag /></el-icon>标签视图
+        </el-button>
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
       </div>
     </div>
@@ -77,7 +110,29 @@ function openGroup(item) {
         <span class="panel-title"><el-icon><DataAnalysis /></el-icon>分组明细</span>
         <span class="tool-hint">点击行查看该分组的合同</span>
       </div>
-      <DataTable :loading="loading" :data="items" empty-text="暂无分组" @row-click="openGroup">
+      <div class="summary-filters">
+        <el-input
+          v-model="filters.keyword"
+          placeholder="搜索分组名称 / 说明"
+          clearable
+          style="width: 240px"
+        >
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-select v-model="filters.status" clearable placeholder="全部状态" style="width: 130px">
+          <el-option label="启用" value="active" />
+          <el-option label="停用" value="inactive" />
+        </el-select>
+        <el-select v-model="filters.hasContracts" clearable placeholder="全部合同情况" style="width: 160px">
+          <el-option label="有合同" value="yes" />
+          <el-option label="暂无合同" value="no" />
+        </el-select>
+        <el-button v-if="hasFilters" text @click="resetSummaryFilters">
+          <el-icon><RefreshLeft /></el-icon>重置
+        </el-button>
+        <span class="tool-hint summary-count">共 {{ filteredItems.length }} / {{ items.length }} 个分组</span>
+      </div>
+      <DataTable ref="tableRef" :loading="loading" :data="filteredItems" empty-text="没有符合条件的分组" @row-click="openGroup">
         <el-table-column prop="group_label" label="分组" min-width="180">
           <template #default="{ row }">
             <strong>{{ row.group_label }}</strong>
@@ -112,3 +167,15 @@ function openGroup(item) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.summary-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--app-line-soft);
+}
+.summary-count { margin-left: auto; }
+</style>

@@ -487,7 +487,7 @@ watch(
       <el-select v-model="filters.source" placeholder="全部来源" clearable class="filter-source" @change="onSourceChange">
         <el-option label="系统内创建" value="internal" />
         <el-option label="外部登记" value="external" />
-        <el-option label="已签录入" value="signed" />
+        <el-option v-if="perms.menus?.signed_contracts" label="已签录入" value="signed" />
       </el-select>
 
       <el-select v-model="filters.status" placeholder="全部状态" clearable class="filter-status" @change="applyFilters">

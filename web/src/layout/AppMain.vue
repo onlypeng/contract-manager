@@ -7,7 +7,7 @@ import {
   useTagsViewStore,
   viewCacheKey,
 } from "../store/tagsView";
-import { cachedShell, pruneShells } from "./pageCache";
+import { cachedShell, pruneShells, resolveLayerView, routeViewVersion } from "./pageCache";
 
 /**
  * Page renderer — RuoYi-Vue3's `AppMain` blueprint adapted to the layered
@@ -37,6 +37,19 @@ const activeKey = computed(() => activeTabKey.value || route.path || "/");
 // Cache names encode tab context id + layer path + refresh version.
 const mainKey = computed(() => viewCacheKey(activeKey.value, "main"));
 const subKey = computed(() => viewCacheKey(activeKey.value, "sub"));
+
+// Resolve each layer's component directly (instead of <router-view>) so a lazy
+// component for a route that was not the navigation target is loaded properly
+// and never rendered as a raw Promise. Route props (e.g. external: true) are
+// forwarded the same way RouterView does.
+const mainView = computed(() => {
+  routeViewVersion.value;
+  return mainLocation.value ? resolveLayerView(mainLocation.value) : null;
+});
+const subView = computed(() => {
+  routeViewVersion.value;
+  return subLocation.value ? resolveLayerView(subLocation.value) : null;
+});
 
 // KeepAlive prunes entries whose names leave cachedViews; release the matching
 // named shells as well so the registry never accumulates stale wrappers.
@@ -100,27 +113,25 @@ watch(
 <template>
   <el-main class="app-main">
     <div v-show="mainLocation" class="page page-main">
-      <router-view v-slot="{ Component }" :route="mainLocation || route">
-        <keep-alive :include="store.cachedViews" :max="40">
-          <component
-            :is="cachedShell(mainKey, Component)"
-            v-if="mainLocation"
-            :key="mainKey"
-            v-show="!subLocation"
-          />
-        </keep-alive>
-      </router-view>
+      <keep-alive :include="store.cachedViews" :max="40">
+        <component
+          :is="cachedShell(mainKey, mainView && mainView.component)"
+          v-if="mainView && mainView.component"
+          :key="mainKey"
+          v-bind="mainView.props"
+          v-show="!subLocation"
+        />
+      </keep-alive>
     </div>
     <div v-show="subLocation" class="page page-sub">
-      <router-view v-slot="{ Component }" :route="subLocation || mainLocation || route">
-        <keep-alive :include="store.cachedViews" :max="40">
-          <component
-            :is="cachedShell(subKey, Component)"
-            v-if="subLocation"
-            :key="subKey"
-          />
-        </keep-alive>
-      </router-view>
+      <keep-alive :include="store.cachedViews" :max="40">
+        <component
+          :is="cachedShell(subKey, subView && subView.component)"
+          v-if="subView && subView.component"
+          :key="subKey"
+          v-bind="subView.props"
+        />
+      </keep-alive>
     </div>
   </el-main>
 </template>

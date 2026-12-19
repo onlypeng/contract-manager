@@ -24,6 +24,7 @@ const deleting = ref(null);
 const migrateTo = ref("");
 
 const canManage = computed(() => session.meta?.permissions?.can_manage_groups);
+const canGroupSummary = computed(() => Boolean(session.meta?.permissions?.menus?.group_summary));
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const response = await api.get("/groups");
@@ -137,7 +138,7 @@ async function confirmDelete() {
     <div class="page-heading">
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
-        <el-button @click="router.push('/groups/summary')"><el-icon><DataAnalysis /></el-icon>分组汇总</el-button>
+        <el-button v-if="canGroupSummary" @click="router.push('/groups/summary')"><el-icon><DataAnalysis /></el-icon>分组汇总</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建分组</el-button>
       </div>
     </div>
