@@ -6,7 +6,9 @@ import { reactive } from "vue";
  * this application's layered page model:
  *
  * - `visitedViews` are the open module tabs (one per sidebar page; the home
- *   tab is pinned). Tabs persist in sessionStorage across browser refreshes.
+ *   tab is pinned). Tabs live in memory only: refreshing the page or logging
+ *   out clears every tab and its cached page instances, so a reload always
+ *   starts from the home tab (and only the page being reloaded reopens).
  * - Every tab owns a main (list) page and may additionally show one sub-page
  *   (contract detail / editor / flow designer …) above it.
  * - `cachedViews` holds the KeepAlive cache names (one per tab layer, derived
@@ -14,6 +16,8 @@ import { reactive } from "vue";
  *   `<keep-alive :include="cachedViews">`, so open tabs and their sub-pages
  *   stay mounted and are pruned as soon as a tab is closed or refreshed.
  */
+// Legacy key from the old session-restore behaviour. Removed on boot and on
+// logout so stale tabs never come back after a refresh.
 const STORAGE_KEY = "cm_open_tabs";
 const HOME = { key: "/", path: "/", fullPath: "/", title: "工作台", pinned: true };
 
@@ -120,7 +124,6 @@ const state = reactive({
 
 let contextSeq = 0;
 let lastOwnerKey = "";
-let restored = false;
 
 function contextFor(key) {
   const id = key || "/";
@@ -153,59 +156,33 @@ export function viewCacheKey(key, layer) {
   return cacheKeyFor(state.contexts[key], layer);
 }
 
-// ---- Persistence of the open tabs -----------------------------------------
-function restore() {
-  if (restored) return;
-  restored = true;
+// ---- Clearing all tab caches (logout / page refresh) ----------------------
+function dropStoredTabs() {
   if (typeof window === "undefined") return;
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const saved = JSON.parse(raw);
-    if (!Array.isArray(saved)) return;
-    const list = saved
-      .filter(
-        (item) =>
-          item &&
-          typeof item.key === "string" &&
-          typeof item.path === "string" &&
-          isNavPath(item.path)
-      )
-      .map((item) => ({
-        key: item.key,
-        path: item.path,
-        fullPath: item.fullPath || item.path,
-        title: NAV_TITLES[item.path] || item.title || item.path,
-        pinned: item.key === "/",
-      }));
-    if (!list.some((item) => item.key === "/")) list.unshift({ ...HOME });
-    state.visitedViews.splice(0, state.visitedViews.length, ...list);
+    sessionStorage.removeItem(STORAGE_KEY);
   } catch (error) {
     // Storage is best-effort only.
   }
 }
 
-function persist() {
-  if (typeof window === "undefined") return;
-  try {
-    sessionStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(
-        state.visitedViews.map((tab) => ({
-          key: tab.key,
-          path: tab.path,
-          fullPath: tab.fullPath,
-          title: tab.title,
-          pinned: tab.pinned,
-        }))
-      )
-    );
-  } catch (error) {
-    // Ignore quota / privacy mode failures.
-  }
+/**
+ * Close every tab and drop every cached page instance. Used by logout and on
+ * boot (after a browser refresh) so no navigation tab or KeepAlive cache
+ * survives across sessions or reloads.
+ */
+export function clearTagsView() {
+  state.visitedViews.splice(0, state.visitedViews.length, { ...HOME });
+  state.cachedViews.splice(0, state.cachedViews.length);
+  Object.keys(state.contexts).forEach((key) => {
+    delete state.contexts[key];
+  });
+  lastOwnerKey = "";
+  dropStoredTabs();
 }
 
-restore();
+// A fresh page load (F5 / new tab) always starts with the home tab only.
+dropStoredTabs();
 
 // ---- Cached views (KeepAlive include list) --------------------------------
 export function addCachedView(key) {
@@ -248,7 +225,6 @@ export function addVisitedView(route, ownerRoute = null) {
       pinned: key === "/",
     });
   }
-  persist();
 }
 
 /** Remember which main/sub page each tab is currently showing. */
@@ -363,7 +339,6 @@ export function delView(key) {
   }
   state.visitedViews.splice(index, 1);
   dropPageContext(key);
-  persist();
   return { removed: [key], target: nextTabAfterRemoval(index) };
 }
 
@@ -382,7 +357,6 @@ export function delLeftViews(key) {
   if (removed.length) {
     state.visitedViews.splice(0, state.visitedViews.length, ...kept);
     removed.forEach(dropPageContext);
-    persist();
   }
   return {
     removed,
@@ -408,7 +382,6 @@ export function delRightViews(key) {
   if (removed.length) {
     state.visitedViews.splice(0, state.visitedViews.length, ...kept);
     removed.forEach(dropPageContext);
-    persist();
   }
   return {
     removed,
@@ -428,7 +401,6 @@ export function delOthersViews(key) {
   const list = kept.length ? kept : [{ ...HOME }];
   state.visitedViews.splice(0, state.visitedViews.length, ...list);
   removed.forEach(dropPageContext);
-  persist();
   return {
     removed,
     target:
@@ -450,7 +422,6 @@ export function delAllViews() {
   Object.keys(state.contexts).forEach((key) => {
     if (key !== home.key) dropPageContext(key);
   });
-  persist();
   return { removed, target: home };
 }
 
@@ -481,6 +452,7 @@ const store = {
   delRightViews,
   delOthersViews,
   delAllViews,
+  clearViews: clearTagsView,
   refreshView: refreshTabPage,
   recordPageRoute,
   navTitle,

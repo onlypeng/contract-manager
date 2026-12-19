@@ -19,6 +19,7 @@ from ..contracts import (
     contract_tag_map,
     normalize_tags,
     save_contract_tags,
+    tag_renewal_state,
 )
 from ..approvals import create_approval_instance
 from ..company import read_company
@@ -1770,73 +1771,7 @@ def tag_summary():
     ).fetchone()
 
     # ---- 续签状态：按标签下「最近到期」的未终止合同判断是否需要续签/换公司签订 ----
-    today_date = date.today()
-    renewal_rows = db.execute(
-        f"""SELECT TRIM(ct.tag) AS tag, c.id, c.contract_no, c.title,
-                   c.counterparty, c.start_date, c.end_date, c.status,
-                   c.source, c.renewed_from_id
-              FROM contract c
-              JOIN contract_tag ct ON ct.contract_id = c.id
-             WHERE ({scope_sql}) AND TRIM(ct.tag) != ''
-               AND c.status NOT IN ('archived', 'terminated')
-               AND c.end_date IS NOT NULL AND TRIM(c.end_date) != ''
-             ORDER BY c.end_date ASC, c.id ASC""",
-        scope_params,
-    ).fetchall()
-    contracts_by_tag = {}
-    for row in renewal_rows:
-        contracts_by_tag.setdefault(row["tag"], []).append(row)
-
-    pending_labels = {"draft": "草稿", "approving": "审批中"}
-    renewal = {}
-    for tag_name, tag_rows in contracts_by_tag.items():
-        latest = tag_rows[-1]
-        previous = tag_rows[-2] if len(tag_rows) > 1 else None
-        raw_end = str(latest["end_date"] or "").strip()[:10]
-        try:
-            end_day = date.fromisoformat(raw_end)
-        except ValueError:
-            end_day = None
-        linked = bool(latest["renewed_from_id"])
-        switched = bool(
-            not linked and previous is not None
-            and (previous["counterparty"] or "").strip() != (latest["counterparty"] or "").strip()
-        )
-        days_left = None
-        if end_day is None:
-            state, label, hint = "no_end_date", "未设到期日", "合同到期日期格式无效"
-        else:
-            days_left = (end_day - today_date).days
-            if latest["status"] in ("draft", "approving"):
-                state = "pending"
-                label = "续签办理中" if linked else "办理中"
-                hint = f"{pending_labels.get(latest['status'], latest['status'])} · 有效期至 {raw_end}"
-            elif days_left < 0:
-                state = "expired"
-                label = "已到期需续签"
-                hint = f"已到期 {-days_left} 天 · 需续签或更换公司签订"
-            elif days_left <= 30:
-                state = "expiring"
-                label = "即将到期"
-                hint = f"{days_left} 天后到期 · 需续签或更换公司签订"
-            else:
-                state = "active"
-                label = "已续签" if linked else ("已换公司签订" if switched else "有效")
-                hint = f"有效至 {raw_end}"
-        renewal[tag_name] = {
-            "renewal_status": state,
-            "renewal_label": label,
-            "renewal_hint": hint,
-            "latest_contract_id": latest["id"],
-            "latest_contract_no": latest["contract_no"],
-            "latest_contract_title": latest["title"],
-            "latest_counterparty": latest["counterparty"],
-            "latest_end_date": latest["end_date"],
-            "latest_status": latest["status"],
-            "latest_renewed": linked,
-            "latest_switched": switched,
-            "days_left": days_left,
-        }
+    renewal = tag_renewal_state(db, scope_sql, scope_params)
 
     def summary(label, row=None, **extra):
         def val(key):

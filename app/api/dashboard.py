@@ -1,8 +1,9 @@
 """Workbench aggregates for the home screen."""
 from datetime import date, timedelta
 
-from ..contracts import STATUS_LABELS, contract_tag_map
+from ..contracts import STATUS_LABELS, contract_tag_map, tag_renewal_state
 from ..db import get_db
+from ..dictionaries import dict_label
 from ..permissions import visible_contract_where
 from ._helpers import api_bp, api_login_required, as_list, ok, resolve_user
 
@@ -64,6 +65,60 @@ def dashboard():
         ).fetchall()
     ]
 
+    # ---- 标签续签提醒：与「标签视图」共用同一套状态口径 -------------------
+    master_rows = db.execute(
+        """SELECT name, group_name, renewal_enabled
+             FROM contract_tag_master"""
+    ).fetchall()
+    master_map = {row["name"]: row for row in master_rows}
+    renewal_map = tag_renewal_state(db, scope_sql, scope_params, today)
+    alert_order = {"expired": 0, "expiring": 1, "pending": 2}
+    tag_renewals = []
+    for tag, info in renewal_map.items():
+        master = master_map.get(tag)
+        if master is not None and not master["renewal_enabled"]:
+            continue
+        if info["renewal_status"] not in alert_order:
+            continue
+        tag_renewals.append({
+            "value": tag,
+            "label": tag,
+            "group_name": (master["group_name"] if master else "") or "",
+            **info,
+        })
+    tag_renewals.sort(
+        key=lambda item: (
+            alert_order[item["renewal_status"]],
+            item["days_left"] if item["days_left"] is not None else 999999,
+            item["value"],
+        )
+    )
+    renewal_counts = {
+        "expired": sum(1 for item in tag_renewals if item["renewal_status"] == "expired"),
+        "expiring": sum(1 for item in tag_renewals if item["renewal_status"] == "expiring"),
+        "pending": sum(1 for item in tag_renewals if item["renewal_status"] == "pending"),
+        "total": len(tag_renewals),
+    }
+
+    # ---- 最近更新合同 -----------------------------------------------------
+    recent_rows = db.execute(
+        f"""SELECT c.id, c.contract_no, c.title, c.counterparty, c.status,
+                   c.amount, c.currency, c.pricing_type, c.source, c.updated_at
+              FROM contract c
+             WHERE {scope_sql}
+             ORDER BY c.updated_at DESC, c.id DESC LIMIT 8""",
+        scope_params,
+    ).fetchall()
+    recent_tags = contract_tag_map(db, [row["id"] for row in recent_rows])
+    recent = []
+    for row in recent_rows:
+        item = dict(row)
+        item["pricing_label"] = dict_label(db, "pricing_type", item["pricing_type"])
+        entries = recent_tags.get(row["id"], [])
+        item["tags"] = [entry["value"] for entry in entries]
+        item["tag_labels"] = [entry["label"] for entry in entries]
+        recent.append(item)
+
     my_todos = db.execute(
         """SELECT n.id AS node_id, n.node_name, n.node_order, n.created_at,
                   c.id AS contract_id, c.title, c.contract_no, c.counterparty,
@@ -99,6 +154,9 @@ def dashboard():
         "total": sum(counts.values()),
         "due_soon": due_items,
         "tag_expiring": tag_expiring,
+        "tag_renewals": tag_renewals,
+        "renewal_counts": renewal_counts,
+        "recent": recent,
         "todos": as_list(my_todos),
         "pending_sealed": as_list(pending_sealed),
         "today": today.isoformat(),
@@ -188,6 +246,48 @@ def dashboard_stats():
     total_amount = sum(r["amount"] for r in by_status)
     total_count = sum(r["count"] for r in by_status)
 
+    # 计价方式分布（付款 / 按量计费 / 付款+按量）。
+    # 金额只来自付款与付款+按量模式，按量模式的单价不进任何统计。
+    by_pricing = rows(
+        f"""SELECT COALESCE(NULLIF(c.pricing_type, ''), 'fixed_total') AS key,
+                   COUNT(*) AS count,
+                   SUM(COALESCE(c.amount, 0)) AS amount
+              FROM contract c WHERE {scope_sql}
+             GROUP BY key ORDER BY count DESC"""
+    )
+    for item in by_pricing:
+        item["label"] = dict_label(db, "pricing_type", item["key"], item["key"])
+
+    fee_stats_row = db.execute(
+        f"""SELECT COUNT(*) AS item_count,
+                   COUNT(DISTINCT f.contract_id) AS contract_count
+              FROM contract_fee_item f
+              JOIN contract c ON c.id = f.contract_id
+             WHERE ({scope_sql})
+               AND c.status NOT IN ('archived', 'terminated')""",
+        scope_params,
+    ).fetchone()
+    fee_statistics = {
+        "item_count": fee_stats_row["item_count"] or 0,
+        "contract_count": fee_stats_row["contract_count"] or 0,
+    }
+    fee_projects = rows(
+        f"""SELECT TRIM(f.item_name) AS item_name,
+                   COALESCE(TRIM(f.price_unit), '') AS price_unit,
+                   COUNT(DISTINCT f.contract_id) AS contract_count,
+                   COUNT(*) AS item_count,
+                   MIN(f.unit_price) AS min_price,
+                   MAX(f.unit_price) AS max_price
+              FROM contract_fee_item f
+              JOIN contract c ON c.id = f.contract_id
+             WHERE ({scope_sql})
+               AND c.status NOT IN ('archived', 'terminated')
+             GROUP BY TRIM(f.item_name), COALESCE(TRIM(f.price_unit), '')
+             ORDER BY contract_count DESC, item_name
+             LIMIT 6""",
+        scope_params,
+    )
+
     # Payment plans are aggregated in SQL so the workbench shows the same
     # scope-filtered money view as the contract list. The date placeholder sits
     # inside the SELECT clause, so today comes before the scope parameters.
@@ -233,6 +333,9 @@ def dashboard_stats():
         "expiry": expiry,
         "top_counterparties": top_counterparties,
         "payments": payments,
+        "by_pricing": by_pricing,
+        "fee_stats": fee_statistics,
+        "fee_projects": fee_projects,
         "total_amount": total_amount,
         "total_count": total_count,
     })

@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { notifyDataChanged } from "./dataChange";
+import { clearTagsView } from "./store/tagsView";
 
 const TOKEN_KEY = "cm_token";
 
@@ -38,6 +39,9 @@ export async function logout(redirect = true) {
   session.meta = null;
   unread.count = 0;
   unread.todos = 0;
+  // Drop every open navigation tab and its cached page instances so the next
+  // login starts from a clean workbench.
+  clearTagsView();
   // Best-effort server-side revocation via NATIVE fetch. Calling api.post()
   // here would re-enter request()'s 401 interceptor when the token is already
   // expired/revoked, causing an infinite /auth/logout request storm.

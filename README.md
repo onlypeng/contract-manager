@@ -76,9 +76,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.18.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.18.0`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.18.0 && git push origin v2.18.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.18.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.18.0` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.19.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.19.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.19.0 && git push origin v2.19.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.19.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.19.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -115,7 +115,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 
 | 模块 | 入口 | 能力 |
 | --- | --- | --- |
-| 工作台 | `/` | 合同数量、金额、到期与待办概览，图表看板；提供「分组视图」「标签视图」快捷入口 |
+| 工作台 | `/` | 顶部快捷入口（合同台账 / 分组视图 / 标签视图 / 外部登记 / 录入已签 / 新建合同，按权限显示）；KPI 概览（合同总数、付款金额合计、按量计费合同与处理费项数、需关注续签标签）；合同状态卡片与状态分布、计价方式分布（付款 / 按量计费 / 付款+按量）、近 12 月新增金额、合同到期分布、相对方金额 TOP6、处理费项目汇总；未来 30 天到期、待办审批、待上传盖章件、收付款概览、标签续签提醒（与标签视图同一续签状态口径）、最近更新合同；任意数据变更后自动刷新 |
 | 合同台账 | `/contracts` | 统一台账（按「来源」区分系统内创建 / 外部登记 / 已签录入）：多条件筛选（来源/状态/关键词）、全文检索（含正文/备注，FTS5 trigram + LIKE 回退）、排序、Excel 导出、批量导入（.xlsx/.csv，逐行校验）、状态流转、非本人合同授权管理；来源=已签录入时显示已签概览统计，已签合同行可直接编辑/归档 |
 | 已签合同录入 | `/signed-contracts/new`、`/contracts?source=signed` | 双方已签字盖章合同的补录：多页扫描件上传（必填）、直接进入「已签署」（免审批）；已签合同深度并入合同台账，靠「来源=已签录入」筛选区分（原 `/signed-contracts` 自动跳转 `/contracts?source=signed`）；与「外部登记」区分（后者仅对方盖章，需我方审批） |
 | 新建/编辑合同 | `/contracts/new`、`/contracts/:id/edit` | 基本信息、模板填写、正文预览/打印/下载、电子章、归档信息；移动端动态表格以卡片式逐行编辑 |
@@ -124,7 +124,7 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 | 我的待办 | `/approvals` | 审批通过/驳回/转交，勾选多条批量通过，待办红点与未读提醒 |
 | 通知中心 | `/notifications` | 审批完成通知、待办提醒、已读状态 |
 | 分组管理 | `/groups`、`/groups/summary` | 合同分组主数据；分组汇总（分组视图）入口在工作台与侧栏「分组与标签 → 分组汇总」（受 `menu_group_summary` 权限控制）；分组视图页提供「返回」按钮回到工作台（不再提供分组维护按钮） |
-| 标签视图 | `/tags/summary` | 按合同标签汇总可见合同：每个标签展示续签状态、合同总数 / 进行中 / 30 天内到期 / 外部合同 / 金额合计，另含「未打标签」行；**续签提醒开关**：标签主数据新增 `renewal_enabled`（默认开启），用于区分长期/年度合同与单次/一次性合同（如单次设备维修、单次技术支持）；关闭后标签视图显示「无需续签」、不计入需续签标签统计，工作台「标签合同到期提醒」也会忽略该标签；可在「标签维护」编辑弹窗设置，或由具备标签管理权限的用户在标签视图行尾「关闭提醒/开启提醒」快速切换（`POST /api/tags/:id/renewal`）；**续签状态**按标签下最近到期的未终止、未归档合同自动判断（与「进行中」「30 天内到期」统计口径一致；`30 天内到期` 只统计未过期合同，已过期合同计入「需续签标签」而非该卡片）（`已到期需续签` / `即将到期` / `有效` / `已续签` / `已换公司签订` / `续签办理中` / `无需续签`），显示到期提示、最新合同编号与相对方；过期或 30 天内到期且具备续签权限时可点「续签」直达续期页；顶部展示启用标签数、合同总数、30 天内到期、需续签标签数、金额合计（均为去重口径）；点击行跳转合同台账并按该标签筛选（未打标签按 `tag=__none__` 筛选）；入口在工作台「标签视图」按钮，页面提供「返回」「刷新」 |
+| 标签视图 | `/tags/summary` | 按合同标签汇总可见合同：每个标签展示续签状态、合同总数 / 进行中 / 30 天内到期 / 外部合同 / 金额合计，另含「未打标签」行；**续签提醒开关**：标签主数据新增 `renewal_enabled`（默认开启），用于区分长期/年度合同与单次/一次性合同（如单次设备维修、单次技术支持）；关闭后标签视图显示「无需续签」、不计入需续签标签统计，工作台「标签续签提醒」也会忽略该标签；可在「标签维护」编辑弹窗设置，或由具备标签管理权限的用户在标签视图行尾「关闭提醒/开启提醒」快速切换（`POST /api/tags/:id/renewal`）；**续签状态**按标签下最近到期的未终止、未归档合同自动判断（与「进行中」「30 天内到期」统计口径一致；`30 天内到期` 只统计未过期合同，已过期合同计入「需续签标签」而非该卡片）（`已到期需续签` / `即将到期` / `有效` / `已续签` / `已换公司签订` / `续签办理中` / `无需续签`），显示到期提示、最新合同编号与相对方；过期或 30 天内到期且具备续签权限时可点「续签」直达续期页；顶部展示启用标签数、合同总数、30 天内到期、需续签标签数、金额合计（均为去重口径）；点击行跳转合同台账并按该标签筛选（未打标签按 `tag=__none__` 筛选）；入口在工作台「标签视图」按钮，页面提供「返回」「刷新」 |
 | 相对方管理 | `/counterparties` | 客商档案、税号、开户行、联系人，自动回填模板变量 |
 | 模板管理 | `/templates` | 上传/替换/停用 DOCX、DOC、PDF 模板，识别字段与必填项；支持在线预览原始模板（排版引擎转 PDF，无 WPS/LibreOffice 时用内置渲染兜底），可新窗口打开或下载预览 PDF |
 | 模板制作说明 | `/templates/guide` | 占位符规范、动态表格、PDF 表单域、固定变量、常见问题 |
@@ -188,7 +188,7 @@ Flask app (app/create_app)
         └── app/reminders.py       到期/待盖章扫描与邮件提醒
 ```
 
-- **前端**：Vue 3 `<script setup>`、vue-router、Element Plus；主题变量集中在 `web/src/styles.css`；顶部多开页签导航以 RuoYi-Vue3 的 `TagsView` 为蓝本重构（`web/src/store/tagsView.js` 状态仓库 + `web/src/layout/components/TagsView/` 页签栏与 `ScrollPane` 滚动面板 + `web/src/layout/AppMain.vue` 页面渲染层，会话级持久化，首页固定，按导航页开签并为子页面保留所属主页面状态）。
+- **前端**：Vue 3 `<script setup>`、vue-router、Element Plus；主题变量集中在 `web/src/styles.css`；顶部多开页签导航以 RuoYi-Vue3 的 `TagsView` 为蓝本重构（`web/src/store/tagsView.js` 状态仓库 + `web/src/layout/components/TagsView/` 页签栏与 `ScrollPane` 滚动面板 + `web/src/layout/AppMain.vue` 页面渲染层，首页固定，按导航页开签并为子页面保留所属主页面状态；页签仅保存在内存中，刷新网页或退出登录会清空全部页签与页面缓存）。
 - **后端**：Flask Blueprint + JWT；无 ORM，直接使用 `sqlite3`，WAL 模式。
 - **鉴权吊销**：JWT 携带 `ver`，与 `user.token_version` 比对；退出登录、修改/重置密码、禁用或编辑用户时递增版本，旧令牌立即失效。
 - **文档引擎**：DOCX 原样替换 + 真实排版引擎转 PDF；内置 PDF 渲染器作为无 WPS/LibreOffice 时的保底。
@@ -351,7 +351,7 @@ backup.sh / restore.sh   在线备份与校验恢复脚本
 **多开页签导航**
 
 - 位置：固定吸附在顶部栏（`.app-header`）正下方，独立一行，横向滚动，移动端自适应。
-- 行为：只有侧边导航中的页面会打开页签；合同详情/编辑、流程设计、模板说明等子页面映射回所属导航页签，不单独占签。点击切换、点 × 关闭；仅通过右键菜单执行刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部（页签行右侧不再有三点下拉菜单）；工作台为固定页签不可关闭。打开状态保存在 `sessionStorage`，刷新后恢复。
+- 行为：只有侧边导航中的页面会打开页签；合同详情/编辑、流程设计、模板说明等子页面映射回所属导航页签，不单独占签。点击切换、点 × 关闭；仅通过右键菜单执行刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部（页签行右侧不再有三点下拉菜单）；工作台为固定页签不可关闭。页签仅保存在内存中，不做跨刷新持久化：刷新网页或退出登录都会清空所有页签与页面缓存（退出登录时同时移除遗留的本地页签存储），刷新后仅保留固定的工作台页签并重新打开当前地址对应的页签；点击退出登录或登录失效自动退出均会清空页签缓存。
 - 页签导航以 RuoYi-Vue3 的 `TagsView` 为蓝本：`web/src/store/tagsView.js` 维护 `visitedViews`（已打开页签）与 `cachedViews`（KeepAlive 缓存名），提供 `addView` / `delView` / `delLeftViews` / `delRightViews` / `delOthersViews` / `delAllViews` / `refreshView` 等动作；页签标题固定为导航菜单名称（如「合同台账」「分组维护」），不随详情/编辑等内部页面内容改名；`web/src/layout/components/TagsView/index.vue` 负责页签栏渲染、路由同步与右键菜单（刷新 / 关闭当前 / 关闭左侧 / 关闭右侧 / 关闭其他 / 关闭全部，支持 Esc 与中键关闭；菜单通过 `Teleport` 挂载到 `body`，按鼠标视口坐标定位并自动限制在视口内），`ScrollPane.vue` 用 `el-scrollbar` 实现横向滚动：鼠标滚轮横向滚动页签、切换/新增页签时自动把当前页签滚入视野；`web/src/layout/AppMain.vue` 负责页面渲染。
 - 页面分层：路由用 `meta.layer`（`main` / `sub`）和 `meta.owner` 显式声明层级，`AppMain.vue` 为主页面与子页面分别渲染独立层并各自保活。右键「刷新」只重建当前层：在子页面刷新仅重新加载子页面，所属主页面的筛选条件、滚动位置与局部状态保持不变；刷新非当前页签也只重建该页签当前显示的页面，不会整页跳转或重载应用。
 - 页签状态保持：切换页签时各主页面的组件实例保持存活（`AppMain.vue` 以 `cachedViews` 作为 `<keep-alive :include>`，每个页签层的缓存名由页签上下文实例 id、页面路径与刷新版本号组成，并通过 `web/src/layout/pageCache.js` 的命名壳组件让 KeepAlive 按缓存名精确保留 / 裁剪实例；页签关闭或刷新时对应缓存名移出 `cachedViews` 即被自动回收），返回同一页签后筛选条件、搜索关键词、分页页码/每页条数、页内选择与滚动位置均保持不变；查询参数变化不会重建页面组件。子页面（如合同详情 / 编辑、流程设计、模板说明）同样按「页签上下文 + 子页面路径 + 子页面版本」独立缓存：在合同详情中切换到其他页签再点回「合同台账」页签，会恢复到之前查看的合同详情及其内部标签/滚动位置；点击当前已激活页签则回到该页签主页面（列表筛选等状态仍保留）；相邻子页面跳转（详情 → 编辑 → 详情）或从主页面再次进入会创建全新实例避免陈旧数据。关闭页签会清理并丢弃该页签缓存，重新打开时为全新初始状态；页签右键「刷新」会通过版本号强制重建该页签当前显示的页面。

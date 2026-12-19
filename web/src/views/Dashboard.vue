@@ -63,6 +63,65 @@ const maxAmount = computed(() =>
 );
 const maxBarValue = (rows, key = "amount") =>
   Math.max(1, ...(rows || []).map((r) => r[key] || 0));
+
+// ---- 计价方式（v2.18 三模式：付款 / 按量计费 / 付款+按量）------------------
+const pricingColors = { fixed_total: "#4f46e5", unit_price: "#0ea5e9", mixed: "#8b5cf6" };
+const pricingRows = computed(() => stats.value?.by_pricing || []);
+const pricingSlices = computed(() => {
+  const rows = pricingRows.value.filter((r) => (r.count || 0) > 0);
+  const total = rows.reduce((sum, r) => sum + r.count, 0) || 0;
+  let acc = 0;
+  return rows.map((r) => {
+    const start = acc;
+    const pct = total ? (r.count / total) * 100 : 0;
+    acc += pct;
+    return {
+      key: r.key,
+      label: r.label || r.key,
+      count: r.count,
+      color: pricingColors[r.key] || "#94a3b8",
+      start,
+      end: acc,
+    };
+  });
+});
+const pricingGradient = computed(() => {
+  if (!pricingSlices.value.length) return "conic-gradient(#e5eaf2 0 100%)";
+  return `conic-gradient(${pricingSlices.value
+    .map((s) => `${s.color} ${s.start}% ${s.end}%`)
+    .join(", ")})`;
+});
+const variableContracts = computed(() =>
+  pricingRows.value
+    .filter((r) => r.key !== "fixed_total")
+    .reduce((sum, r) => sum + (r.count || 0), 0)
+);
+const feeStats = computed(() => stats.value?.fee_stats || {});
+const feeProjects = computed(() => stats.value?.fee_projects || []);
+
+// ---- 标签续签提醒 / 最近更新 ----------------------------------------------
+const renewalAlerts = computed(() => data.value?.tag_renewals || []);
+const renewalCounts = computed(() => data.value?.renewal_counts || {});
+const renewalAlertCount = computed(
+  () => (renewalCounts.value.expired || 0) + (renewalCounts.value.expiring || 0)
+);
+const recentContracts = computed(() => data.value?.recent || []);
+const renewalTone = { expired: "danger", expiring: "warning", pending: "info" };
+const statusTagType = {
+  draft: "info",
+  approving: "warning",
+  approved: "primary",
+  signed: "success",
+  archived: "info",
+  terminated: "danger",
+};
+function feeRange(p) {
+  const min = Number(p.min_price || 0);
+  const max = Number(p.max_price || 0);
+  const unit = p.price_unit ? `/${p.price_unit}` : "";
+  const fmt = (n) => `¥${n.toFixed(2)}`;
+  return min === max ? `${fmt(min)}${unit}` : `${fmt(min)}–${fmt(max)}${unit}`;
+}
 function money(n) {
   const v = Number(n || 0);
   return v >= 10000 ? `${(v / 10000).toFixed(1)}万` : v.toFixed(0);
@@ -105,15 +164,52 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
   <div v-loading="loading">
     <div class="page-heading">
       <div class="page-actions">
+        <el-button v-if="perms.menus?.contracts" @click="router.push('/contracts')">
+          <el-icon><FolderOpened /></el-icon> 合同台账
+        </el-button>
         <el-button v-if="perms.menus?.group_summary" @click="router.push('/groups/summary')">
           <el-icon><DataAnalysis /></el-icon> 分组视图
         </el-button>
         <el-button v-if="perms.menus?.contracts || perms.menus?.contract_tags" @click="router.push('/tags/summary')">
           <el-icon><CollectionTag /></el-icon> 标签视图
         </el-button>
+        <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
+          <el-icon><Upload /></el-icon> 外部登记
+        </el-button>
+        <el-button v-if="perms.can_signed_entry && perms.menus?.contracts" @click="router.push('/signed-contracts/new')">
+          <el-icon><DocumentAdd /></el-icon> 录入已签
+        </el-button>
         <el-button v-if="perms.can_create_contract" type="primary" @click="router.push('/contracts/new')">
           <el-icon><Plus /></el-icon> 新建合同
         </el-button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">合同总数</div>
+        <div class="kpi-value">{{ stats?.total_count ?? data?.total ?? 0 }}</div>
+        <div class="kpi-hint">当前可见范围内的全部合同</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">付款金额合计</div>
+        <div class="kpi-value">¥{{ moneyExact(stats?.total_amount) }}</div>
+        <div class="kpi-hint">仅统计付款 / 付款+按量模式</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">按量计费合同</div>
+        <div class="kpi-value">{{ variableContracts }}</div>
+        <div class="kpi-hint">
+          处理费 {{ feeStats.item_count ?? 0 }} 项 · 涉及 {{ feeStats.contract_count ?? 0 }} 份合同
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">需关注续签标签</div>
+        <div class="kpi-value" :class="{ 'is-alert': renewalAlertCount > 0 }">{{ renewalAlertCount }}</div>
+        <div class="kpi-hint">
+          已到期 {{ renewalCounts.expired || 0 }} · 30 天内 {{ renewalCounts.expiring || 0 }}
+          <template v-if="renewalCounts.pending"> · 办理中 {{ renewalCounts.pending }}</template>
+        </div>
       </div>
     </div>
 
@@ -158,6 +254,29 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 
       <div class="panel chart-card">
         <div class="panel-head">
+          <span class="panel-title"><el-icon><Coin /></el-icon>计价方式分布</span>
+          <span class="tool-hint">按量模式单价不计入付款统计</span>
+        </div>
+        <div class="donut-wrap">
+          <div class="donut" :style="{ background: pricingGradient }">
+            <div class="donut-hole">
+              <div class="donut-total">{{ stats?.total_count ?? 0 }}</div>
+              <div class="stat-label">份合同</div>
+            </div>
+          </div>
+          <div class="donut-legend">
+            <div v-for="p in pricingSlices" :key="p.key" class="legend-row">
+              <span class="legend-dot" :style="{ background: p.color }"></span>
+              <span class="legend-label">{{ p.label }}</span>
+              <span class="legend-value">{{ p.count }}</span>
+            </div>
+            <div v-if="!pricingSlices.length" class="tool-hint">暂无数据</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel chart-card">
+        <div class="panel-head">
           <span class="panel-title"><el-icon><TrendCharts /></el-icon>近 12 月新增金额</span>
           <span class="tool-hint">累计 {{ money(stats?.total_amount) }}</span>
         </div>
@@ -196,6 +315,31 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
             <span class="hbar-value">{{ money(r.amount) }}</span>
           </div>
           <div v-if="!stats?.top_counterparties?.length" class="empty-state">暂无数据</div>
+        </div>
+      </div>
+
+      <div class="panel chart-card">
+        <div class="panel-head">
+          <span class="panel-title"><el-icon><PriceTag /></el-icon>处理费项目</span>
+          <span class="tool-hint">仅作计价规则，不参与金额统计</span>
+        </div>
+        <div v-if="feeProjects.length" class="fee-project-list">
+          <div
+            v-for="p in feeProjects"
+            :key="`${p.item_name}|${p.price_unit}`"
+            class="fee-project-row"
+          >
+            <div class="fee-project-main">
+              <div class="fee-project-name">{{ p.item_name }}</div>
+              <div class="fee-project-meta">
+                {{ p.contract_count }} 份合同 · {{ p.item_count }} 项
+              </div>
+            </div>
+            <div class="fee-project-price">{{ feeRange(p) }}</div>
+          </div>
+        </div>
+        <div v-else class="empty-state">
+          <el-icon><PriceTag /></el-icon>暂无处理费明细（按量计费合同登记后显示）
         </div>
       </div>
     </div>
@@ -317,32 +461,125 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
       </el-col>
     </el-row>
 
-    <div class="panel" style="margin-top: 14px">
-      <div class="panel-head">
-        <span class="panel-title"><el-icon><WarningFilled /></el-icon>标签合同到期提醒</span>
-        <span class="tool-hint">未来 30 天内到期、带有标签的合同，按标签汇总</span>
-      </div>
-      <div v-if="data?.tag_expiring?.length" class="tag-expiry-list">
-        <div
-          v-for="item in data.tag_expiring"
-          :key="item.value"
-          class="tag-expiry-row"
-          @click="router.push({ path: '/contracts', query: { tag: item.value } })"
-        >
-          <el-tag effect="plain">{{ item.label }}</el-tag>
-          <span class="tag-expiry-count">{{ item.count }} 份合同</span>
-          <span class="tag-expiry-date">最近到期：{{ item.nearest_end_date }}</span>
-          <span class="tag-expiry-link">查看合同</span>
+    <el-row :gutter="14" style="margin-top: 14px">
+      <el-col :xs="24" :lg="16">
+        <div class="panel h100">
+          <div class="panel-head">
+            <span class="panel-title"><el-icon><WarningFilled /></el-icon>标签续签提醒</span>
+            <span class="tool-hint">已到期、30 天内到期或续签办理中的标签合同</span>
+            <el-button link type="primary" @click="router.push('/tags/summary')">标签视图</el-button>
+          </div>
+          <div v-if="renewalAlerts.length" class="tag-expiry-list">
+            <div
+              v-for="item in renewalAlerts"
+              :key="item.value"
+              class="tag-expiry-row"
+              @click="router.push({ path: '/contracts', query: { tag: item.value } })"
+            >
+              <div class="tag-expiry-tags">
+                <el-tag effect="plain">{{ item.label }}</el-tag>
+                <el-tag :type="renewalTone[item.renewal_status] || 'info'" size="small" effect="light">
+                  {{ item.renewal_label }}
+                </el-tag>
+              </div>
+              <div class="tag-expiry-main">
+                <div class="tag-expiry-title">{{ item.latest_contract_title || "—" }}</div>
+                <div class="tag-expiry-meta">
+                  {{ item.latest_contract_no }} · {{ item.latest_counterparty }} · 到期 {{ item.latest_end_date }}
+                </div>
+              </div>
+              <span class="tag-expiry-hint">{{ item.renewal_hint }}</span>
+              <span class="tag-expiry-link">查看合同</span>
+            </div>
+          </div>
+          <div v-else class="empty-state">
+            <el-icon><CircleCheck /></el-icon>没有需要续签的标签合同
+          </div>
         </div>
-      </div>
-      <div v-else class="empty-state"><el-icon><CircleCheck /></el-icon>未来 30 天没有带标签的合同到期</div>
-    </div>
+      </el-col>
+
+      <el-col :xs="24" :lg="8">
+        <div class="panel h100">
+          <div class="panel-head">
+            <span class="panel-title"><el-icon><Clock /></el-icon>最近更新合同</span>
+            <el-button v-if="perms.menus?.contracts" link type="primary" @click="router.push('/contracts')">
+              查看全部
+            </el-button>
+          </div>
+          <div v-if="recentContracts.length" class="feed">
+            <div
+              v-for="item in recentContracts"
+              :key="item.id"
+              class="feed-item"
+              @click="router.push(`/contracts/${item.id}`)"
+            >
+              <div class="feed-icon"><el-icon><Document /></el-icon></div>
+              <div class="feed-main">
+                <div class="feed-title">{{ item.title }}</div>
+                <div class="feed-meta">{{ item.contract_no }} · {{ item.counterparty }}</div>
+                <div class="recent-meta">
+                  <el-tag size="small" :type="statusTagType[item.status] || 'info'" effect="light">
+                    {{ statusName[item.status] || item.status }}
+                  </el-tag>
+                  <span v-if="item.pricing_label" class="tool-hint">{{ item.pricing_label }}</span>
+                  <span v-if="item.amount != null" class="tool-hint">¥{{ moneyExact(item.amount) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty-state"><el-icon><Document /></el-icon>暂无合同</div>
+        </div>
+      </el-col>
+    </el-row>
   </div>
 </template>
 
 <style scoped>
 .h100 { height: 100%; }
 .feed-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.kpi-card {
+  background: var(--app-surface);
+  border: 1px solid var(--app-line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+.kpi-label { font-size: 12px; color: var(--app-muted); font-weight: 600; }
+.kpi-value {
+  font-size: 24px;
+  font-weight: 750;
+  color: var(--app-ink);
+  line-height: 1.3;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kpi-value.is-alert { color: #e11d48; }
+.kpi-hint { font-size: 11.5px; color: var(--app-muted); margin-top: 4px; }
+.fee-project-list { padding: 6px 16px 12px; }
+.fee-project-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 0; border-bottom: 1px solid var(--app-line-soft);
+}
+.fee-project-row:last-child { border-bottom: 0; }
+.fee-project-main { min-width: 0; }
+.fee-project-name {
+  font-size: 13px; font-weight: 650; color: var(--app-ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fee-project-meta { font-size: 11.5px; color: var(--app-muted); margin-top: 2px; }
+.fee-project-price {
+  font-size: 12.5px; font-weight: 700; color: var(--app-primary);
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
 .tag-expiry-list { padding: 4px 16px 12px; }
 .tag-expiry-row {
   display: flex; align-items: center; gap: 12px;
@@ -351,17 +588,35 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 }
 .tag-expiry-row:last-child { border-bottom: 0; }
 .tag-expiry-row:hover { background: #f8faff; }
-.tag-expiry-count { font-weight: 700; color: var(--app-ink); font-size: 13px; }
-.tag-expiry-date { color: var(--app-muted); font-size: 12.5px; flex: 1; }
-.tag-expiry-link { color: var(--app-primary); font-size: 12.5px; font-weight: 600; }
+.tag-expiry-tags { display: flex; align-items: center; gap: 6px; flex: none; }
+.tag-expiry-main { min-width: 0; flex: 1; }
+.tag-expiry-title {
+  font-size: 13px; font-weight: 650; color: var(--app-ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tag-expiry-meta { font-size: 11.5px; color: var(--app-muted); margin-top: 2px; }
+.tag-expiry-hint {
+  color: var(--app-muted); font-size: 12px; flex: none; max-width: 240px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tag-expiry-link { color: var(--app-primary); font-size: 12.5px; font-weight: 600; flex: none; }
+.recent-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
 .chart-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 14px;
 }
-@media (max-width: 1200px) { .chart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .chart-grid { grid-template-columns: 1fr; } }
+@media (max-width: 1200px) {
+  .chart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .chart-grid { grid-template-columns: 1fr; }
+  .kpi-grid { grid-template-columns: 1fr; }
+  .tag-expiry-row { flex-wrap: wrap; }
+  .tag-expiry-hint { max-width: 100%; flex-basis: 100%; }
+}
 .chart-card { min-height: 220px; }
 .donut-wrap { display: flex; align-items: center; gap: 18px; padding: 14px 18px 18px; }
 .donut {
