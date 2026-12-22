@@ -20,6 +20,10 @@ def list_groups():
         f"""SELECT g.*, COUNT(c.id) AS contract_count,
                    (SELECT COUNT(*) FROM contract_tag_master t
                      WHERE t.group_name = g.name) AS tag_count,
+                   (SELECT COUNT(*) FROM counterparty cp
+                     WHERE cp.group_name = g.name) AS counterparty_count,
+                   (SELECT COUNT(*) FROM contract_template tpl
+                     WHERE tpl.group_name = g.name) AS template_count,
                    SUM(CASE WHEN c.status NOT IN ('archived', 'terminated')
                             THEN 1 ELSE 0 END) AS active_count,
                    SUM(CASE WHEN c.source = 'external' THEN 1 ELSE 0 END) AS external_count,
@@ -116,13 +120,23 @@ def update_group(group_id):
         "SELECT COUNT(*) AS c FROM contract_tag_master WHERE group_name = ?",
         (group["name"],),
     ).fetchone()["c"]
+    linked_counterparties = db.execute(
+        "SELECT COUNT(*) AS c FROM counterparty WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
+    linked_templates = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_template WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
     renamed = name != group["name"]
     synced = 0
     synced_tags = 0
+    synced_counterparties = 0
+    synced_templates = 0
     now = now_str()
     if renamed:
-        # Renaming a group must keep every reference in sync: both contracts
-        # and tags that store the group name as plain text.
+        # Renaming a group must keep every reference in sync: contracts, tags,
+        # counterparties and templates all store the group name as plain text.
         if linked:
             synced = linked
             db.execute(
@@ -136,6 +150,19 @@ def update_group(group_id):
                 "WHERE group_name = ?",
                 (name, now, group["name"]),
             )
+        if linked_counterparties:
+            synced_counterparties = linked_counterparties
+            db.execute(
+                "UPDATE counterparty SET group_name = ?, updated_at = ? "
+                "WHERE group_name = ?",
+                (name, now, group["name"]),
+            )
+        if linked_templates:
+            synced_templates = linked_templates
+            db.execute(
+                "UPDATE contract_template SET group_name = ? WHERE group_name = ?",
+                (name, group["name"]),
+            )
 
     db.execute(
         """UPDATE contract_group SET
@@ -147,17 +174,21 @@ def update_group(group_id):
     )
     db.commit()
     detail = f"编辑分组 {group['name']} → {name}"
-    if synced:
-        detail += f"，同步 {synced} 个合同"
-    if synced_tags:
-        detail += f"，同步 {synced_tags} 个标签"
+    for count, label in (
+        (synced, "合同"), (synced_tags, "标签"),
+        (synced_counterparties, "相对方"), (synced_templates, "模板"),
+    ):
+        if count:
+            detail += f"，同步 {count} 个{label}"
     log_action("group", "update", object_id=group_id, detail=detail)
     if renamed:
         parts = []
-        if synced:
-            parts.append(f"{synced} 份合同")
-        if synced_tags:
-            parts.append(f"{synced_tags} 个标签")
+        for count, label in (
+            (synced, "份合同"), (synced_tags, "个标签"),
+            (synced_counterparties, "个相对方"), (synced_templates, "个模板"),
+        ):
+            if count:
+                parts.append(f"{count} {label}")
         message = (
             "分组已更新，并同步更新了 " + "、".join(parts) + "的分组引用。"
             if parts else "分组已更新。"
@@ -169,8 +200,12 @@ def update_group(group_id):
         "renamed": renamed,
         "synced": synced,
         "synced_tags": synced_tags,
+        "synced_counterparties": synced_counterparties,
+        "synced_templates": synced_templates,
         "linked": linked,
         "linked_tags": linked_tags,
+        "linked_counterparties": linked_counterparties,
+        "linked_templates": linked_templates,
     }, message=message)
 
 
@@ -206,12 +241,38 @@ def group_detail(group_id):
             (group["name"],),
         ).fetchall()
     ]
+    linked_counterparties = db.execute(
+        "SELECT COUNT(*) AS c FROM counterparty WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
+    counterparty_samples = [
+        dict(row) for row in db.execute(
+            """SELECT id, name, is_active FROM counterparty
+                WHERE group_name = ? ORDER BY name LIMIT 12""",
+            (group["name"],),
+        ).fetchall()
+    ]
+    linked_templates = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_template WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
+    template_samples = [
+        dict(row) for row in db.execute(
+            """SELECT id, name, is_active FROM contract_template
+                WHERE group_name = ? ORDER BY name LIMIT 12""",
+            (group["name"],),
+        ).fetchall()
+    ]
     return ok({
         "group": dict(group),
         "linked": linked,
         "linked_tags": linked_tags,
+        "linked_counterparties": linked_counterparties,
+        "linked_templates": linked_templates,
         "contract_samples": contract_samples,
         "tag_samples": tag_samples,
+        "counterparty_samples": counterparty_samples,
+        "template_samples": template_samples,
     })
 
 
@@ -253,10 +314,18 @@ def delete_group(group_id):
         "SELECT COUNT(*) AS c FROM contract_tag_master WHERE group_name = ?",
         (group["name"],),
     ).fetchone()["c"]
+    linked_counterparties = db.execute(
+        "SELECT COUNT(*) AS c FROM counterparty WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
+    linked_templates = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_template WHERE group_name = ?",
+        (group["name"],),
+    ).fetchone()["c"]
     payload = body()
     migrate_to = (payload.get("migrate_to") or "").strip()
     target_name = None
-    if linked or linked_tags:
+    if linked or linked_tags or linked_counterparties or linked_templates:
         if linked and not migrate_to:
             return fail(f"该分组下还有 {linked} 个合同，请先选择迁移目标。", 422)
         if migrate_to and migrate_to != "__none__":
@@ -271,10 +340,11 @@ def delete_group(group_id):
             if target is None:
                 return fail("迁移目标不存在。", 422)
             target_name = target["name"]
+        now = now_str()
         if linked:
             db.execute(
                 "UPDATE contract SET group_name = ?, updated_at = ? WHERE group_name = ?",
-                (target_name, now_str(), group["name"]),
+                (target_name, now, group["name"]),
             )
         if linked_tags:
             # Tags without an explicit target become ungrouped (NULL), matching
@@ -282,24 +352,42 @@ def delete_group(group_id):
             db.execute(
                 "UPDATE contract_tag_master SET group_name = ?, updated_at = ? "
                 "WHERE group_name = ?",
-                (target_name, now_str(), group["name"]),
+                (target_name, now, group["name"]),
+            )
+        if linked_counterparties:
+            db.execute(
+                "UPDATE counterparty SET group_name = ?, updated_at = ? "
+                "WHERE group_name = ?",
+                (target_name, now, group["name"]),
+            )
+        if linked_templates:
+            db.execute(
+                "UPDATE contract_template SET group_name = ? WHERE group_name = ?",
+                (target_name, group["name"]),
             )
     db.execute("DELETE FROM contract_group WHERE id = ?", (group_id,))
     db.commit()
     detail = f"删除分组 {group['name']}"
-    if linked:
-        detail += f"，{linked} 个合同迁移到 {target_name or '未分组'}"
-    if linked_tags:
-        detail += f"，{linked_tags} 个标签迁移到 {target_name or '未分组'}"
+    for count, label in (
+        (linked, "合同"), (linked_tags, "标签"),
+        (linked_counterparties, "相对方"), (linked_templates, "模板"),
+    ):
+        if count:
+            detail += f"，{count} 个{label}迁移到 {target_name or '未分组'}"
     log_action("group", "delete", object_id=group_id, detail=detail)
+    parts = []
+    for count, label in (
+        (linked, "份合同"), (linked_tags, "个标签"),
+        (linked_counterparties, "个相对方"), (linked_templates, "个模板"),
+    ):
+        if count:
+            parts.append(f"已迁移 {count} {label}")
     return ok({
         "migrated": linked,
         "migrated_tags": linked_tags,
-    }, message=f"分组「{group['name']}」已删除" + (
-        f"，已迁移 {linked} 个合同" if linked else ""
-    ) + (
-        f"，已迁移 {linked_tags} 个标签" if linked_tags else ""
-    ) + "。")
+        "migrated_counterparties": linked_counterparties,
+        "migrated_templates": linked_templates,
+    }, message=f"分组「{group['name']}」已删除" + ("，" + "，".join(parts) if parts else "") + "。")
 
 
 @api_bp.get("/groups/options")

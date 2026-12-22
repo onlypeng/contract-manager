@@ -7,6 +7,7 @@ from ..departments import department_choices
 from ..dictionaries import dict_options
 from ..files import attachment_limits, sealed_scan_limits
 from ..groups import group_choices
+from ..master_links import tag_map
 from ..tags import tag_options
 from ..version import APP_VERSION
 from ..notifications import notify_count, todo_unread_count
@@ -77,13 +78,19 @@ def bootstrap():
     sensitive_counterparty = authoring or bool(perm_keys & {
         "counterparty_manage", "menu_counterparties",
     })
+    cp_rows = counterparty_choices(db, include_inactive=False)
+    cp_tags = tag_map(db, "counterparty", [row["id"] for row in cp_rows])
     counterparty_rows = []
-    for row in counterparty_choices(db, include_inactive=False):
+    for row in cp_rows:
+        base = {
+            "id": row["id"],
+            "name": row["name"],
+            "category": row["category"],
+            "group_name": row.get("group_name"),
+            "tags": cp_tags.get(row["id"], []),
+        }
         if sensitive_counterparty:
-            counterparty_rows.append({
-                "id": row["id"],
-                "name": row["name"],
-                "category": row["category"],
+            base.update({
                 "contact_person": row.get("contact_person"),
                 "contact_phone": row.get("contact_phone"),
                 "email": row.get("email"),
@@ -92,12 +99,7 @@ def bootstrap():
                 "bank_name": row.get("bank_name"),
                 "bank_account": row.get("bank_account"),
             })
-        else:
-            counterparty_rows.append({
-                "id": row["id"],
-                "name": row["name"],
-                "category": row["category"],
-            })
+        counterparty_rows.append(base)
 
     company_profile = read_company(db)
     if not (authoring or perm_keys & {"company_manage", "menu_company"}):
@@ -125,6 +127,12 @@ def bootstrap():
                 "WHERE is_active = 1 ORDER BY display_name"
             ).fetchall()
         ]
+
+    template_rows = db.execute(
+        "SELECT id, name, contract_type, group_name FROM contract_template "
+        "WHERE is_active = 1 ORDER BY id DESC"
+    ).fetchall()
+    tpl_tags = tag_map(db, "template", [row["id"] for row in template_rows])
 
     return ok({
         "version": APP_VERSION,
@@ -192,11 +200,10 @@ def bootstrap():
                 "id": row["id"],
                 "name": row["name"],
                 "contract_type": row["contract_type"],
+                "group_name": row["group_name"],
+                "tags": tpl_tags.get(row["id"], []),
             }
-            for row in db.execute(
-                "SELECT id, name, contract_type FROM contract_template "
-                "WHERE is_active = 1 ORDER BY id DESC"
-            ).fetchall()
+            for row in template_rows
         ],
         "unread_notifications": notify_count(db, user["id"]),
         "unread_todos": todo_unread_count(db, user["id"]),

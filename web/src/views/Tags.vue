@@ -31,6 +31,10 @@ const form = reactive({
 });
 const linked = ref(0);
 const linkedContracts = ref([]);
+const linkedCounterparties = ref(0);
+const linkedTemplates = ref(0);
+const counterpartySamples = ref([]);
+const templateSamples = ref([]);
 
 const deleteOpen = ref(false);
 const deleting = ref(null);
@@ -76,6 +80,10 @@ function openCreate() {
   });
   linked.value = 0;
   linkedContracts.value = [];
+  linkedCounterparties.value = 0;
+  linkedTemplates.value = 0;
+  counterpartySamples.value = [];
+  templateSamples.value = [];
   dialogOpen.value = true;
 }
 
@@ -97,6 +105,10 @@ async function openEdit(row) {
       });
       linked.value = response.data.linked || 0;
       linkedContracts.value = response.data.linked_contracts || [];
+      linkedCounterparties.value = response.data.linked_counterparties || 0;
+      linkedTemplates.value = response.data.linked_templates || 0;
+      counterpartySamples.value = response.data.counterparty_samples || [];
+      templateSamples.value = response.data.template_samples || [];
       // Renaming an in-use tag requires syncing; default the checkbox to on so
       // the user does not have to remember, while still showing the references.
       form.sync_contracts = linked.value > 0;
@@ -129,8 +141,8 @@ async function save() {
       ? await api.post("/tags", payload)
       : await api.put(`/tags/${form.id}`, payload);
     const data = response.data || {};
-    if (data.renamed && data.synced) {
-      ElNotification.success({ title: "标签已更新并同步合同引用", message: response.message, duration: 4500 });
+    if (data.renamed && (data.synced || data.synced_counterparties || data.synced_templates)) {
+      ElNotification.success({ title: "标签已更新并同步引用项", message: response.message, duration: 4500 });
     } else {
       ElMessage.success(response.message);
     }
@@ -164,14 +176,16 @@ function openDelete(row) {
 
 async function confirmDelete() {
   if (!deleting.value) return;
-  if (deleting.value.contract_count && !removeLinks.value) {
-    ElMessage.warning("请勾选「同时从合同中移除该标签」后再删除");
+  const hasRefs = deleting.value.contract_count
+    || deleting.value.counterparty_count || deleting.value.template_count;
+  if (hasRefs && !removeLinks.value) {
+    ElMessage.warning("请勾选「同时移除所有引用」后再删除");
     return;
   }
   busy.value = true;
   try {
     const response = await api.del(`/tags/${deleting.value.id}`, {
-      force: Boolean(deleting.value.contract_count && removeLinks.value),
+      force: Boolean(hasRefs && removeLinks.value),
     });
     ElMessage.success(response.message);
     deleteOpen.value = false;
@@ -323,20 +337,30 @@ async function confirmDelete() {
             </el-form-item>
           </el-col>
         </el-row>
-        <div v-if="dialogMode === 'edit' && linked" class="ref-box">
+        <div v-if="dialogMode === 'edit' && (linked || linkedCounterparties || linkedTemplates)" class="ref-box">
           <div class="ref-title">
             <el-icon><InfoFilled /></el-icon>
-            引用信息：该标签已被 {{ linked }} 份合同使用
+            引用信息：{{ linked }} 份合同 · {{ linkedCounterparties }} 个相对方 · {{ linkedTemplates }} 个模板
           </div>
-          <div class="ref-group">
+          <div v-if="linked > 0" class="ref-group">
             <span class="ref-label">合同</span>
             <span v-for="c in linkedContracts" :key="c.id" class="ref-chip">
               {{ c.contract_no }} {{ c.title }}
             </span>
             <span v-if="linked > linkedContracts.length" class="tool-hint">等共 {{ linked }} 份</span>
           </div>
+          <div v-if="linkedCounterparties > 0" class="ref-group">
+            <span class="ref-label">相对方</span>
+            <span v-for="cp in counterpartySamples" :key="cp.id" class="ref-chip">{{ cp.name }}</span>
+            <span v-if="linkedCounterparties > counterpartySamples.length" class="tool-hint">等共 {{ linkedCounterparties }} 个</span>
+          </div>
+          <div v-if="linkedTemplates > 0" class="ref-group">
+            <span class="ref-label">模板</span>
+            <span v-for="tpl in templateSamples" :key="tpl.id" class="ref-chip">{{ tpl.name }}</span>
+            <span v-if="linkedTemplates > templateSamples.length" class="tool-hint">等共 {{ linkedTemplates }} 个</span>
+          </div>
           <div class="tool-hint ref-tip">
-            修改标签名称时，请勾选下方「同步更新已关联合同的标签引用」，系统会一并更新以上合同中记录的标签名称。
+            修改标签名称时，合同标签需勾选下方同步选项；相对方与模板的标签引用会自动同步更新。
           </div>
         </div>
         <el-checkbox v-if="dialogMode === 'edit' && linked" v-model="form.sync_contracts">
@@ -357,13 +381,16 @@ async function confirmDelete() {
         type="error"
         :closable="false"
         show-icon
-        :title="deleting?.contract_count
-          ? `该标签已被 ${deleting.contract_count} 份合同使用，删除会同时从这些合同移除标签。`
-          : '该标签尚未被任何合同使用，删除后不可恢复。'"
+        :title="deleting?.contract_count || deleting?.counterparty_count || deleting?.template_count
+          ? `该标签被 ${deleting.contract_count || 0} 份合同、${deleting.counterparty_count || 0} 个相对方、${deleting.template_count || 0} 个模板引用，删除会同时移除这些引用。`
+          : '该标签尚未被引用，删除后不可恢复。'"
         style="margin-bottom: 14px"
       />
-      <el-checkbox v-if="deleting?.contract_count" v-model="removeLinks">
-        同时从 {{ deleting.contract_count }} 份合同中移除该标签
+      <el-checkbox
+        v-if="deleting?.contract_count || deleting?.counterparty_count || deleting?.template_count"
+        v-model="removeLinks"
+      >
+        同时移除所有引用（合同、相对方、模板）
       </el-checkbox>
       <template #footer>
         <el-button @click="deleteOpen = false">取消</el-button>

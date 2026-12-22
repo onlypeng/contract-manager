@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session } from "../api";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
+import { filterMasterItems } from "../masterFilter";
 import { isPositiveAmount, isNonNegativeAmount, firstFieldError } from "../validators";
 
 const props = defineProps({
@@ -59,6 +60,21 @@ const tagGroups = computed(() => tagGroupOptions(tagOptions.value, form.group_na
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
 const departments = computed(() => meta.value.departments || []);
+
+// Pick group/tags first so the counterparty list is already narrowed down.
+const strictGroupFilter = ref(false);
+const availableCounterparties = computed(() => filterMasterItems(
+  counterparties.value, form.group_name, form.tags,
+  { keepValues: [form.counterparty], strictGroup: strictGroupFilter.value }
+));
+const filterActive = computed(() => Boolean(
+  String(form.group_name || "").trim() || (form.tags || []).length
+));
+const filterHint = computed(() => {
+  if (!filterActive.value) return "";
+  return `已按分组/标签过滤：相对方 ${availableCounterparties.value.length}/${counterparties.value.length} 个`
+    + (strictGroupFilter.value ? "（仅本分组）" : "（含未分组的通用项）");
+});
 
 const form = reactive({
   title: "",
@@ -281,9 +297,67 @@ async function submit() {
     <div class="inline-note">功能区别说明 <HintTip content="与「外部合同登记」的区别：外部登记用于对方先盖章、需我方内部审批后才生效的合同；本功能用于双方均已签署完成、仅需补录归档管理的合同。" /></div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+      <div class="panel mb filter-start">
+        <div class="panel-head">
+          <span class="panel-title"><el-icon><Collection /></el-icon>01 · 分组与标签（先选，相对方自动过滤）</span>
+          <span class="tool-hint">分组/标签也可在「分组维护」与「标签管理」中维护</span>
+        </div>
+        <div class="panel-body">
+          <el-row :gutter="16">
+            <el-col :xs="24" :sm="12" :md="6">
+              <el-form-item label="分组">
+                <el-select v-model="form.group_name" clearable filterable placeholder="不分组（通用）" style="width: 100%">
+                  <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.name" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="12">
+              <el-form-item>
+                <template #label>
+                  合同标签
+                  <HintTip content="可多选；选择分组后只显示该分组的标签（未分组标签仍可选）。下方相对方会按这里的分组和标签过滤。" />
+                </template>
+                <el-select
+                  v-model="form.tags"
+                  multiple
+                  collapse-tags
+                  collapse-tags-tooltip
+                  clearable
+                  placeholder="可多选，用于过滤相对方"
+                  style="width: 100%"
+                >
+                  <el-option-group
+                    v-for="grp in tagGroups"
+                    :key="grp.name || '__none__'"
+                    :label="grp.name || '未分组'"
+                  >
+                    <el-option
+                      v-for="w in grp.tags"
+                      :key="w.value"
+                      :label="w.label"
+                      :value="w.value"
+                      :disabled="w.is_active === false"
+                    />
+                  </el-option-group>
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="6">
+              <div class="filter-meta">
+                <el-checkbox v-model="strictGroupFilter">仅看本分组（排除通用项）</el-checkbox>
+                <div v-if="filterActive" class="tool-hint filter-hint">{{ filterHint }}</div>
+                <el-button v-if="filterActive" link type="primary" @click="form.group_name = ''; form.tags = []">
+                  清除筛选条件
+                </el-button>
+              </div>
+            </el-col>
+          </el-row>
+        </div>
+      </div>
+
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Document /></el-icon>01 · 基本信息</span>
+          <span class="panel-title"><el-icon><Document /></el-icon>02 · 基本信息</span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
@@ -307,10 +381,20 @@ async function submit() {
                   allow-create
                   clearable
                   default-first-option
-                  placeholder="选择或输入相对方"
+                  placeholder="选择或输入相对方（按上方分组/标签过滤）"
                   style="width: 100%"
                 >
-                  <el-option v-for="cp in counterparties" :key="cp.id" :label="cp.name" :value="cp.name" />
+                  <el-option
+                    v-for="cp in availableCounterparties"
+                    :key="cp.id || cp.name"
+                    :label="cp.name"
+                    :value="cp.name"
+                  >
+                    <span>{{ cp.name }}</span>
+                    <span class="tool-hint" style="float: right">
+                      {{ [cp.group_name || '通用', cp.category].filter(Boolean).join(' · ') }}
+                    </span>
+                  </el-option>
                 </el-select>
               </el-form-item>
             </el-col>
@@ -420,7 +504,7 @@ async function submit() {
 
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Calendar /></el-icon>02 · 签署日期与归类</span>
+          <span class="panel-title"><el-icon><Calendar /></el-icon>03 · 签署日期与归类</span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
@@ -465,47 +549,11 @@ async function submit() {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :md="8">
-              <el-form-item label="分组">
-                <el-select v-model="form.group_name" clearable placeholder="不分组" style="width: 100%">
-                  <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.name" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :sm="12" :md="8">
               <el-form-item label="签署人">
                 <el-input v-model="form.signer" :placeholder="session.user?.display_name || '默认当前用户'" />
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item>
-                <template #label>
-                  合同标签
-                  <HintTip content="给合同打标签（可多选），选择分组后只显示该分组的标签（未分组标签仍可选）；标签在「分组与标签 → 标签管理」中维护。" />
-                </template>
-                <el-select
-                  v-model="form.tags"
-                  multiple
-                  collapse-tags
-                  collapse-tags-tooltip
-                  clearable
-                  placeholder="可多选，请先到「标签管理」创建标签"
-                  style="width: 100%"
-                >
-                  <el-option-group
-                    v-for="grp in tagGroups"
-                    :key="grp.name || '__none__'"
-                    :label="grp.name || '未分组'"
-                  >
-                    <el-option
-                      v-for="w in grp.tags"
-                      :key="w.value"
-                      :label="w.label"
-                      :value="w.value"
-                      :disabled="w.is_active === false"
-                    />
-                  </el-option-group>
-                </el-select>
-              </el-form-item>
               <el-form-item label="备注">
                 <el-input v-model="form.remark" placeholder="可选，例如：纸质原件存档位置、补充说明" />
               </el-form-item>
@@ -516,7 +564,7 @@ async function submit() {
 
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Paperclip /></el-icon>03 · 已签署合同扫描件</span>
+          <span class="panel-title"><el-icon><Paperclip /></el-icon>04 · 已签署合同扫描件</span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
@@ -575,6 +623,15 @@ async function submit() {
 <style scoped>
 .mb { margin-bottom: 14px; }
 .form-actions { display: flex; gap: 10px; padding: 4px 0 24px; }
+.filter-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 32px;
+  padding-top: 28px;
+}
+.filter-hint { line-height: 1.5; }
 .fee-items {
   border: 1px solid var(--app-border);
   border-radius: 8px;

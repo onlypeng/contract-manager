@@ -12,6 +12,9 @@ import secrets
 from flask import Response, current_app, request, send_file
 
 from ..db import get_db
+from ..master_links import (
+    link_filter, load_tags, parse_links, save_tags, tag_map,
+)
 from ..permission_catalog import user_permission_keys
 from ..permissions import can_edit_contract
 from ..rate_limit import check_rate_limit
@@ -135,14 +138,28 @@ def list_templates():
     db = get_db()
     keyword = (request.args.get("keyword") or "").strip()
     contract_type = (request.args.get("contract_type") or "").strip()
+    group_name = (request.args.get("group_name") or "").strip()
+    strict_group = (request.args.get("strict_group") or "") in ("1", "true", "True")
+    raw_tags = request.args.getlist("tags") + request.args.getlist("tag")
+    tags = []
+    for item in raw_tags:
+        for part in str(item or "").replace("，", ",").replace("、", ",").split(","):
+            text = part.strip()
+            if text and text not in tags:
+                tags.append(text)
     clauses = ["1 = 1"]
     params = []
     if keyword:
-        clauses.append("(t.name LIKE ? OR t.original_name LIKE ?)")
-        params.extend([f"%{keyword}%", f"%{keyword}%"])
+        clauses.append("(t.name LIKE ? OR t.original_name LIKE ? OR t.group_name LIKE ?)")
+        params.extend([f"%{keyword}%", f"%{keyword}%", f"%{keyword}%"])
     if contract_type:
         clauses.append("t.contract_type = ?")
         params.append(contract_type)
+    link_sql, link_params = link_filter(
+        "template", "t", group_name, tags, strict_group=strict_group
+    )
+    clauses.append(link_sql)
+    params.extend(link_params)
     rows = db.execute(
         f"""SELECT t.*, u.display_name AS creator_name
               FROM contract_template t
@@ -151,7 +168,13 @@ def list_templates():
              ORDER BY t.id DESC""",
         params,
     ).fetchall()
-    return ok({"items": as_list(rows)})
+    tags_by_id = tag_map(db, "template", [row["id"] for row in rows])
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["tags"] = tags_by_id.get(row["id"], [])
+        items.append(item)
+    return ok({"items": items})
 
 
 @api_bp.get("/templates/sample/download")
@@ -784,10 +807,15 @@ def preview_template_source_pdf(template_id):
 
 
 def _validate_payload(db, template=None, replacing=False):
-    """Return (name, contract_type, upload, ext, errors)."""
+    """Return (name, contract_type, group_name, tags, upload, ext, errors)."""
     errors = []
+    form = dict(request.form)
     from ..validators import validate_fields
-    validate_fields(dict(request.form), errors=errors, labels={"name": "模板名称"})
+    validate_fields(
+        form, errors=errors,
+        labels={"name": "模板名称", "group_name": "分组"},
+        limits={"group_name": 50},
+    )
     name = (request.form.get("name") or "").strip()
     if not name:
         errors.append("模板名称必填。")
@@ -796,11 +824,17 @@ def _validate_payload(db, template=None, replacing=False):
         db, contract_type, errors,
         current=template["contract_type"] if template else None,
     )
+    current_group = template["group_name"] if template else None
+    current_tags = load_tags(db, "template", template["id"]) if template else None
+    group_name, tags, errors = parse_links(
+        db, request.form.get("group_name"), request.form.getlist("tags"),
+        errors, current_group=current_group, current_tags=current_tags,
+    )
     upload = request.files.get("file")
     ext = validate_template_file(upload, errors, required=template is None)
     if template is not None and not (upload and (upload.filename or "").strip()):
         upload = None  # editing without a new file keeps the current one
-    return name, contract_type, upload, ext, errors
+    return name, contract_type, group_name, tags, upload, ext, errors
 
 
 @api_bp.post("/templates")
@@ -808,7 +842,7 @@ def _validate_payload(db, template=None, replacing=False):
 def upload_template():
     db = get_db()
     user = resolve_user()
-    name, contract_type, upload, ext, errors = _validate_payload(db)
+    name, contract_type, group_name, tags, upload, ext, errors = _validate_payload(db)
     if errors:
         return fail("提交的信息有误。", 422, errors)
 
@@ -816,12 +850,13 @@ def upload_template():
     upgraded = _normalize_stored(relative, ext)
     cursor = db.execute(
         """INSERT INTO contract_template
-             (name, contract_type, stored_path, original_name,
+             (name, contract_type, stored_path, original_name, group_name,
               is_active, created_by, created_at)
-           VALUES (?, ?, ?, ?, 1, ?, ?)""",
-        (name, contract_type, relative, upload.filename.strip(),
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?)""",
+        (name, contract_type, relative, upload.filename.strip(), group_name,
          user["id"], now_str()),
     )
+    save_tags(db, "template", cursor.lastrowid, tags)
     db.commit()
     detail = f"上传模板 {name}"
     if upgraded:
@@ -841,7 +876,9 @@ def update_template(template_id):
     if template is None:
         return fail("模板不存在。", 404)
 
-    name, contract_type, upload, ext, errors = _validate_payload(db, template)
+    name, contract_type, group_name, tags, upload, ext, errors = _validate_payload(
+        db, template
+    )
     if errors:
         return fail("提交的信息有误。", 422, errors)
 
@@ -855,10 +892,12 @@ def update_template(template_id):
         new_path, new_name = template["stored_path"], template["original_name"]
     db.execute(
         """UPDATE contract_template
-              SET name = ?, contract_type = ?, stored_path = ?, original_name = ?
+              SET name = ?, contract_type = ?, stored_path = ?, original_name = ?,
+                  group_name = ?
             WHERE id = ?""",
-        (name, contract_type, new_path, new_name, template_id),
+        (name, contract_type, new_path, new_name, group_name, template_id),
     )
+    save_tags(db, "template", template_id, tags)
     db.commit()
     log_action("template", "update", object_id=template_id,
                detail=f"编辑模板 {name}" + ("（已替换文件）" if upload else ""))
@@ -873,6 +912,7 @@ def delete_template(template_id):
     if template is None:
         return fail("模板不存在。", 404)
     db.execute("UPDATE contract SET template_id = NULL WHERE template_id = ?", (template_id,))
+    db.execute("DELETE FROM template_tag WHERE template_id = ?", (template_id,))
     db.execute("DELETE FROM contract_template WHERE id = ?", (template_id,))
     db.commit()
     remove_template_file(template["stored_path"])

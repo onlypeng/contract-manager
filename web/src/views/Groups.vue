@@ -19,8 +19,12 @@ const busy = ref(false);
 const form = reactive({ id: null, name: "", description: "", is_active: true, sort_order: 0 });
 const linked = ref(0);
 const linkedTags = ref(0);
+const linkedCounterparties = ref(0);
+const linkedTemplates = ref(0);
 const contractSamples = ref([]);
 const tagSamples = ref([]);
+const counterpartySamples = ref([]);
+const templateSamples = ref([]);
 
 const deleteOpen = ref(false);
 const deleting = ref(null);
@@ -42,8 +46,12 @@ function openCreate() {
   Object.assign(form, { id: null, name: "", description: "", is_active: true, sort_order: 0 });
   linked.value = 0;
   linkedTags.value = 0;
+  linkedCounterparties.value = 0;
+  linkedTemplates.value = 0;
   contractSamples.value = [];
   tagSamples.value = [];
+  counterpartySamples.value = [];
+  templateSamples.value = [];
   dialogOpen.value = true;
 }
 
@@ -62,8 +70,12 @@ async function openEdit(row) {
       });
       linked.value = response.data.linked || 0;
       linkedTags.value = response.data.linked_tags || 0;
+      linkedCounterparties.value = response.data.linked_counterparties || 0;
+      linkedTemplates.value = response.data.linked_templates || 0;
       contractSamples.value = response.data.contract_samples || [];
       tagSamples.value = response.data.tag_samples || [];
+      counterpartySamples.value = response.data.counterparty_samples || [];
+      templateSamples.value = response.data.template_samples || [];
       dialogOpen.value = true;
     } catch (error) {
       ElMessage.error(error.message);
@@ -90,7 +102,7 @@ async function save() {
       ? await api.post("/groups", payload)
       : await api.put(`/groups/${form.id}`, payload);
     const data = response.data || {};
-    if (data.renamed && (data.synced || data.synced_tags)) {
+    if (data.renamed && (data.synced || data.synced_tags || data.synced_counterparties || data.synced_templates)) {
       ElNotification.success({ title: "分组已更新并同步引用项", message: response.message, duration: 4500 });
     } else {
       ElMessage.success(response.message);
@@ -256,10 +268,10 @@ async function confirmDelete() {
             </el-form-item>
           </el-col>
         </el-row>
-        <div v-if="dialogMode === 'edit' && (linked || linkedTags)" class="ref-box">
+        <div v-if="dialogMode === 'edit' && (linked || linkedTags || linkedCounterparties || linkedTemplates)" class="ref-box">
           <div class="ref-title">
             <el-icon><InfoFilled /></el-icon>
-            引用信息：{{ linked }} 份合同 · {{ linkedTags }} 个标签
+            引用信息：{{ linked }} 份合同 · {{ linkedTags }} 个标签 · {{ linkedCounterparties }} 个相对方 · {{ linkedTemplates }} 个模板
           </div>
           <div v-if="linked > 0" class="ref-group">
             <span class="ref-label">合同</span>
@@ -273,8 +285,18 @@ async function confirmDelete() {
             <span v-for="t in tagSamples" :key="t.id" class="ref-chip">{{ t.name }}</span>
             <span v-if="linkedTags > tagSamples.length" class="tool-hint">等共 {{ linkedTags }} 个</span>
           </div>
+          <div v-if="linkedCounterparties > 0" class="ref-group">
+            <span class="ref-label">相对方</span>
+            <span v-for="cp in counterpartySamples" :key="cp.id" class="ref-chip">{{ cp.name }}</span>
+            <span v-if="linkedCounterparties > counterpartySamples.length" class="tool-hint">等共 {{ linkedCounterparties }} 个</span>
+          </div>
+          <div v-if="linkedTemplates > 0" class="ref-group">
+            <span class="ref-label">模板</span>
+            <span v-for="tpl in templateSamples" :key="tpl.id" class="ref-chip">{{ tpl.name }}</span>
+            <span v-if="linkedTemplates > templateSamples.length" class="tool-hint">等共 {{ linkedTemplates }} 个</span>
+          </div>
           <div class="tool-hint ref-tip">
-            修改分组名称后，系统会自动同步更新以上合同与标签的分组引用。
+            修改分组名称后，系统会自动同步更新以上合同、标签、相对方与模板的分组引用。
           </div>
         </div>
       </el-form>
@@ -289,9 +311,9 @@ async function confirmDelete() {
         type="error"
         :closable="false"
         show-icon
-        :title="deleting?.contract_count || deleting?.tag_count
-          ? `该分组下还有 ${deleting.contract_count || 0} 份合同、${deleting.tag_count || 0} 个标签，删除前请选择迁移目标。`
-          : '该分组下没有合同或标签，删除后不可恢复。'"
+        :title="deleting?.contract_count || deleting?.tag_count || deleting?.counterparty_count || deleting?.template_count
+          ? `该分组下还有 ${deleting.contract_count || 0} 份合同、${deleting.tag_count || 0} 个标签、${deleting.counterparty_count || 0} 个相对方、${deleting.template_count || 0} 个模板，删除前请选择迁移目标。`
+          : '该分组下没有引用项，删除后不可恢复。'"
         style="margin-bottom: 14px"
       />
       <el-form v-if="deleting?.contract_count || deleting?.tag_count" label-position="top">

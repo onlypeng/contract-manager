@@ -15,8 +15,8 @@ def counterparty_choices(db, current=None, include_inactive=False):
     # The full profile travels with the choice so templates can fill company /
     # counterparty variables on the client without extra requests.
     sql = (
-        "SELECT id, name, category, contact_person, contact_phone, email, "
-        "address, tax_no, bank_name, bank_account, is_active FROM counterparty"
+        "SELECT id, name, category, group_name, contact_person, contact_phone, "
+        "email, address, tax_no, bank_name, bank_account, is_active FROM counterparty"
     )
     if not include_inactive:
         sql += " WHERE is_active = 1"
@@ -27,6 +27,7 @@ def counterparty_choices(db, current=None, include_inactive=False):
             "id": None,
             "name": current,
             "category": None,
+            "group_name": None,
             "contact_person": None,
             "contact_phone": None,
             "email": None,

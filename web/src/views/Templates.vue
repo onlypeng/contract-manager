@@ -1,10 +1,11 @@
 <script setup>
 import { firstFieldError } from "../validators";
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, download, fetchBlob, loadBootstrap, session } from "../api";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
+import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
@@ -15,13 +16,23 @@ const dialogOpen = ref(false);
 const editing = ref(null);
 const busy = ref(false);
 const file = ref(null);
-const filters = reactive({ keyword: "", contract_type: "" });
-const form = reactive({ name: "", contract_type: "" });
+const filters = reactive({ keyword: "", contract_type: "", group_name: "", tags: [] });
+const form = reactive({ name: "", contract_type: "", group_name: "", tags: [] });
+
+const groupOptions = computed(() => (session.meta?.groups || []).filter((g) => g.is_active));
+const allTagOptions = computed(() => (session.meta?.tags || []).filter((t) => t.is_active !== false));
+const formTagGroups = computed(() => tagGroupOptions(allTagOptions.value, form.group_name));
+
+watch(() => form.group_name, (next) => {
+  form.tags = pruneTagsForGroup(form.tags, allTagOptions.value, next);
+});
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const params = new URLSearchParams();
   if (filters.keyword.trim()) params.set("keyword", filters.keyword.trim());
   if (filters.contract_type) params.set("contract_type", filters.contract_type);
+  if (filters.group_name) params.set("group_name", filters.group_name);
+  (filters.tags || []).forEach((tag) => params.append("tags", tag));
   const response = await api.get(`/templates?${params}`);
   if (isStale()) return;
   rows.value = response.data.items;
@@ -111,14 +122,20 @@ function markAllRequired(value) {
 function openUpload() {
   editing.value = null;
   // Reuse the list filter so uploading into "服务协议" does not ask twice.
-  Object.assign(form, { name: "", contract_type: filters.contract_type || "" });
+  Object.assign(form, {
+    name: "", contract_type: filters.contract_type || "",
+    group_name: filters.group_name || "", tags: [...(filters.tags || [])],
+  });
   file.value = null;
   dialogOpen.value = true;
 }
 
 function openEdit(row) {
   editing.value = row;
-  Object.assign(form, { name: row.name, contract_type: row.contract_type });
+  Object.assign(form, {
+    name: row.name, contract_type: row.contract_type,
+    group_name: row.group_name || "", tags: [...(row.tags || [])],
+  });
   file.value = null;
   dialogOpen.value = true;
 }
@@ -155,6 +172,8 @@ async function save() {
     const payload = new FormData();
     payload.append("name", form.name.trim());
     payload.append("contract_type", form.contract_type);
+    payload.append("group_name", form.group_name || "");
+    (form.tags || []).forEach((tag) => payload.append("tags", tag));
     if (file.value) payload.append("file", file.value);
     const isEdit = Boolean(editing.value);
     const response = await api.upload(
@@ -288,6 +307,12 @@ function downloadPreviewPdf() {
         <el-select v-model="filters.contract_type" placeholder="全部合同类型" clearable style="width: 180px" @change="reloadNow">
           <el-option v-for="t in types" :key="t.value" :label="t.label" :value="t.value" />
         </el-select>
+        <el-select v-model="filters.group_name" placeholder="全部分组" clearable style="width: 150px" @change="reloadNow">
+          <el-option v-for="g in groupOptions" :key="g.id" :label="g.name" :value="g.name" />
+        </el-select>
+        <el-select v-model="filters.tags" multiple collapse-tags collapse-tags-tooltip placeholder="按标签过滤" clearable style="width: 190px" @change="reloadNow">
+          <el-option v-for="t in allTagOptions" :key="t.id" :label="t.label" :value="t.value" />
+        </el-select>
         <el-button type="primary" :loading="loading" @click="reloadNow"><el-icon><Search /></el-icon>查询</el-button>
       </div>
       <DataTable ref="tableRef" :data="rows" :loading="loading" empty-text="暂无模板">
@@ -296,6 +321,18 @@ function downloadPreviewPdf() {
         </el-table-column>
         <el-table-column label="合同类型" width="140">
           <template #default="{ row }">{{ typeLabel(row.contract_type) }}</template>
+        </el-table-column>
+        <el-table-column label="分组" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="row.group_name" size="small" effect="plain">{{ row.group_name }}</el-tag>
+            <span v-else class="tool-hint">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="标签" min-width="150">
+          <template #default="{ row }">
+            <el-tag v-for="t in row.tags || []" :key="t" size="small" type="info" effect="plain" class="tag-chip">{{ t }}</el-tag>
+            <span v-if="!(row.tags || []).length" class="tool-hint">—</span>
+          </template>
         </el-table-column>
         <el-table-column prop="original_name" label="原文件名" min-width="170" show-overflow-tooltip />
         <el-table-column label="状态" width="90">
@@ -343,6 +380,40 @@ function downloadPreviewPdf() {
           </el-select>
           <div v-if="editing" class="tool-hint">合同类型创建后不可修改，如需调整请新建模板</div>
         </el-form-item>
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="分组">
+              <el-select v-model="form.group_name" clearable filterable placeholder="不分组（通用模板）" style="width: 100%">
+                <el-option v-for="g in groupOptions" :key="g.id" :label="g.name" :value="g.name" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item>
+              <template #label>
+                标签
+                <HintTip content="关联「标签管理」中的标签；新建合同时按分组和标签提前过滤模板下拉。" />
+              </template>
+              <el-select
+                v-model="form.tags"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                clearable
+                placeholder="可多选，随分组过滤"
+                style="width: 100%"
+              >
+                <el-option-group
+                  v-for="grp in formTagGroups"
+                  :key="grp.name || '__none__'"
+                  :label="grp.name || '未分组'"
+                >
+                  <el-option v-for="t in grp.tags" :key="t.value" :label="t.label" :value="t.value" />
+                </el-option-group>
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
         <el-form-item :label="editing ? '替换文件（可选）' : '模板文件'" :required="!editing">
           <el-upload :auto-upload="false" :limit="1" accept=".pdf,.doc,.docx" :on-change="onPick">
             <el-button><el-icon><FolderOpened /></el-icon>选择文件</el-button>
@@ -431,6 +502,7 @@ function downloadPreviewPdf() {
 
 <style scoped>
 .field-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag-chip { margin: 0 4px 3px 0; }
 .field-tools {
   display: flex;
   align-items: center;

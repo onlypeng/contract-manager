@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
+import { filterMasterItems } from "../masterFilter";
 import { isPositiveAmount, isNonNegativeAmount, firstFieldError } from "../validators";
 import { amountToChinese } from "../moneyText";
 import DataTable from "../components/DataTable.vue";
@@ -263,15 +264,32 @@ const selectedTemplate = computed(() =>
   templates.value.find((t) => String(t.id) === String(form.template_id))
 );
 
-// Templates that fit the chosen contract type; the selected one always stays
-// visible so editing a contract never silently loses its template.
+// Group / tag filters narrow the template and counterparty selectors so the
+// right choices are near the top instead of buried in a long list. An
+// ungrouped record is universal, and the current selection is always kept so
+// editing an old contract never silently loses its template/counterparty.
+const strictGroupFilter = ref(false);
 const availableTemplates = computed(() => {
-  const list = templates.value.filter(
+  const byType = templates.value.filter(
     (t) => !form.contract_type || t.contract_type === form.contract_type
   );
-  const selected = selectedTemplate.value;
-  if (selected && !list.some((t) => t.id === selected.id)) list.push(selected);
-  return list;
+  return filterMasterItems(byType, form.group_name, form.tags, {
+    keepIds: [form.template_id],
+    strictGroup: strictGroupFilter.value,
+  });
+});
+const availableCounterparties = computed(() => filterMasterItems(
+  counterparties.value, form.group_name, form.tags,
+  { keepValues: [form.counterparty], strictGroup: strictGroupFilter.value }
+));
+const filterActive = computed(() => Boolean(
+  String(form.group_name || "").trim() || (form.tags || []).length
+));
+const filterHint = computed(() => {
+  if (!filterActive.value) return "";
+  return `已按分组/标签过滤：模板 ${availableTemplates.value.length}/${templates.value.length} 个，`
+    + `相对方 ${availableCounterparties.value.length}/${counterparties.value.length} 个`
+    + (strictGroupFilter.value ? "（仅本分组）" : "（含未分组的通用项）");
 });
 
 // Fixed variables are described by the back end (auto_source = "scope.field"),
@@ -729,7 +747,7 @@ function clearTemplate() {
 // applies it automatically, so the template is used without extra clicks.
 async function onContractTypeChange() {
   if (isEdit.value || isExternal.value || form.template_id) return;
-  const matches = templates.value.filter((t) => t.contract_type === form.contract_type);
+  const matches = availableTemplates.value.filter((t) => t.contract_type === form.contract_type);
   if (matches.length === 1) {
     form.template_id = String(matches[0].id);
     await onTemplateChange();
@@ -1036,8 +1054,18 @@ onMounted(async () => {
   if (preset && !isExternal.value && !form.template_id) {
     if (templates.value.some((t) => String(t.id) === String(preset))) {
       form.template_id = String(preset);
-      if (selectedTemplate.value && !form.contract_type) {
-        form.contract_type = selectedTemplate.value.contract_type;
+      if (selectedTemplate.value) {
+        if (!form.contract_type) form.contract_type = selectedTemplate.value.contract_type;
+        // "用此模板新建合同" carries the template's classification over so the
+        // counterparty list is filtered from the very first screen.
+        if (!form.group_name && selectedTemplate.value.group_name) {
+          form.group_name = selectedTemplate.value.group_name;
+        }
+        if (!form.tags.length && (selectedTemplate.value.tags || []).length) {
+          form.tags = pruneTagsForGroup(
+            selectedTemplate.value.tags, tagOptions.value, form.group_name
+          );
+        }
       }
       await onTemplateChange();
     }
@@ -1054,10 +1082,68 @@ onMounted(async () => {
     </div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+      <div class="panel mb filter-start">
+        <div class="panel-head">
+          <span class="panel-title"><el-icon><Collection /></el-icon>01 · 分组与标签（先选，后续选项自动过滤）</span>
+          <span class="tool-hint">分组/标签也可在「分组维护」与「标签管理」中维护</span>
+        </div>
+        <div class="panel-body">
+          <el-row :gutter="16">
+            <el-col :xs="24" :sm="12" :md="6">
+              <el-form-item label="分组">
+                <el-select v-model="form.group_name" clearable filterable placeholder="不分组（通用）" style="width: 100%">
+                  <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.name" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :sm="12" :md="12">
+              <el-form-item>
+                <template #label>
+                  合同标签
+                  <HintTip content="可多选；选择分组后只显示该分组的标签（未分组标签仍可选）。下方模板与相对方会按这里的分组和标签过滤。" />
+                </template>
+                <el-select
+                  v-model="form.tags"
+                  multiple
+                  collapse-tags
+                  collapse-tags-tooltip
+                  clearable
+                  placeholder="可多选，用于过滤模板与相对方"
+                  style="width: 100%"
+                >
+                  <el-option-group
+                    v-for="grp in tagGroups"
+                    :key="grp.name || '__none__'"
+                    :label="grp.name || '未分组'"
+                  >
+                    <el-option
+                      v-for="w in grp.tags"
+                      :key="w.value"
+                      :label="w.label"
+                      :value="w.value"
+                      :disabled="w.is_active === false"
+                    />
+                  </el-option-group>
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :xs="24" :md="6">
+              <div class="filter-meta">
+                <el-checkbox v-model="strictGroupFilter">仅看本分组（排除通用项）</el-checkbox>
+                <div v-if="filterActive" class="tool-hint filter-hint">{{ filterHint }}</div>
+                <el-button v-if="filterActive" link type="primary" @click="form.group_name = ''; form.tags = []">
+                  清除筛选条件
+                </el-button>
+              </div>
+            </el-col>
+          </el-row>
+        </div>
+      </div>
+
       <div v-if="!isExternal" class="panel mb template-start">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Files /></el-icon>01 · 合同类型与模板</span>
-          <span class="tool-hint">先定类型，模板按类型筛选；选中模板会自动带入类型与填写表单</span>
+          <span class="panel-title"><el-icon><Files /></el-icon>02 · 合同类型与模板</span>
+          <span class="tool-hint">先定类型，模板按类型、分组和标签筛选；选中模板会自动带入类型与填写表单</span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
@@ -1085,7 +1171,9 @@ onMounted(async () => {
                     :value="String(t.id)"
                   >
                     <span>{{ t.name }}</span>
-                    <span class="tool-hint" style="float: right">{{ t.contract_type }}</span>
+                    <span class="tool-hint" style="float: right">
+                      {{ [t.group_name || '通用', t.contract_type].filter(Boolean).join(' · ') }}
+                    </span>
                   </el-option>
                 </el-select>
               </el-form-item>
@@ -1107,14 +1195,14 @@ onMounted(async () => {
             </el-col>
           </el-row>
           <div v-if="!availableTemplates.length" class="tool-hint">
-            当前合同类型下暂无可用模板，可先到「模板管理」上传。
+            当前筛选条件下暂无可用模板：可清除分组/标签筛选，或到「模板管理」上传并关联分组与标签。
           </div>
         </div>
       </div>
 
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Document /></el-icon>02 · 合同主体</span>
+          <span class="panel-title"><el-icon><Document /></el-icon>03 · 合同主体</span>
           <span class="tool-hint">标题会按相对方与类型自动建议，可直接修改</span>
         </div>
         <div class="panel-body">
@@ -1136,17 +1224,19 @@ onMounted(async () => {
                   allow-create
                   clearable
                   default-first-option
-                  placeholder="选择或输入相对方"
+                  placeholder="选择或输入相对方（按上方分组/标签过滤）"
                   style="width: 100%"
                 >
                   <el-option
-                    v-for="cp in counterparties"
-                    :key="cp.id"
+                    v-for="cp in availableCounterparties"
+                    :key="cp.id || cp.name"
                     :label="cp.name"
                     :value="cp.name"
                   >
                     <span>{{ cp.name }}</span>
-                    <span v-if="cp.category" class="tool-hint" style="float: right">{{ cp.category }}</span>
+                    <span class="tool-hint" style="float: right">
+                      {{ [cp.group_name || '通用', cp.category].filter(Boolean).join(' · ') }}
+                    </span>
                   </el-option>
                 </el-select>
               </el-form-item>
@@ -1257,7 +1347,7 @@ onMounted(async () => {
 
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Calendar /></el-icon>03 · 日期与归类</span>
+          <span class="panel-title"><el-icon><Calendar /></el-icon>04 · 日期与签署</span>
           <span class="tool-hint">起止日期选填 <HintTip content="一次性服务合同可不填起止日期，仅填签订日期即可。" /></span>
         </div>
         <div class="panel-body">
@@ -1302,44 +1392,6 @@ onMounted(async () => {
                 </el-select>
               </el-form-item>
             </el-col>
-            <el-col :xs="24" :sm="12" :md="6">
-              <el-form-item label="分组">
-                <el-select v-model="form.group_name" clearable placeholder="不分组">
-                  <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.name" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :sm="12" :md="6">
-              <el-form-item>
-                <template #label>
-                  合同标签
-                  <HintTip content="给合同打标签（可多选），选择分组后只显示该分组的标签（未分组标签仍可选）；标签在「分组与标签 → 标签管理」中维护，可用于台账筛选与到期提醒。" />
-                </template>
-                <el-select
-                  v-model="form.tags"
-                  multiple
-                  collapse-tags
-                  collapse-tags-tooltip
-                  clearable
-                  placeholder="可多选，请先到「标签管理」创建标签"
-                  style="width: 100%"
-                >
-                  <el-option-group
-                    v-for="grp in tagGroups"
-                    :key="grp.name || '__none__'"
-                    :label="grp.name || '未分组'"
-                  >
-                    <el-option
-                      v-for="w in grp.tags"
-                      :key="w.value"
-                      :label="w.label"
-                      :value="w.value"
-                      :disabled="w.is_active === false"
-                    />
-                  </el-option-group>
-                </el-select>
-              </el-form-item>
-            </el-col>
             <el-col v-if="isExternal" :xs="24" :sm="12" :md="6">
               <el-form-item label="签署人">
                 <el-input v-model="form.signer" :placeholder="session.user?.display_name" />
@@ -1351,7 +1403,7 @@ onMounted(async () => {
 
       <div v-if="!isExternal && form.template_id" class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><EditPen /></el-icon>04 · 模板填写与打印</span>
+          <span class="panel-title"><el-icon><EditPen /></el-icon>05 · 模板填写与打印</span>
           <span v-if="selectedTemplate" class="tool-hint">
             模板：{{ selectedTemplate.name }}　专属字段已填 {{ filledCount }}/{{ ownFields.length }}
           </span>
@@ -1752,6 +1804,15 @@ onMounted(async () => {
 }
 .auto-warn-actions { display: flex; gap: 14px; margin-top: 2px; }
 .template-start .panel-head { align-items: flex-start; }
+.filter-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 32px;
+  padding-top: 28px;
+}
+.filter-hint { line-height: 1.5; }
 .template-meta {
   display: flex;
   align-items: center;

@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS contract_template (
   original_name TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
   required_fields TEXT,                      -- JSON array of mandatory field names
+  group_name TEXT,                           -- 分组（来自 contract_group.name）
   created_by INTEGER,
   created_at TEXT NOT NULL
 );
@@ -97,12 +98,34 @@ CREATE TABLE IF NOT EXISTS counterparty (
   tax_no TEXT,                       -- 统一社会信用代码 / 税号
   bank_name TEXT,                    -- 开户行
   bank_account TEXT,
+  group_name TEXT,                   -- 分组（来自 contract_group.name）
   remark TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_counterparty_name ON counterparty(name);
+
+-- 相对方与模板的标签关联（标签名与 contract_tag_master.name 保持同步）
+CREATE TABLE IF NOT EXISTS counterparty_tag (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  counterparty_id INTEGER NOT NULL,
+  tag TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (counterparty_id, tag),
+  FOREIGN KEY (counterparty_id) REFERENCES counterparty(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_counterparty_tag ON counterparty_tag(tag, counterparty_id);
+
+CREATE TABLE IF NOT EXISTS template_tag (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  template_id INTEGER NOT NULL,
+  tag TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (template_id, tag),
+  FOREIGN KEY (template_id) REFERENCES contract_template(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_template_tag ON template_tag(tag, template_id);
 
 -- 合同主表
 CREATE TABLE IF NOT EXISTS contract (
@@ -979,6 +1002,11 @@ def init_db(app=None):
                 "ALTER TABLE contract_template ADD COLUMN required_fields TEXT"
             )
 
+        # v2.25.0: 相对方与模板也可归属分组和标签，用于在新建/录入合同时
+        # 提前过滤模板与相对方下拉。旧库补列即可，默认不分组、无标签。
+        if "group_name" not in template_cols:
+            conn.execute("ALTER TABLE contract_template ADD COLUMN group_name TEXT")
+
         # Company profile columns were added after the settings table shipped.
         settings_cols = {row[1] for row in conn.execute(
             "PRAGMA table_info(app_settings)"
@@ -999,6 +1027,8 @@ def init_db(app=None):
         )}
         if "bank_name" not in party_cols:
             conn.execute("ALTER TABLE counterparty ADD COLUMN bank_name TEXT")
+        if "group_name" not in party_cols:
+            conn.execute("ALTER TABLE counterparty ADD COLUMN group_name TEXT")
 
         # A contract body is frozen when its approval flow completes, marking
         # the version that was actually approved.

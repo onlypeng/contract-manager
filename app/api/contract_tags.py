@@ -1,5 +1,6 @@
 """Contract tag master CRUD (independent from 数据字典 and 分组)."""
 from ..db import get_db
+from ..master_links import reference_counts
 from ..permission_catalog import user_permission_keys
 from ..permissions import visible_contract_where
 from ..tags import tag_choices, tag_group_options
@@ -52,7 +53,11 @@ def list_tags():
     scope_sql, scope_params = visible_contract_where(user)
     rows = db.execute(
         f"""SELECT t.*,
-                   COUNT(DISTINCT c.id) AS contract_count
+                   COUNT(DISTINCT c.id) AS contract_count,
+                   (SELECT COUNT(*) FROM counterparty_tag ct2
+                     WHERE ct2.tag = t.name) AS counterparty_count,
+                   (SELECT COUNT(*) FROM template_tag tt2
+                     WHERE tt2.tag = t.name) AS template_count
               FROM contract_tag_master t
               LEFT JOIN contract_tag ct ON ct.tag = t.name
               LEFT JOIN contract c ON c.id = ct.contract_id AND ({scope_sql})
@@ -140,10 +145,33 @@ def tag_detail(tag_id):
             [row["name"]] + scope_params,
         ).fetchall()
     ]
+    refs = reference_counts(db, tag_name=row["name"])
+    counterparts = [
+        dict(item) for item in db.execute(
+            """SELECT cp.id, cp.name, cp.is_active
+                 FROM counterparty_tag ct
+                 JOIN counterparty cp ON cp.id = ct.counterparty_id
+                WHERE ct.tag = ? ORDER BY cp.name LIMIT 12""",
+            (row["name"],),
+        ).fetchall()
+    ]
+    template_samples = [
+        dict(item) for item in db.execute(
+            """SELECT t.id, t.name, t.is_active
+                 FROM template_tag tt
+                 JOIN contract_template t ON t.id = tt.template_id
+                WHERE tt.tag = ? ORDER BY t.name LIMIT 12""",
+            (row["name"],),
+        ).fetchall()
+    ]
     return ok({
         "tag": dict(row),
         "linked": linked,
         "linked_contracts": linked_contracts,
+        "linked_counterparties": refs["counterparties"],
+        "linked_templates": refs["templates"],
+        "counterparty_samples": counterparts,
+        "template_samples": template_samples,
     })
 
 
@@ -171,14 +199,36 @@ def update_tag(tag_id):
         return fail("提交的信息有误。", 422, errors)
 
     synced = 0
-    if renamed and linked:
-        synced = linked
-        db.execute(
-            """INSERT OR IGNORE INTO contract_tag (contract_id, tag, created_at)
-               SELECT contract_id, ?, created_at FROM contract_tag WHERE tag = ?""",
-            (name, row["name"]),
-        )
-        db.execute("DELETE FROM contract_tag WHERE tag = ?", (row["name"],))
+    synced_counterparties = 0
+    synced_templates = 0
+    if renamed:
+        if linked:
+            synced = linked
+            db.execute(
+                """INSERT OR IGNORE INTO contract_tag (contract_id, tag, created_at)
+                   SELECT contract_id, ?, created_at FROM contract_tag WHERE tag = ?""",
+                (name, row["name"]),
+            )
+            db.execute("DELETE FROM contract_tag WHERE tag = ?", (row["name"],))
+        # Counterparty and template tag links follow the canonical tag name too.
+        for table, id_col in (
+            ("counterparty_tag", "counterparty_id"),
+            ("template_tag", "template_id"),
+        ):
+            count = db.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE tag = ?", (row["name"],)
+            ).fetchone()[0]
+            if count:
+                db.execute(
+                    f"INSERT OR IGNORE INTO {table} ({id_col}, tag, created_at) "
+                    f"SELECT {id_col}, ?, created_at FROM {table} WHERE tag = ?",
+                    (name, row["name"]),
+                )
+                db.execute(f"DELETE FROM {table} WHERE tag = ?", (row["name"],))
+                if table == "counterparty_tag":
+                    synced_counterparties = count
+                else:
+                    synced_templates = count
 
     db.execute(
         """UPDATE contract_tag_master SET
@@ -196,15 +246,26 @@ def update_tag(tag_id):
         ),
     )
     db.commit()
-    log_action(
-        "tag", "update", object_id=tag_id,
-        detail=f"编辑标签 {row['name']} → {name}"
-               + (f"，同步 {linked} 份合同" if renamed and linked else ""),
-    )
+    detail = f"编辑标签 {row['name']} → {name}"
+    parts = []
+    if synced:
+        parts.append(f"{synced} 份合同")
+        detail += f"，同步 {synced} 份合同"
+    if synced_counterparties:
+        parts.append(f"{synced_counterparties} 个相对方")
+        detail += f"，同步 {synced_counterparties} 个相对方"
+    if synced_templates:
+        parts.append(f"{synced_templates} 个模板")
+        detail += f"，同步 {synced_templates} 个模板"
+    log_action("tag", "update", object_id=tag_id, detail=detail)
     return ok(
-        {"id": tag_id, "renamed": renamed, "synced": synced, "linked": linked},
+        {
+            "id": tag_id, "renamed": renamed, "synced": synced,
+            "synced_counterparties": synced_counterparties,
+            "synced_templates": synced_templates, "linked": linked,
+        },
         message=f"标签「{name}」已更新"
-                + (f"，并同步更新了 {synced} 份合同的标签引用。" if synced else "。"),
+                + (f"，并同步更新了 {'、'.join(parts)}的标签引用。" if parts else "。"),
     )
 
 
@@ -278,25 +339,48 @@ def delete_tag(tag_id):
     linked = db.execute(
         "SELECT COUNT(*) AS c FROM contract_tag WHERE tag = ?", (row["name"],)
     ).fetchone()["c"]
+    refs = reference_counts(db, tag_name=row["name"])
+    total_refs = linked + refs["counterparties"] + refs["templates"]
     payload = body() or {}
-    if linked and not payload.get("force"):
+    if total_refs and not payload.get("force"):
+        details = []
+        if linked:
+            details.append(f"{linked} 份合同")
+        if refs["counterparties"]:
+            details.append(f"{refs['counterparties']} 个相对方")
+        if refs["templates"]:
+            details.append(f"{refs['templates']} 个模板")
         return fail(
-            f"该标签已被 {linked} 份合同使用，请确认同时从这些合同移除标签后再删除。",
+            "该标签已被 " + "、".join(details)
+            + " 使用，请确认同时移除所有引用后再删除。",
             422,
         )
-    if linked:
+    if total_refs:
         db.execute("DELETE FROM contract_tag WHERE tag = ?", (row["name"],))
+        db.execute("DELETE FROM counterparty_tag WHERE tag = ?", (row["name"],))
+        db.execute("DELETE FROM template_tag WHERE tag = ?", (row["name"],))
     db.execute("DELETE FROM contract_tag_master WHERE id = ?", (tag_id,))
     db.commit()
+    parts = []
+    if linked:
+        parts.append(f"{linked} 份合同")
+    if refs["counterparties"]:
+        parts.append(f"{refs['counterparties']} 个相对方")
+    if refs["templates"]:
+        parts.append(f"{refs['templates']} 个模板")
     log_action(
         "tag", "delete", object_id=tag_id,
         detail=f"删除标签 {row['name']}"
-               + (f"，并从 {linked} 份合同移除" if linked else ""),
+               + (f"，并从 {'、'.join(parts)} 移除" if parts else ""),
     )
     return ok(
-        {"removed_links": linked},
+        {
+            "removed_links": linked,
+            "removed_counterparty_links": refs["counterparties"],
+            "removed_template_links": refs["templates"],
+        },
         message=f"标签「{row['name']}」已删除" + (
-            f"，已从 {linked} 份合同中移除。" if linked else "。"
+            f"，已从 {'、'.join(parts)} 中移除。" if parts else "。"
         ),
     )
 

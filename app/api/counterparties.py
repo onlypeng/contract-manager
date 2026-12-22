@@ -4,6 +4,9 @@ from flask import request
 from ..counterparties import counterparty_choices, counterparty_references
 from ..dictionaries import active_dict_values
 from ..db import get_db
+from ..master_links import (
+    link_filter, load_tags, parse_links, save_tags, tag_map,
+)
 from ..permission_catalog import user_permission_keys
 from ..permissions import visible_contract_where
 from ..utils import log_action, now_str
@@ -16,11 +19,12 @@ MANAGERS = ("admin", "legal")
 
 FIELDS = (
     "name", "category", "contact_person", "contact_phone", "email",
-    "address", "tax_no", "bank_name", "bank_account", "remark",
+    "address", "tax_no", "bank_name", "bank_account", "group_name", "remark",
 )
 
 
-def _payload_fields(db, payload, current_category=None):
+def _payload_fields(db, payload, current=None):
+    current = current or {}
     cleaned = {
         key: ("" if payload.get(key) is None else str(payload.get(key)).strip())
         for key in FIELDS
@@ -33,17 +37,40 @@ def _payload_fields(db, payload, current_category=None):
     from ..validators import validate_fields
     validate_fields(
         cleaned, errors=errors,
-        labels={"email": "联系邮箱", "name": "相对方名称"},
+        labels={"email": "联系邮箱", "name": "相对方名称", "group_name": "分组"},
+        limits={"group_name": 50},
     )
     category = cleaned["category"]
-    if category and category != (current_category or ""):
+    if category and category != (current.get("category") or ""):
         allowed = active_dict_values(db, "counterparty_category")
         if category not in allowed:
             errors.append(
                 f"相对方类别「{category}」不在启用字典中，请从下拉框选择"
                 "（可在数据字典「相对方类别」中维护）。"
             )
-    return cleaned, errors
+    existing_tags = current.get("tags") if isinstance(current, dict) else None
+    group, tags, errors = parse_links(
+        db, cleaned["group_name"], payload.get("tags"), errors,
+        current_group=current.get("group_name"), current_tags=existing_tags,
+    )
+    cleaned["group_name"] = group or ""
+    return cleaned, tags, errors
+
+
+def _filter_args():
+    """Group / tag filter values accepted by list & options endpoints."""
+    raw_tags = request.args.getlist("tags") + request.args.getlist("tag")
+    tags = []
+    for item in raw_tags:
+        for part in str(item or "").replace("，", ",").replace("、", ",").split(","):
+            text = part.strip()
+            if text and text not in tags:
+                tags.append(text)
+    return (
+        request.args.get("group_name", "").strip(),
+        tags,
+        request.args.get("strict_group", "") in ("1", "true", "True"),
+    )
 
 
 @api_bp.get("/counterparties")
@@ -53,12 +80,21 @@ def list_counterparties():
     user = resolve_user()
     scope_sql, scope_params = visible_contract_where(user)
     keyword = request.args.get("keyword", "").strip()
+    group_name, tags, strict_group = _filter_args()
     params = list(scope_params)
     where = "1=1"
     if keyword:
-        where += " AND (c.name LIKE ? OR c.contact_person LIKE ? OR c.tax_no LIKE ?)"
+        where += (
+            " AND (cp.name LIKE ? OR cp.contact_person LIKE ? "
+            "OR cp.tax_no LIKE ? OR cp.group_name LIKE ?)"
+        )
         like = f"%{keyword}%"
-        params += [like, like, like]
+        params += [like, like, like, like]
+    link_sql, link_params = link_filter(
+        "counterparty", "cp", group_name, tags, strict_group=strict_group
+    )
+    where += f" AND ({link_sql})"
+    params += link_params
     rows = db.execute(
         f"""SELECT cp.*,
                    COUNT(c.id) AS contract_count,
@@ -73,6 +109,7 @@ def list_counterparties():
              ORDER BY cp.is_active DESC, cp.name""",
         params,
     ).fetchall()
+    tags_by_id = tag_map(db, "counterparty", [row["id"] for row in rows])
     perm_keys = user_permission_keys(db, user)
     can_manage = "counterparty_manage" in perm_keys
     can_view_detail = can_manage or "menu_counterparties" in perm_keys
@@ -83,6 +120,7 @@ def list_counterparties():
     items = []
     for row in rows:
         item = dict(row)
+        item["tags"] = tags_by_id.get(row["id"], [])
         if not can_view_detail:
             for key in sensitive:
                 item.pop(key, None)
@@ -98,13 +136,25 @@ def list_counterparties():
 def counterparty_options():
     db = get_db()
     keyword = request.args.get("keyword", "").strip()
-    rows = [dict(r) for r in db.execute(
-        "SELECT id, name, category FROM counterparty WHERE is_active = 1 ORDER BY name"
-    ).fetchall()]
+    group_name, tags, strict_group = _filter_args()
+    link_sql, link_params = link_filter(
+        "counterparty", "cp", group_name, tags, strict_group=strict_group
+    )
+    clauses = ["cp.is_active = 1", link_sql]
+    params = list(link_params)
     if keyword:
-        low = keyword.lower()
-        rows = [r for r in rows if low in r["name"].lower()]
-    return ok(rows)
+        clauses.append("cp.name LIKE ?")
+        params.append(f"%{keyword}%")
+    rows = db.execute(
+        f"SELECT cp.id, cp.name, cp.category, cp.group_name FROM counterparty cp "
+        f"WHERE {' AND '.join(clauses)} ORDER BY cp.name",
+        params,
+    ).fetchall()
+    tags_by_id = tag_map(db, "counterparty", [row["id"] for row in rows])
+    return ok([
+        {**dict(row), "tags": tags_by_id.get(row["id"], [])}
+        for row in rows
+    ])
 
 
 @api_bp.get("/counterparties/<int:cp_id>")
@@ -117,8 +167,10 @@ def counterparty_detail(cp_id):
     row = db.execute("SELECT * FROM counterparty WHERE id = ?", (cp_id,)).fetchone()
     if row is None:
         return fail("相对方不存在。", 404)
+    item = dict(row)
+    item["tags"] = load_tags(db, "counterparty", cp_id)
     refs = counterparty_references(db, row["name"])
-    return ok({"counterparty": dict(row), "references": refs})
+    return ok({"counterparty": item, "references": refs})
 
 
 @api_bp.post("/counterparties")
@@ -126,7 +178,7 @@ def counterparty_detail(cp_id):
 def create_counterparty():
     db = get_db()
     payload = body()
-    values, errors = _payload_fields(db, payload)
+    values, tags, errors = _payload_fields(db, payload)
     if errors:
         return fail("提交的信息有误。", 422, errors)
     if db.execute(
@@ -138,19 +190,20 @@ def create_counterparty():
     cursor = db.execute(
         """INSERT INTO counterparty
              (name, category, contact_person, contact_phone, email, address,
-              tax_no, bank_name, bank_account, remark, is_active,
+              tax_no, bank_name, bank_account, group_name, remark, is_active,
               created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             values["name"], values["category"] or None,
             values["contact_person"] or None, values["contact_phone"] or None,
             values["email"] or None, values["address"] or None,
             values["tax_no"] or None, values["bank_name"] or None,
-            values["bank_account"] or None,
+            values["bank_account"] or None, values["group_name"] or None,
             values["remark"] or None,
             1 if payload.get("is_active", True) else 0, now, now,
         ),
     )
+    save_tags(db, "counterparty", cursor.lastrowid, tags)
     db.commit()
     log_action("counterparty", "create", object_id=cursor.lastrowid,
                detail=f"新建相对方 {values['name']}")
@@ -165,7 +218,9 @@ def update_counterparty(cp_id):
     if row is None:
         return fail("相对方不存在。", 404)
     payload = body()
-    values, errors = _payload_fields(db, payload, current_category=row["category"])
+    current = dict(row)
+    current["tags"] = load_tags(db, "counterparty", cp_id)
+    values, tags, errors = _payload_fields(db, payload, current=current)
     if errors:
         return fail("提交的信息有误。", 422, errors)
     if db.execute(
@@ -186,7 +241,7 @@ def update_counterparty(cp_id):
         """UPDATE counterparty SET
              name = ?, category = ?, contact_person = ?, contact_phone = ?,
              email = ?, address = ?, tax_no = ?, bank_name = ?,
-             bank_account = ?, remark = ?,
+             bank_account = ?, group_name = ?, remark = ?,
              is_active = ?, updated_at = ?
            WHERE id = ?""",
         (
@@ -194,11 +249,12 @@ def update_counterparty(cp_id):
             values["contact_person"] or None, values["contact_phone"] or None,
             values["email"] or None, values["address"] or None,
             values["tax_no"] or None, values["bank_name"] or None,
-            values["bank_account"] or None,
+            values["bank_account"] or None, values["group_name"] or None,
             values["remark"] or None,
             1 if payload.get("is_active", True) else 0, now_str(), cp_id,
         ),
     )
+    save_tags(db, "counterparty", cp_id, tags)
     db.commit()
     detail = f"编辑相对方 {row['name']} → {values['name']}"
     if synced:
@@ -274,6 +330,11 @@ def counterparty_choices_route():
     db = get_db()
     current = request.args.get("current", "").strip()
     rows = counterparty_choices(db, current=current, include_inactive=True)
+    tags_by_id = tag_map(
+        db, "counterparty", [row["id"] for row in rows if row.get("id")]
+    )
+    for row in rows:
+        row["tags"] = tags_by_id.get(row.get("id"), [])
     perm_keys = user_permission_keys(db, resolve_user())
     if not ({"counterparty_manage", "menu_counterparties"} & perm_keys):
         safe = []
@@ -282,6 +343,8 @@ def counterparty_choices_route():
                 "id": row.get("id"),
                 "name": row.get("name"),
                 "category": row.get("category"),
+                "group_name": row.get("group_name"),
+                "tags": row.get("tags", []),
                 "is_active": row.get("is_active"),
                 **({"historical": True} if row.get("historical") else {}),
             })

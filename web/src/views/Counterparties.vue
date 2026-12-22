@@ -1,19 +1,29 @@
 <script setup>
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session, loadBootstrap } from "../api";
 import { firstFieldError } from "../validators";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
+import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 import DataTable from "../components/DataTable.vue";
 
 const router = useRouter();
 const rows = ref([]);
 const keyword = ref("");
+const filters = reactive({ group_name: "", tags: [] });
 const { isBusy, run: runRow } = useRowBusy();
 
+const groupOptions = computed(() => (session.meta?.groups || []).filter((g) => g.is_active));
+const allTagOptions = computed(() => (session.meta?.tags || []).filter((t) => t.is_active !== false));
+const formTagGroups = computed(() => tagGroupOptions(allTagOptions.value, form.group_name));
+
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
-  const response = await api.get(`/counterparties?keyword=${encodeURIComponent(keyword.value)}`);
+  const params = new URLSearchParams();
+  if (keyword.value.trim()) params.set("keyword", keyword.value.trim());
+  if (filters.group_name) params.set("group_name", filters.group_name);
+  (filters.tags || []).forEach((tag) => params.append("tags", tag));
+  const response = await api.get(`/counterparties?${params}`);
   if (isStale()) return;
   rows.value = response.data.items;
 });
@@ -31,10 +41,15 @@ const dialogOpen = ref(false);
 const dialogMode = ref("create");
 const busy = ref(false);
 const form = reactive({
-  id: null, name: "", category: "", contact_person: "", contact_phone: "",
+  id: null, name: "", category: "", group_name: "", tags: [],
+  contact_person: "", contact_phone: "",
   email: "", address: "", tax_no: "", bank_name: "", bank_account: "",
   remark: "", is_active: true,
   sync_contracts: false,
+});
+
+watch(() => form.group_name, (next) => {
+  form.tags = pruneTagsForGroup(form.tags, allTagOptions.value, next);
 });
 const references = ref({ contracts: 0, active: 0 });
 
@@ -57,7 +72,8 @@ const otherOptions = computed(() => rows.value.filter((r) => r.id !== deleting.v
 function openCreate() {
   dialogMode.value = "create";
   Object.assign(form, {
-    id: null, name: "", category: "", contact_person: "", contact_phone: "",
+    id: null, name: "", category: "", group_name: "", tags: [],
+    contact_person: "", contact_phone: "",
     email: "", address: "", tax_no: "", bank_name: "", bank_account: "",
     remark: "",
     is_active: true, sync_contracts: false,
@@ -74,6 +90,7 @@ async function openEdit(row) {
       dialogMode.value = "edit";
       Object.assign(form, {
         id: cp.id, name: cp.name, category: cp.category || "",
+        group_name: cp.group_name || "", tags: [...(cp.tags || [])],
         contact_person: cp.contact_person || "", contact_phone: cp.contact_phone || "",
         email: cp.email || "", address: cp.address || "", tax_no: cp.tax_no || "",
         bank_name: cp.bank_name || "", bank_account: cp.bank_account || "",
@@ -101,7 +118,9 @@ async function save() {
   busy.value = true;
   try {
     const payload = {
-      name: form.name.trim(), category: form.category, contact_person: form.contact_person,
+      name: form.name.trim(), category: form.category,
+      group_name: form.group_name, tags: form.tags,
+      contact_person: form.contact_person,
       contact_phone: form.contact_phone, email: form.email, address: form.address,
       tax_no: form.tax_no, bank_name: form.bank_name,
       bank_account: form.bank_account, remark: form.remark,
@@ -167,7 +186,13 @@ async function confirmDelete() {
   <div>
     <div class="page-heading">
       <div class="page-actions">
-        <el-input v-model="keyword" clearable placeholder="搜索名称 / 联系人 / 税号" style="width: 240px" @input="onKeywordInput" @keyup.enter="reloadNow" @clear="reloadNow" />
+        <el-input v-model="keyword" clearable placeholder="搜索名称 / 联系人 / 税号" style="width: 220px" @input="onKeywordInput" @keyup.enter="reloadNow" @clear="reloadNow" />
+        <el-select v-model="filters.group_name" clearable placeholder="全部分组" style="width: 150px" @change="reloadNow">
+          <el-option v-for="g in groupOptions" :key="g.id" :label="g.name" :value="g.name" />
+        </el-select>
+        <el-select v-model="filters.tags" multiple collapse-tags collapse-tags-tooltip clearable placeholder="全部标签" style="width: 190px" @change="reloadNow">
+          <el-option v-for="t in allTagOptions" :key="t.id" :label="t.label" :value="t.value" />
+        </el-select>
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建相对方</el-button>
       </div>
@@ -210,6 +235,18 @@ async function confirmDelete() {
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
             <div v-if="row.category" class="tool-hint">{{ row.category }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="分组" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="row.group_name" size="small" effect="plain">{{ row.group_name }}</el-tag>
+            <span v-else class="tool-hint">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="标签" min-width="150">
+          <template #default="{ row }">
+            <el-tag v-for="t in row.tags || []" :key="t" size="small" type="info" effect="plain" class="tag-chip">{{ t }}</el-tag>
+            <span v-if="!(row.tags || []).length" class="tool-hint">—</span>
           </template>
         </el-table-column>
         <el-table-column label="联系人" min-width="120">
@@ -263,6 +300,40 @@ async function confirmDelete() {
                   :value="item.value"
                   :disabled="item.is_active === 0 || item.is_active === false"
                 />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="14">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="分组">
+              <el-select v-model="form.group_name" clearable filterable placeholder="不分组（通用相对方）" style="width: 100%">
+                <el-option v-for="g in groupOptions" :key="g.id" :label="g.name" :value="g.name" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item>
+              <template #label>
+                标签
+                <HintTip content="关联「标签管理」中的标签；新建合同时按分组和标签提前过滤相对方下拉。" />
+              </template>
+              <el-select
+                v-model="form.tags"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                clearable
+                placeholder="可多选，随分组过滤"
+                style="width: 100%"
+              >
+                <el-option-group
+                  v-for="grp in formTagGroups"
+                  :key="grp.name || '__none__'"
+                  :label="grp.name || '未分组'"
+                >
+                  <el-option v-for="t in grp.tags" :key="t.value" :label="t.label" :value="t.value" />
+                </el-option-group>
               </el-select>
             </el-form-item>
           </el-col>
@@ -333,3 +404,7 @@ async function confirmDelete() {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.tag-chip { margin: 0 4px 3px 0; }
+</style>
