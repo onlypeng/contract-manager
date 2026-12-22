@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
-import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
+import { tagGroupOptions, pruneTagsForGroup, feeItemOptions as pickFeeItemOptions } from "../tagOptions";
 import { filterMasterItems } from "../masterFilter";
 import { isPositiveAmount, isNonNegativeAmount, firstFieldError } from "../validators";
 import { amountToChinese } from "../moneyText";
@@ -114,8 +114,11 @@ const isUnitOnly = computed(() => form.pricing_type === "unit_price");
 const amountLabel = computed(() =>
   form.pricing_type === "fixed_total" ? "付款金额" : "付款金额"
 );
-// 处理项目下拉：优先选标签；标签为空时提示去创建。
-const feeItemOptions = computed(() => tagOptions.value);
+// 处理项目下拉：仅显示合同已勾选的标签（标签本身已随分组裁剪），
+// 同时保留处理费明细里已引用的项目，避免编辑旧合同时静默丢值。
+const feeItemOptions = computed(() =>
+  pickFeeItemOptions(tagOptions.value, form.tags, feeItems)
+);
 
 function addFeeItem() {
   feeItems.push({
@@ -288,7 +291,8 @@ const filterActive = computed(() => Boolean(
 const filterHint = computed(() => {
   if (!filterActive.value) return "";
   return `已按分组/标签过滤：模板 ${availableTemplates.value.length}/${templates.value.length} 个，`
-    + `相对方 ${availableCounterparties.value.length}/${counterparties.value.length} 个`
+    + `相对方 ${availableCounterparties.value.length}/${counterparties.value.length} 个，`
+    + `处理项目 ${feeItemOptions.value.length}/${tagOptions.value.length} 个`
     + (strictGroupFilter.value ? "（仅本分组）" : "（含未分组的通用项）");
 });
 
@@ -1287,18 +1291,19 @@ onMounted(async () => {
             <el-col :span="24">
               <div class="fee-items">
                 <div class="fee-items-head">
-                  <span class="tool-hint">处理费用明细（项目取自标签，可多项；可选固定单价或交易时市场行情价；单价不计入金额统计）</span>
+                  <span class="tool-hint">处理费用明细（项目仅可选上方已勾选的合同标签，可多项；可选固定单价或交易时市场行情价；单价不计入金额统计）</span>
                   <el-button link type="primary" @click="addFeeItem"><el-icon><Plus /></el-icon>添加一项</el-button>
                 </div>
                 <div v-if="!feeItemOptions.length" class="tool-hint fee-empty-hint">
-                  暂无标签，请先到「标签管理」创建处理项目标签。
+                  <template v-if="!tagOptions.length">暂无标签，请先到「标签管理」创建处理项目标签。</template>
+                  <template v-else>请先在上方「合同标签」勾选相关标签，处理项目将只从已勾选标签中选择。</template>
                 </div>
                 <div v-for="(row, index) in feeItems" :key="index" class="fee-item-row">
                   <el-select
                     v-model="row.item_name"
                     filterable
-                    allow-create
-                    placeholder="选择或输入处理项目"
+                    clearable
+                    placeholder="从已勾选标签中选择处理项目"
                     style="width: 25%"
                   >
                     <el-option

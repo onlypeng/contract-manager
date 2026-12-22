@@ -24,6 +24,23 @@ export function tagGroupOptions(options, groupName) {
     .map(([name, tags]) => ({ name, tags }));
 }
 
+/** Processing-fee item dropdown: only tags already ticked on the contract.
+ *
+ * The item name of a fee row comes from a contract tag. Since tags are
+ * themselves pruned by the selected group (pruneTagsForGroup), restricting to
+ * the contract's chosen tags also honours the group limit. A row's currently
+ * referenced value is always kept so editing an old contract never loses a
+ * fee item whose tag was later unticked/removed.
+ */
+export function feeItemOptions(tagOptions, formTags, feeItems) {
+  const selected = new Set((formTags || []).map((v) => String(v)));
+  const kept = new Set((feeItems || []).map((r) => String(r.item_name || "")));
+  return (tagOptions || []).filter((opt) => {
+    const value = String(opt.value || opt.label);
+    return selected.has(value) || kept.has(value);
+  });
+}
+
 /** Keep only tags still valid after the contract group changes. */
 export function pruneTagsForGroup(tags, options, groupName) {
   const selected = String(groupName || "").trim();
