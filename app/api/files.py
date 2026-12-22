@@ -13,7 +13,7 @@ from ..permission_catalog import has_permission
 from ..permissions import can_manage_contract, can_view_contract
 from ..utils import log_action, now_str, safe_upload_path
 from ._helpers import (
-    api_bp, api_login_required, body, fail, ok, resolve_user,
+    allow_ticket, api_bp, api_login_required, body, fail, ok, resolve_user,
 )
 
 
@@ -160,7 +160,7 @@ def upload_file(contract_id):
 
 
 @api_bp.get("/contracts/<int:contract_id>/files/<int:file_id>")
-@api_login_required
+@allow_ticket("preview", lambda contract_id, file_id: f"f:{contract_id}:{file_id}")
 def download_file(contract_id, file_id):
     db = get_db()
     user = resolve_user()
@@ -194,7 +194,7 @@ INLINE_PREVIEW_EXTS = {
 
 
 @api_bp.get("/contracts/<int:contract_id>/files/<int:file_id>/view")
-@api_login_required
+@allow_ticket("preview", lambda contract_id, file_id: f"f:{contract_id}:{file_id}")
 def view_file(contract_id, file_id):
     """Inline preview of an uploaded contract file (no ``attachment`` header).
 
@@ -373,7 +373,7 @@ def body_versions(contract_id):
 
 
 @api_bp.get("/contracts/<int:contract_id>/body-versions/<int:file_id>/view")
-@api_login_required
+@allow_ticket("preview", lambda contract_id, file_id: f"b:{contract_id}:{file_id}")
 def view_body_version(contract_id, file_id):
     """Inline body PDF for preview (no attachment header)."""
     db = get_db()

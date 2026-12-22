@@ -47,8 +47,8 @@ from ..templates import (
 )
 from ..utils import log_action, now_str, safe_upload_path
 from ._helpers import (
-    api_bp, api_login_required, api_permission_required, as_list, body,
-    fail, ok, resolve_user,
+    allow_ticket, api_bp, api_login_required, api_permission_required, as_list,
+    body, fail, ok, resolve_user,
 )
 
 # Template endpoints are used from two places: the contract editor (needs the
@@ -940,6 +940,7 @@ def toggle_template(template_id):
 
 
 @api_bp.get("/templates/<int:template_id>/download")
+@allow_ticket("preview", lambda template_id: f"t:{template_id}")
 @api_permission_required("menu_templates", "template_manage", "menu_template_guide")
 def download_template(template_id):
     db = get_db()

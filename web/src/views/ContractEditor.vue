@@ -21,6 +21,7 @@ const { isMobile } = useViewport();
 const formRef = ref();
 const loading = ref(false);
 const saving = ref(false);
+const uploadPercent = ref(0);   // 外部登记/含附件提交时的上传进度 0..100
 
 const meta = computed(() => session.meta || {});
 const types = computed(() => meta.value.dicts?.contract_type || []);
@@ -956,6 +957,7 @@ async function submit(mode = "draft") {
     }
   }
   saving.value = true;
+  uploadPercent.value = 0;
   try {
     if (isExternal.value) {
       const payload = new FormData();
@@ -984,7 +986,9 @@ async function submit(mode = "draft") {
         );
       }
       payload.append("submit", mode === "submit" ? "1" : "0");
-      const response = await api.upload("/contracts/external", payload);
+      const response = await api.uploadWithProgress(
+        "/contracts/external", payload, (p) => { uploadPercent.value = p; }
+      );
       const warnings = response.data.warnings || [];
       ElMessage.success(response.message || "外部合同已登记。");
       warnings.forEach((item) => ElMessage.warning(item));
@@ -1041,6 +1045,7 @@ async function submit(mode = "draft") {
     ElMessage.error(detail);
   } finally {
     saving.value = false;
+    uploadPercent.value = 0;
   }
 }
 
@@ -1701,6 +1706,10 @@ onMounted(async () => {
         </div>
       </div>
 
+      <div v-if="isExternal && saving && uploadPercent > 0" class="form-upload-progress">
+        <span>文件上传中 {{ uploadPercent }}%</span>
+        <el-progress :percentage="uploadPercent" :stroke-width="14" :text-inside="true" style="flex: 1" />
+      </div>
       <div class="form-actions">
         <template v-if="isEdit || isExternal">
           <template v-if="isExternal">
@@ -1758,6 +1767,7 @@ onMounted(async () => {
 <style scoped>
 .mb { margin-bottom: 14px; }
 .form-actions { display: flex; gap: 10px; padding: 4px 0 20px; }
+.form-upload-progress { display: flex; align-items: center; gap: 12px; padding: 4px 0 12px; font-size: 12px; color: var(--app-muted); }
 .auto-location {
   display: flex;
   align-items: flex-start;

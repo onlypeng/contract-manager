@@ -15,6 +15,7 @@ const tableRef = ref(null);
 const dialogOpen = ref(false);
 const editing = ref(null);
 const busy = ref(false);
+const uploadPercent = ref(0);
 const file = ref(null);
 const filters = reactive({ keyword: "", contract_type: "", group_name: "", tags: [] });
 const form = reactive({ name: "", contract_type: "", group_name: "", tags: [] });
@@ -168,6 +169,7 @@ async function save() {
     return;
   }
   busy.value = true;
+  uploadPercent.value = 0;
   try {
     const payload = new FormData();
     payload.append("name", form.name.trim());
@@ -176,9 +178,10 @@ async function save() {
     (form.tags || []).forEach((tag) => payload.append("tags", tag));
     if (file.value) payload.append("file", file.value);
     const isEdit = Boolean(editing.value);
-    const response = await api.upload(
+    const response = await api.uploadWithProgress(
       isEdit ? `/templates/${editing.value.id}` : "/templates",
       payload,
+      (p) => { uploadPercent.value = p; },
       isEdit ? "PUT" : "POST"
     );
     ElMessage.success(response.message);
@@ -195,6 +198,7 @@ async function save() {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
     busy.value = false;
+    uploadPercent.value = 0;
   }
 }
 
@@ -424,6 +428,10 @@ function downloadPreviewPdf() {
             </template>
           </el-upload>
         </el-form-item>
+        <div v-if="busy && uploadPercent > 0" class="upload-progress">
+          <div class="upload-progress-label">正在上传 {{ uploadPercent }}%</div>
+          <el-progress :percentage="uploadPercent" :stroke-width="16" :text-inside="true" />
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="dialogOpen = false">取消</el-button>
@@ -501,6 +509,8 @@ function downloadPreviewPdf() {
 </template>
 
 <style scoped>
+.upload-progress { margin: 6px 0 2px; }
+.upload-progress-label { font-size: 12px; color: var(--app-muted); margin-bottom: 6px; }
 .field-tags { display: flex; flex-wrap: wrap; gap: 8px; }
 .tag-chip { margin: 0 4px 3px 0; }
 .field-tools {

@@ -25,7 +25,7 @@ from ..template_vars import company_field_labels
 from ..dictionaries import dict_options
 from ..utils import hash_password, log_action, now_str, safe_upload_path
 from ._helpers import (
-    api_bp, api_login_required, api_permission_required,
+    allow_ticket, api_bp, api_login_required, api_permission_required,
     arg, arg_int, as_list, body, fail, ok, resolve_user, revoke_tokens,
 )
 
@@ -540,6 +540,7 @@ def save_company_profile():
 # Company electronic seal (stamped onto generated contract PDFs)
 # ---------------------------------------------------------------------------
 @api_bp.get("/settings/company/seal")
+@allow_ticket("preview", lambda: "s:seal")
 @api_permission_required("company_manage")
 def download_company_seal():
     """Return the uploaded company seal image (company managers only)."""

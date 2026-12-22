@@ -154,7 +154,49 @@ export const api = {
   put: (path, body) => request(path, { method: "PUT", body }),
   del: (path, body) => request(path, { method: "DELETE", body }),
   upload: (path, form, method = "POST") => request(path, { method, form }),
+  /** Multipart upload with XHR upload-progress reporting.
+   *  onProgress receives 0..100. Returns the parsed JSON body on success. */
+  uploadWithProgress: (path, form, onProgress, method = "POST") =>
+    uploadWithProgress(path, form, onProgress, method),
 };
+
+/** XHR-based multipart upload so we can report real upload progress.
+ *  fetch() cannot observe upload progress, so uploads that want a progress bar
+ *  go through this helper. Auth still uses the Bearer header (never the URL). */
+export function uploadWithProgress(path, form, onProgress, method = "POST") {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, `/api${path}`, true);
+    if (session.token) xhr.setRequestHeader("Authorization", `Bearer ${session.token}`);
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable) return;
+      const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+      if (typeof onProgress === "function") onProgress(percent);
+    };
+    xhr.onload = () => {
+      let data = null;
+      const contentType = xhr.getResponseHeader("Content-Type") || "";
+      try {
+        if (contentType.includes("application/json")) data = JSON.parse(xhr.responseText);
+      } catch (e) {
+        // leave data as null; error path below handles non-JSON failures
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        notifyDataChanged();
+        if (!path.startsWith("/auth/")) scheduleBootstrapRefresh();
+        resolve(data);
+        return;
+      }
+      const error = new Error(data?.error || `请求失败（${xhr.status}）`);
+      error.errors = data?.errors || [];
+      error.status = xhr.status;
+      reject(error);
+    };
+    xhr.onerror = () => reject(new Error("网络错误，上传失败。"));
+    xhr.onabort = () => reject(new Error("上传已取消。"));
+    xhr.send(form);
+  });
+}
 
 export async function login(username, password) {
   const data = await api.post("/auth/login", { username, password });
@@ -199,31 +241,29 @@ export async function fetchBlobGet(path) {
   return response.blob();
 }
 
-/** Open a protected binary endpoint (e.g. a PDF / image preview) in a new tab.
+/** Mint a short-lived, resource-bound ticket and build a real http(s) URL.
  *
- * The tab is opened synchronously before the request so popup blockers see a
- * direct user gesture; it is closed again when the request fails.
+ * The long-lived login token is never placed in the URL; only a 10-minute,
+ * single-resource preview ticket is. This lets <img src> and new tabs open a
+ * normal URL instead of a blob: URL (which cannot be reloaded or shared).
  */
-export async function openBlob(path) {
-  const win = window.open("", "_blank");
-  try {
-    const blob = await fetchBlobGet(path);
-    const url = URL.createObjectURL(blob);
-    if (win) {
-      win.location.href = url;
-    } else {
-      window.open(url, "_blank");
-    }
-    // Keep the object URL alive long enough for the browser to load the file.
-    setTimeout(() => URL.revokeObjectURL(url), 60 * 1000);
-    return win;
-  } catch (error) {
-    if (win) win.close();
-    throw error;
-  }
+export async function previewUrl(path, resource) {
+  const data = await api.post("/auth/preview-ticket", { res: resource });
+  const ticket = encodeURIComponent(data.data.ticket);
+  const join = path.includes("?") ? "&" : "?";
+  return `/api${path}${join}ticket=${ticket}`;
 }
 
-/** Trigger a browser download for a token-protected endpoint. */
+/** Open a protected binary endpoint in a new tab using a real signed URL. */
+export async function openPreview(path, resource) {
+  const url = await previewUrl(path, resource);
+  const win = window.open(url, "_blank");
+  if (!win) throw new Error("预览窗口被浏览器拦截，请允许站点弹出窗口后重试。");
+  return win;
+}
+
+/** Trigger a browser download for a token-protected endpoint.
+ *  Dynamic/derived files (no persisted resource id) still use a Blob. */
 export async function download(path, filename) {
   if (!path) return;
   const blob = await fetchBlobGet(path);
@@ -235,6 +275,17 @@ export async function download(path, filename) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Download a persisted, protected file via a real signed http(s) URL.
+ *  The server sends Content-Disposition, so no Blob/filename is needed. */
+export async function downloadProtected(path, resource) {
+  const url = await previewUrl(path, resource);
+  const link = document.createElement("a");
+  link.href = url;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 /** POST a JSON payload and return the binary response as a Blob (e.g. PDF preview). */

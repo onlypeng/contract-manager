@@ -3,7 +3,9 @@ import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, download, openBlob, session } from "../api";
+import {
+  api, downloadProtected, openPreview, previewUrl, session,
+} from "../api";
 import { useViewport } from "../viewport";
 import { useRowBusy, useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -26,6 +28,11 @@ const { isBusy, run: runRow } = useRowBusy();
 const uploadForm = reactive({ file_category: "attachment", file_type: "main", remark: "" });
 const uploadFiles = ref([]);
 const uploadRef = ref(null);
+const uploadPercent = ref(0);          // 附件上传进度 0..100
+const supplementUploadPercent = ref(0); // 补充协议附件上传进度 0..100
+
+// 图片预览弹窗（图片用弹窗，PDF/Office 用新标签页）
+const imagePreview = reactive({ open: false, url: "", title: "", loading: false });
 const DEFAULT_ATTACHMENT_RULES = {
   extensions: ["pdf", "jpg", "jpeg", "png"],
   max_count: 20,
@@ -159,15 +166,17 @@ async function loadBodyVersions() {
 
 async function viewBodyVersion(fileId) {
   try {
-    const win = await openBlob(`/contracts/${contractId.value}/body-versions/${fileId}/view`);
-    if (!win) ElMessage.warning("预览窗口被浏览器拦截，请允许站点弹出窗口后重试。");
+    await openPreview(
+      `/contracts/${contractId.value}/body-versions/${fileId}/view`,
+      `b:${contractId.value}:${fileId}`
+    );
   } catch (error) {
     ElMessage.error(error.message || "打开正文失败。");
   }
 }
 
 function downloadBodyVersion(row) {
-  download(`/contracts/${contractId.value}/files/${row.id}`, row.original_name);
+  downloadProtected(`/contracts/${contractId.value}/files/${row.id}`, `f:${contractId.value}:${row.id}`);
 }
 
 async function load({ silent = false } = {}) {
@@ -341,31 +350,41 @@ async function onSupplementFilePicked(event) {
   const form = new FormData();
   form.append("file", file);
   supplementFileTarget.value = null;
+  supplementUploadPercent.value = 0;
   await runRow(row, "upload", async () => {
     try {
-      const response = await api.upload(
-        `/contracts/${contractId.value}/supplements/${row.id}/attachment`, form
+      const response = await api.uploadWithProgress(
+        `/contracts/${contractId.value}/supplements/${row.id}/attachment`,
+        form,
+        (p) => { supplementUploadPercent.value = p; }
       );
       ElMessage.success(response.message);
       await loadSupplements();
     } catch (error) {
       ElMessage.error(error.message);
+    } finally {
+      supplementUploadPercent.value = 0;
     }
   });
 }
 
 function downloadSupplementFile(row) {
   if (row.attachment?.id) {
-    download(`/contracts/${contractId.value}/files/${row.attachment.id}`, row.attachment.original_name);
+    downloadProtected(
+      `/contracts/${contractId.value}/files/${row.attachment.id}`,
+      `f:${contractId.value}:${row.attachment.id}`
+    );
   }
 }
 
-// Online preview: PDF / images / text open inline; DOCX / XLSX / PPTX are
-// converted to a safe HTML preview by the server. Other formats only download.
+// Online preview: images open in an in-page dialog; PDF / DOCX / XLSX / PPTX
+// open in a new tab using a real signed http(s) URL (no blob:). Text files are
+// treated like documents. Other formats only download.
 const PREVIEWABLE_EXTS = new Set([
   "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "txt", "csv",
   "docx", "xlsx", "pptx",
 ]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
 function fileExt(name) {
   const text = String(name || "");
   const dot = text.lastIndexOf(".");
@@ -374,10 +393,31 @@ function fileExt(name) {
 function canPreviewName(name) {
   return PREVIEWABLE_EXTS.has(fileExt(name));
 }
+function isImageName(name) {
+  return IMAGE_EXTS.has(fileExt(name));
+}
 async function viewFile(row) {
+  const path = `/contracts/${contractId.value}/files/${row.id}/view`;
+  const res = `f:${contractId.value}:${row.id}`;
+  if (isImageName(row.original_name)) {
+    // 图片用弹窗查看，img src 直接指向票据化真实 URL。
+    imagePreview.open = true;
+    imagePreview.loading = true;
+    imagePreview.title = row.original_name || "图片预览";
+    imagePreview.url = "";
+    try {
+      imagePreview.url = await previewUrl(path, res);
+    } catch (error) {
+      imagePreview.open = false;
+      ElMessage.error(error.message || "打开图片失败。");
+    } finally {
+      imagePreview.loading = false;
+    }
+    return;
+  }
+  // PDF / Office / 文本：新标签页打开真实 URL。
   try {
-    const win = await openBlob(`/contracts/${contractId.value}/files/${row.id}/view`);
-    if (!win) ElMessage.warning("预览窗口被浏览器拦截，请允许站点弹出窗口后重试。");
+    await openPreview(path, res);
   } catch (error) {
     ElMessage.error(error.message || "打开文件失败。");
   }
@@ -706,13 +746,17 @@ async function doUpload() {
     }
   }
   busy.value = true;
+  uploadPercent.value = 0;
   try {
     const payload = new FormData();
     uploadFiles.value.forEach((file) => payload.append("file", file));
     payload.append("file_category", uploadForm.file_category);
     if (uploadForm.file_category === "sealed_scan") payload.append("file_type", uploadForm.file_type);
     if (uploadForm.remark) payload.append("remark", uploadForm.remark);
-    const response = await api.upload(`/contracts/${contractId.value}/files`, payload);
+    const response = await api.uploadWithProgress(
+      `/contracts/${contractId.value}/files`, payload,
+      (p) => { uploadPercent.value = p; }
+    );
     ElMessage.success(response.message || "文件已上传。");
     uploadOpen.value = false;
     clearUploadSelection();
@@ -723,6 +767,7 @@ async function doUpload() {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
     busy.value = false;
+    uploadPercent.value = 0;
   }
 }
 
@@ -760,7 +805,7 @@ async function deleteFile(row) {
 }
 
 function downloadFile(row) {
-  download(`/contracts/${contractId.value}/files/${row.id}`, row.original_name);
+  downloadProtected(`/contracts/${contractId.value}/files/${row.id}`, `f:${contractId.value}:${row.id}`);
 }
 
 function nodeState(node) {
@@ -1207,6 +1252,10 @@ useDataRefresh(() => {
               style="display: none"
               @change="onSupplementFilePicked"
             />
+            <div v-if="supplementUploadPercent > 0" class="upload-progress">
+              <div class="upload-progress-label">补充协议附件上传中 {{ supplementUploadPercent }}%</div>
+              <el-progress :percentage="supplementUploadPercent" :stroke-width="16" :text-inside="true" />
+            </div>
           </div>
         </el-tab-pane>
 
@@ -1457,6 +1506,10 @@ useDataRefresh(() => {
         <el-form-item label="备注">
           <el-input v-model="uploadForm.remark" placeholder="可选，便于日后检索" />
         </el-form-item>
+        <div v-if="busy && uploadPercent > 0" class="upload-progress">
+          <div class="upload-progress-label">正在上传 {{ uploadPercent }}%</div>
+          <el-progress :percentage="uploadPercent" :stroke-width="16" :text-inside="true" />
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="uploadOpen = false">取消</el-button>
@@ -1715,10 +1768,29 @@ useDataRefresh(() => {
         <el-button type="primary" :loading="busy" @click="saveSupplement">确认保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 图片预览弹窗：图片用弹窗查看，src 为票据化真实 URL -->
+    <el-dialog
+      v-model="imagePreview.open"
+      :title="imagePreview.title"
+      width="min(1000px, 94vw)"
+      top="4vh"
+      class="image-preview-dialog"
+      destroy-on-close
+    >
+      <div v-loading="imagePreview.loading" class="image-preview-body">
+        <img v-if="imagePreview.url" :src="imagePreview.url" :alt="imagePreview.title" />
+        <div v-else class="tool-hint">图片加载中…</div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.upload-progress { margin: 6px 0 2px; }
+.upload-progress-label { font-size: 12px; color: var(--app-muted); margin-bottom: 6px; }
+.image-preview-body { min-height: 240px; display: flex; align-items: center; justify-content: center; }
+.image-preview-body img { max-width: 100%; max-height: 76vh; object-fit: contain; border-radius: 8px; }
 .detail-tabs :deep(.el-tabs__header) { margin: 0; padding: 0 16px; border-bottom: 1px solid var(--app-line-soft); }
 .detail-tabs :deep(.el-tabs__nav-wrap::after) { display: none; }
 .tab-label { display: inline-flex; align-items: center; gap: 5px; }

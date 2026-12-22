@@ -14,6 +14,7 @@ const router = useRouter();
 const route = useRoute();
 const formRef = ref();
 const saving = ref(false);
+const uploadPercent = ref(0);   // 扫描件/附件上传进度 0..100
 const loading = ref(false);
 const renewFromId = computed(() => (props.renew && route.params.id ? Number(route.params.id) : null));
 
@@ -259,6 +260,7 @@ async function submit() {
     return;
   }
   saving.value = true;
+  uploadPercent.value = 0;
   try {
     const payload = new FormData();
     Object.entries(form).forEach(([key, value]) => {
@@ -285,7 +287,9 @@ async function submit() {
         )
       );
     }
-    const response = await api.upload("/contracts/signed", payload);
+    const response = await api.uploadWithProgress(
+      "/contracts/signed", payload, (p) => { uploadPercent.value = p; }
+    );
     const warnings = response.data.warnings || [];
     ElMessage.success(response.message || "已签订合同已录入。");
     warnings.forEach((item) => ElMessage.warning(item));
@@ -294,6 +298,7 @@ async function submit() {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
     saving.value = false;
+    uploadPercent.value = 0;
   }
 }
 </script>
@@ -617,6 +622,10 @@ async function submit() {
         </div>
       </div>
 
+      <div v-if="saving && uploadPercent > 0" class="form-upload-progress">
+        <span>扫描件上传中 {{ uploadPercent }}%</span>
+        <el-progress :percentage="uploadPercent" :stroke-width="14" :text-inside="true" style="flex: 1" />
+      </div>
       <div class="form-actions">
         <el-button type="primary" :loading="saving" @click="submit">
           <el-icon><Check /></el-icon>保存并查看
@@ -630,6 +639,7 @@ async function submit() {
 <style scoped>
 .mb { margin-bottom: 14px; }
 .form-actions { display: flex; gap: 10px; padding: 4px 0 24px; }
+.form-upload-progress { display: flex; align-items: center; gap: 12px; padding: 4px 0 12px; font-size: 12px; color: var(--app-muted); }
 .filter-meta {
   display: flex;
   flex-direction: column;

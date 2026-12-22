@@ -24,6 +24,7 @@ const importOpen = ref(false);
 const importFile = ref(null);
 const importCsv = ref("");
 const importBusy = ref(false);
+const importPercent = ref(0);
 const importResult = ref(null);
 
 const meta = computed(() => session.meta || {});
@@ -423,12 +424,15 @@ async function submitImport() {
     return;
   }
   importBusy.value = true;
+  importPercent.value = 0;
   try {
     let response;
     if (importFile.value) {
       const form = new FormData();
       form.append("file", importFile.value);
-      response = await api.upload("/contracts/batch-import", form);
+      response = await api.uploadWithProgress(
+        "/contracts/batch-import", form, (p) => { importPercent.value = p; }
+      );
     } else {
       response = await api.post("/contracts/batch-import", { csv: importCsv.value });
     }
@@ -439,6 +443,7 @@ async function submitImport() {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
     importBusy.value = false;
+    importPercent.value = 0;
   }
 }
 
@@ -757,6 +762,10 @@ watch(
           <div class="el-upload__tip">支持 .xlsx / .csv（UTF-8），单次最多 500 条</div>
         </template>
       </el-upload>
+      <div v-if="importBusy && importPercent > 0" class="upload-progress">
+        <div class="upload-progress-label">正在上传 {{ importPercent }}%</div>
+        <el-progress :percentage="importPercent" :stroke-width="16" :text-inside="true" />
+      </div>
       <el-input
         v-model="importCsv"
         type="textarea"
@@ -797,6 +806,8 @@ watch(
 </template>
 
 <style scoped>
+.upload-progress { margin: 6px 0 12px; }
+.upload-progress-label { font-size: 12px; color: var(--app-muted); margin-bottom: 6px; }
 .filter-source { width: 145px; }
 .signed-stats {
   display: grid;

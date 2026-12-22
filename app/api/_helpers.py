@@ -2,9 +2,10 @@
 
 The API is stateless: every request carries ``Authorization: Bearer <token>``.
 Query-string tokens (``?token=``) are deliberately NOT accepted: URLs end up
-in access logs, browser history and Referer headers, so binary downloads and
-previews must be fetched with the Authorization header and turned into Blob
-URLs on the client.
+in access logs, browser history and Referer headers. For real http(s) preview
+URLs (new tab / <img>) the client mints a short-lived, scope- and resource-
+bound ticket via ``POST /auth/preview-ticket`` and passes it as ``?ticket=``;
+only opt-in preview routes accept it (see ``allow_ticket``).
 """
 import base64
 import hashlib
@@ -145,7 +146,8 @@ def _request_token():
     """Extract the bearer token from the Authorization header only.
 
     Never fall back to ``?token=``: credentials in URLs leak through access
-    logs, proxies, browser history and Referer headers.
+    logs, proxies, browser history and Referer headers. Short-lived preview
+    tickets are the sole, opt-in exception (see ``allow_ticket``).
     """
     header = request.headers.get("Authorization", "")
     if header.lower().startswith("bearer "):
@@ -153,21 +155,67 @@ def _request_token():
     return None
 
 
+# Preview tickets are short-lived, scope-limited JWTs carried in ``?ticket=``
+# so the browser can open a real http(s) URL (new tab / <img>) without a Blob
+# and without ever putting the long-lived login token in a URL. A ticket is
+# minted from an authenticated header request and can ONLY be redeemed on a
+# route decorated with ``@allow_ticket``.
+TICKET_TTL_SECONDS = 10 * 60
+
+
+def create_ticket(user_id, token_version, scope, resource="", ttl=TICKET_TTL_SECONDS):
+    """Mint a short-lived ticket bound to a user, version, scope and resource.
+
+    ``resource`` pins the ticket to one concrete target (e.g. ``f:12:34`` for
+    contract 12 file 34), so an intercepted ticket cannot be replayed against
+    a different file.
+    """
+    now = int(time.time())
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "sub": int(user_id), "ver": int(token_version),
+        "scope": scope, "res": resource, "iat": now, "exp": now + ttl,
+    }
+    segments = ".".join(
+        _b64encode(json.dumps(part, separators=(",", ":")).encode("utf-8"))
+        for part in (header, payload)
+    )
+    signature = hmac.new(_secret(), segments.encode("ascii"), hashlib.sha256).digest()
+    return segments + "." + _b64encode(signature)
+
+
+def _load_user_from_payload(payload):
+    """Resolve a user from a verified payload, enforcing token_version."""
+    if not payload or not payload.get("sub"):
+        return None
+    row = get_db().execute(
+        "SELECT * FROM user WHERE id = ? AND is_active = 1", (payload["sub"],)
+    ).fetchone()
+    # Legacy tokens without ``ver`` are treated as version 0 for a smooth
+    # upgrade of databases that predate this field.
+    if row is not None and int(payload.get("ver", 0)) == int(row["token_version"] or 0):
+        return row
+    return None
+
+
+def _ticket_user(scope, resource=None):
+    """Resolve the caller from a ``?ticket=`` for a given scope, if present."""
+    raw = request.args.get("ticket", "")
+    if not raw:
+        return None
+    payload = decode_token(raw)
+    if not payload or payload.get("scope") != scope:
+        return None
+    if resource is not None and str(payload.get("res", "")) != str(resource):
+        return None
+    return _load_user_from_payload(payload)
+
+
 def resolve_user():
     """Load the caller from the bearer token; cached on ``g`` per request."""
     if hasattr(g, "_api_user"):
         return g._api_user
-    user = None
-    payload = decode_token(_request_token())
-    if payload and payload.get("sub"):
-        row = get_db().execute(
-            "SELECT * FROM user WHERE id = ? AND is_active = 1", (payload["sub"],)
-        ).fetchone()
-        # A token is only valid while its version still matches the user's.
-        # Legacy tokens without ``ver`` are treated as version 0 for a smooth
-        # upgrade of databases that predate this field.
-        if row is not None and int(payload.get("ver", 0)) == int(row["token_version"] or 0):
-            user = row
+    user = _load_user_from_payload(decode_token(_request_token()))
     g._api_user = user
     if user is not None:
         g._api_user_id = user["id"]
@@ -182,6 +230,31 @@ def api_login_required(view):
         return view(*args, **kwargs)
 
     return wrapped
+
+
+def allow_ticket(scope, resource_builder=None):
+    """Allow a short-lived ``?ticket=`` on a preview route.
+
+    The header token still wins when present. Without it, a valid ticket whose
+    ``scope`` matches -- and whose ``res`` matches ``resource_builder(*args)``
+    when supplied -- is redeemed into ``g._api_user`` so the route's existing
+    ``resolve_user()`` and permission checks keep working unchanged.
+    """
+    def decorator(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if resolve_user() is None:
+                expected = resource_builder(**kwargs) if resource_builder else None
+                ticket_user = _ticket_user(scope, expected)
+                if ticket_user is None:
+                    return fail("预览链接已失效，请返回合同页面重新打开。", 401)
+                g._api_user = ticket_user
+                g._api_user_id = ticket_user["id"]
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    return decorator
 
 
 def api_role_required(*roles):

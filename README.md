@@ -76,9 +76,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.25.1`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.25.1`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.25.1 && git push origin v2.25.1`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.25.1`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.25.1` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.26.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.26.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.26.0 && git push origin v2.26.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.26.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.26.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：
@@ -139,7 +139,11 @@ docker build --build-arg INSTALL_LIBREOFFICE=0 -t contract-manager:lite .
 
 **分组 / 标签引用同步**：「分组维护」编辑分组时弹窗展示该分组的引用信息（合同清单、标签清单及数量），修改分组名称后自动同步更新所有引用合同与标签的分组字段，并在返回提示与通知中给出同步数量；「标签管理」编辑标签时弹窗展示引用该标签的合同清单与数量，改名需勾选同步后一并更新所有合同上的标签引用，返回提示同样给出同步合同数量。删除分组时合同与标签一并迁移/清空，避免遗留失效引用。
 
-**在线查看上传文件**：合同详情「文件」页签中，PDF / 图片 / TXT / CSV 通过带鉴权的内联接口 `GET /api/contracts/:id/files/:fileId/view` 在新窗口直接查看（不下载、不暴露存储路径）；DOCX / XLSX / PPTX 由服务端转换为经过转义的安全 HTML 预览页（DOCX 段落与表格、XLSX 工作表单元格、PPTX 每页文字）；旧版 Office 与压缩包等格式会提示下载后查看。补充协议的盖章件同样支持在线查看与下载，查看动作记入操作日志。
+**在线查看上传文件**：合同详情「文件」页签中，图片（PNG/JPG/GIF/WebP/BMP）默认在**弹窗**内查看；PDF / TXT / CSV 以及 DOCX / XLSX / PPTX（由服务端转换为经过转义的安全 HTML 预览页：DOCX 段落与表格、XLSX 工作表单元格、PPTX 每页文字）在**新标签页**单独打开；旧版 Office 与压缩包等格式会提示下载后查看。补充协议的盖章件同样支持在线查看与下载，查看动作记入操作日志。
+
+查看/下载一律使用**真实 http(s) URL**，不再使用 `blob:` 协议：前端先凭登录态调用 `POST /api/auth/preview-ticket {res}` 签发一枚**短时效（10 分钟）、绑定单一资源、绑定 token_version 的预览票据**，把它作为 `?ticket=` 拼到内联接口 URL 上供 `<img src>` / 新标签页 / 下载链接使用。长期登录 token 永不进入 URL（不经 access log、历史记录与 Referer 泄露）；票据 scope 固定为 `preview`，仅在白名单预览/下载路由被接受，跨资源或登出后立即失效。内联接口仍兼容 Authorization header 直连。公司电子印章也走票据化 URL 显示。
+
+**文件上传进度条**：所有 multipart 上传（合同附件/盖章件、外部登记、已签录入扫描件、正文版本、模板上传/替换、公司电子印章、批量导入）统一改走 XHR 上传并显示实时百分比进度条（fetch 无法观测上传进度）；升级包上传沿用既有的 XHR 进度对话框。
 
 **计价方式（付款 / 按量计费 / 付款+按量）**：合同新增「计价方式」字段，来自数据字典 `pricing_type`（默认「付款」，可在字典中增删/启停/改默认）。三种模式的语义：**付款**——金额即签约应付金额，必填且大于 0，计入台账合计、看板统计、审批阈值与合同正文 `{{合同金额大写}}`；**按量计费**——金额留空、不进任何统计，改为登记一条或多条「处理费用明细」（每项 = 处理项目 + **计价依据** + 计价单位/说明；计价依据来自字典 `fee_pricing_basis`：默认「固定单价」需填写非负单价如污泥 800 元/吨、废渣 500 元/吨，允许 0；「交易时市场行情价」不填固定单价，可填写行情参考说明如「按交易当日市场行情价」，实际按交易时市场价结算，该类单价不参与看板价格区间统计），处理项目只从合同已勾选的标签中选择（标签随分组裁剪，故同时受分组与标签限制；需先在表单上方勾选合同标签，下拉才显示对应项目；旧合同已引用的项目会保留以免编辑时丢值；不再支持手工输入），实际消费金额（单价 × 实际量）不统计；**付款+按量**——金额与处理费明细均必填，金额计入统计、明细仅作商务条款。统计口径始终只有「金额」一项，处理费单价永不进入合计/看板/审批/大写；这样固废等按量结算合同不会被失真地计入金额统计。处理费明细存于 `contract_fee_item` 子表，贯穿新建/编辑/外部登记/已签录入，并在合同详情展示、Excel 导出为「处理费用明细」列（市场行情价项显示为「项目 市场行情价（说明）/单位」）；合同正文用表格变量 `{{表格:处理费用}}` + `{{列:项目}}`/`{{列:计价方式}}`/`{{列:单价}}`/`{{列:单位}}`/`{{列:说明}}` 渲染明细（市场行情价项的单价列渲染为「市场行情价」），系统变量 `{{计价方式}}` 渲染为字典标签，`{{合同金额大写}}` 仍基于金额字段换算（旧的 `{{单价}}`/`{{单价大写}}`/`{{计价单位}}` 标量变量已移除）。
 

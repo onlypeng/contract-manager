@@ -6,8 +6,8 @@ from flask import request
 from ..db import get_db
 from ..utils import hash_password, log_action, verify_password
 from ._helpers import (
-    api_bp, api_login_required, body, create_token, fail, ok, resolve_user,
-    revoke_tokens,
+    api_bp, api_login_required, body, create_ticket, create_token, fail, ok,
+    resolve_user, revoke_tokens,
 )
 
 MAX_LOGIN_FAILURES = 5
@@ -117,6 +117,32 @@ def change_password():
     revoke_tokens(user["id"])
     log_action("user", "update", object_id=user["id"], detail="修改密码")
     return ok({"message": "密码已修改，请使用新密码重新登录。"})
+
+
+@api_bp.post("/auth/preview-ticket")
+@api_login_required
+def preview_ticket():
+    """Mint a short-lived, resource-bound ticket for inline preview/download.
+
+    The caller must be logged in (header token). The returned ticket is meant
+    to be placed in a real http(s) URL (new tab / <img src>) so the browser
+    never needs a ``blob:`` URL and the long-lived token never enters a URL.
+    ``res`` is validated for shape only; the actual permission check happens
+    on the preview route against the user the ticket resolves to.
+    """
+    import re
+
+    payload = body()
+    resource = str((payload or {}).get("res") or "").strip()
+    # f:<contract_id>:<file_id> / b:<contract_id>:<file_id> /
+    # t:<template_id> / s:seal (company seal image)
+    if not re.fullmatch(r"(?:[fbt]:\d+(?::\d+)?|s:seal)", resource):
+        return fail("资源标识无效。", 422)
+    user = resolve_user()
+    ticket = create_ticket(
+        user["id"], user["token_version"], "preview", resource=resource
+    )
+    return ok({"ticket": ticket, "res": resource})
 
 
 @api_bp.post("/auth/logout")

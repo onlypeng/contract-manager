@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, fetchBlobGet, loadBootstrap, session } from "../api";
+import { api, loadBootstrap, previewUrl, session } from "../api";
 import { firstFieldError } from "../validators";
 
 const loading = ref(false);
@@ -12,22 +12,16 @@ const canManage = computed(() => Boolean(session.meta?.permissions?.can_manage_c
 const hasSeal = ref(false);
 const sealUploading = ref(false);
 const sealUrl = ref("");
+const sealUploadPercent = ref(0);
 // Literal braces must not be written inside an interpolation.
 const companyVarExample = "{{本公司名称}}";
 
-function releaseSealUrl() {
-  if (sealUrl.value) {
-    URL.revokeObjectURL(sealUrl.value);
-    sealUrl.value = "";
-  }
-}
-
 async function loadSealPreview() {
-  releaseSealUrl();
+  sealUrl.value = "";
   if (!hasSeal.value || !canManage.value) return;
   try {
-    const blob = await fetchBlobGet("/settings/company/seal");
-    sealUrl.value = URL.createObjectURL(blob);
+    // 票据化真实 URL，直接作为 img src，不再使用 blob:。
+    sealUrl.value = await previewUrl("/settings/company/seal", "s:seal");
   } catch (error) {
     // Preview is best-effort; the form still works without it.
   }
@@ -99,10 +93,13 @@ async function onSealChange(uploadFile) {
     return;
   }
   sealUploading.value = true;
+  sealUploadPercent.value = 0;
   try {
     const formData = new FormData();
     formData.append("file", raw);
-    const response = await api.upload("/settings/company/seal", formData);
+    const response = await api.uploadWithProgress(
+      "/settings/company/seal", formData, (p) => { sealUploadPercent.value = p; }
+    );
     hasSeal.value = true;
     await loadSealPreview();
     ElMessage.success(response.message || "电子印章已保存。");
@@ -111,6 +108,7 @@ async function onSealChange(uploadFile) {
     ElMessage.error(error.message || "上传电子印章失败。");
   } finally {
     sealUploading.value = false;
+    sealUploadPercent.value = 0;
   }
 }
 
@@ -127,7 +125,7 @@ async function removeSeal() {
   try {
     await api.del("/settings/company/seal");
     hasSeal.value = false;
-    releaseSealUrl();
+    sealUrl.value = "";
     ElMessage.success("电子印章已移除。");
     await loadBootstrap(true);
   } catch (error) {
@@ -205,6 +203,10 @@ onMounted(load);
               </el-upload>
               <el-button v-if="hasSeal" type="danger" plain @click="removeSeal">移除</el-button>
             </div>
+            <div v-if="sealUploading && sealUploadPercent > 0" class="seal-progress">
+              <div class="tool-hint">印章上传中 {{ sealUploadPercent }}%</div>
+              <el-progress :percentage="sealUploadPercent" :stroke-width="14" :text-inside="true" />
+            </div>
             <div class="seal-tips">
               <div>· 建议使用透明背景 PNG 红章，尺寸约 400×400px，不超过 2MB。</div>
               <div>· JPG / 白底图片会自动去除白色背景并裁掉空白边距。</div>
@@ -218,6 +220,7 @@ onMounted(load);
 </template>
 
 <style scoped>
+.seal-progress { margin: 8px 0; }
 .note-box {
   margin-top: 4px;
   padding: 10px 12px;
