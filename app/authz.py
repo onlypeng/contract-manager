@@ -44,6 +44,43 @@ MANAGER_FLAG_LABELS = (
     ("delete", "删除"),
 )
 
+# ---- 数据范围（可查看的合同范围）-------------------------------------------
+# 功能权限（菜单 / 按钮）与数据范围分离：职位规则只决定“能不能做”，
+# 数据范围决定“能看哪些合同”。三者按包含关系递增，取已授予的最高层级：
+#   self（本人经办 + 被授权） < department（仅本部门）
+#   < department_tree（本部门及下级部门） < all（全部部门）
+# 部门内职位（shared / department）的规则不能突破所在部门的数据范围上限；
+# 只有 independent 职位、部门规则或角色/个人规则可以显式授予跨部门范围。
+DATA_SCOPE_KEY_LEVELS = {
+    "data_scope_department": 1,
+    "data_scope_department_tree": 2,
+    "data_scope_all": 3,
+}
+DATA_SCOPE_LEVELS = {
+    "self": 0,
+    "department": 1,
+    "department_tree": 2,
+    "all": 3,
+}
+DATA_SCOPE_LABELS = {
+    "self": "仅本人经办及被授权合同",
+    "department": "本部门合同",
+    "department_tree": "本部门及下级部门合同",
+    "all": "全部部门合同",
+}
+
+
+def data_scope_from_keys(keys):
+    """Resolve the highest data-scope level present in a permission set."""
+    keys = set(keys or [])
+    if "data_scope_all" in keys:
+        return "all"
+    if "data_scope_department_tree" in keys:
+        return "department_tree"
+    if "data_scope_department" in keys:
+        return "department"
+    return "self"
+
 
 def normalize_position_scope(position):
     """Effective scope for a position row/dict (legacy fallback included)."""

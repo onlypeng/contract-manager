@@ -4,11 +4,11 @@ from functools import wraps
 from flask import abort, flash, g, redirect, request, session, url_for
 
 from .authz import (
-    flatten_grant_flags, matching_manager_grants, user_department_scope_ids,
-    user_position_id,
+    data_scope_from_keys, flatten_grant_flags, matching_manager_grants,
+    user_department_id, user_department_scope_ids, user_position_id,
 )
 from .db import get_db
-from .permission_catalog import has_permission
+from .permission_catalog import has_permission, user_permission_keys
 
 
 def current_user():
@@ -141,6 +141,57 @@ def can_delete_contract(user, contract):
     return _explicit_manager_flags(user, contract)["delete"]
 
 
+def contract_data_scope(user):
+    """Effective contract visibility scope: self / department / department_tree / all.
+
+    Derived from the resolved permission keys (role → department → position
+    with department bounds → personal) so positions and department rules can
+    grant or narrow contract visibility without touching role code.
+    """
+    if user is None:
+        return "self"
+    if user["role"] in ("admin", "legal"):
+        return "all"
+    return data_scope_from_keys(user_permission_keys(get_db(), user))
+
+
+def _department_scope_names(db, user, include_children=False):
+    """Department names covered by the user's own department (optionally subtree)."""
+    names = set()
+    dept_id = user_department_id(db, user)
+    keys = user.keys() if hasattr(user, "keys") else []
+    own_name = user["department"] if "department" in keys else None
+    if own_name:
+        names.add(own_name)
+    if not dept_id:
+        return names
+    if not include_children:
+        if not names:
+            row = db.execute(
+                "SELECT name FROM department WHERE id = ?", (dept_id,)
+            ).fetchone()
+            if row:
+                names.add(row["name"])
+        return names
+    rows = db.execute("SELECT id, name, parent_id FROM department").fetchall()
+    children = {}
+    name_by_id = {}
+    for row in rows:
+        children.setdefault(row["parent_id"], []).append(row["id"])
+        name_by_id[row["id"]] = row["name"]
+    stack = [dept_id]
+    seen = set()
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if current in name_by_id:
+            names.add(name_by_id[current])
+        stack.extend(children.get(current, []))
+    return names
+
+
 def can_view_contract(user, contract):
     if user is None or contract is None:
         return False
@@ -150,11 +201,15 @@ def can_view_contract(user, contract):
         return False
     if user["role"] in ("admin", "legal"):
         return True
+    db = get_db()
+    scope = contract_data_scope(user)
+    if scope == "all":
+        return True
     if contract_manager_flags(user, contract)["view"]:
         return True
     # Anyone assigned to an approval node of this contract may view it, except
     # approvers who transferred the node away (they no longer act on it).
-    node = get_db().execute(
+    node = db.execute(
         """SELECT 1 FROM approval_node n
              JOIN approval_instance i ON n.instance_id = i.id
             WHERE i.contract_id = ? AND n.approver_id = ?
@@ -163,8 +218,12 @@ def can_view_contract(user, contract):
     ).fetchone()
     if node:
         return True
-    if user["role"] in ("business", "viewer") and user["department"]:
-        return contract["department"] == user["department"]
+    if contract["owner_id"] == user["id"]:
+        return True
+    if scope == "department_tree":
+        return contract["department"] in _department_scope_names(db, user, True)
+    if scope == "department":
+        return contract["department"] in _department_scope_names(db, user, False)
     return False
 
 
@@ -232,12 +291,16 @@ def visible_contract_where(user):
     if user["role"] in ("admin", "legal"):
         return "c.deleted_at IS NULL", []
 
+    db = get_db()
+    scope = contract_data_scope(user)
+    if scope == "all":
+        return "c.deleted_at IS NULL", []
+
     # Every non-privileged role can see contracts granted to it directly,
     # through its department (own + ancestors) or through its position.
     manage_scope = (
         "(can_view = 1 OR can_edit = 1 OR can_manage_files = 1 OR can_delete = 1)"
     )
-    db = get_db()
     conditions = [
         "c.id IN (SELECT contract_id FROM contract_manager "
         f"WHERE user_id = ? AND {manage_scope})"
@@ -266,11 +329,21 @@ def visible_contract_where(user):
             "WHERE n.approver_id = ? AND n.result != 'transferred')"
         )
         params.append(user["id"])
-    else:
-        conditions.append("c.owner_id = ?")
-        params.append(user["id"])
-        if user["department"]:
-            conditions.append("c.department = ?")
-            params.append(user["department"])
+
+    conditions.append("c.owner_id = ?")
+    params.append(user["id"])
+
+    if scope == "department_tree":
+        names = sorted(_department_scope_names(db, user, True))
+        if names:
+            placeholders = ",".join("?" for _ in names)
+            conditions.append(f"c.department IN ({placeholders})")
+            params.extend(names)
+    elif scope == "department":
+        names = sorted(_department_scope_names(db, user, False))
+        if names:
+            placeholders = ",".join("?" for _ in names)
+            conditions.append(f"c.department IN ({placeholders})")
+            params.extend(names)
 
     return "c.deleted_at IS NULL AND (" + " OR ".join(conditions) + ")", params

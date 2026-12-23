@@ -30,6 +30,9 @@ import json
 
 from flask import g, has_app_context
 
+from .authz import (
+    DATA_SCOPE_KEY_LEVELS, DATA_SCOPE_LEVELS, data_scope_from_keys,
+)
 from .org_hierarchy import department_chain_rows, department_id_by_name
 
 PERMISSION_GROUPS = [
@@ -85,6 +88,16 @@ PERMISSION_GROUPS = [
         ],
     },
     {
+        "key": "data",
+        "label": "数据范围",
+        "hint": "控制可查看的合同范围（按最高层级生效）；部门内职位的规则受所在部门数据范围限制，跨部门查看需授予部门、独立职位或个人",
+        "items": [
+            {"key": "data_scope_all", "label": "查看全部部门合同（跨部门）"},
+            {"key": "data_scope_department_tree", "label": "查看本部门及下级部门合同"},
+            {"key": "data_scope_department", "label": "查看本部门合同"},
+        ],
+    },
+    {
         "key": "system",
         "label": "基础数据与系统管理",
         "hint": "控制主数据维护与系统设置操作",
@@ -124,6 +137,7 @@ _LEGAL_KEYS = _MENU_KEYS - {
     "contract_manage_files", "contract_grant", "contract_approve",
     "payment_manage", "supplement_manage",
     "group_manage", "tag_manage", "counterparty_manage", "template_manage",
+    "data_scope_all",
 }
 _BUSINESS_KEYS = {
     "menu_dashboard", "menu_contracts", "menu_signed_contracts",
@@ -132,6 +146,7 @@ _BUSINESS_KEYS = {
     "contract_import", "contract_export", "contract_edit", "contract_submit",
     "contract_sign", "contract_renew", "contract_manage_files", "contract_grant",
     "contract_approve", "payment_manage", "supplement_manage",
+    "data_scope_department",
 }
 _APPROVER_KEYS = {
     "menu_dashboard", "menu_contracts", "menu_signed_contracts",
@@ -142,6 +157,7 @@ _VIEWER_KEYS = {
     "menu_dashboard", "menu_contracts", "menu_signed_contracts",
     "menu_approvals", "menu_notifications",
     "contract_export",
+    "data_scope_department",
 }
 
 ROLE_DEFAULT_PERMISSIONS = {
@@ -209,17 +225,58 @@ def _department_rule_levels(db, user):
     ]
 
 
-def _position_rules(db, user):
+def _position_scope_of_row(row):
+    if row is None:
+        return "shared"
+    keys = row.keys() if hasattr(row, "keys") else []
+    scope = row["scope"] if "scope" in keys else None
+    if scope in ("shared", "department", "independent"):
+        return scope
+    return "department" if row["department_id"] else "shared"
+
+
+def _position_info(db, user):
+    """Return ``(rules, scope)`` for the user's active position."""
     keys = user.keys() if hasattr(user, "keys") else []
     position_id = user["position_id"] if "position_id" in keys else None
     if not position_id:
-        return None
+        return None, "shared"
     row = db.execute(
-        "SELECT permissions, is_active FROM position WHERE id = ?", (position_id,)
+        "SELECT permissions, is_active, scope, department_id "
+        "FROM position WHERE id = ?",
+        (position_id,),
     ).fetchone()
     if row is None or not row["is_active"]:
-        return None
-    return row["permissions"]
+        return None, "shared"
+    return row["permissions"], _position_scope_of_row(row)
+
+
+def apply_position_rules(base_keys, raw_rules, position_scope="shared"):
+    """Apply position rules with department-bounded data scope.
+
+    ``shared`` / ``department`` positions (non-independent) are embedded in a
+    department: their data-scope grants may not widen visibility beyond the
+    ceiling already established by the role + department layers. They may
+    still narrow it (allow a lower scope or deny a higher one). Only
+    ``independent`` positions may grant cross-department scope on their own.
+    """
+    rules = normalize_rules(raw_rules)
+    if not rules:
+        return set(base_keys)
+    if position_scope != "independent":
+        cap_level = DATA_SCOPE_LEVELS[data_scope_from_keys(base_keys)]
+        filtered = []
+        for entry in rules:
+            if entry.startswith("!"):
+                filtered.append(entry)
+                continue
+            level = DATA_SCOPE_KEY_LEVELS.get(entry)
+            if level is not None and level > cap_level:
+                # 部门内职位不能突破所在部门的数据范围上限
+                continue
+            filtered.append(entry)
+        rules = filtered
+    return apply_rules(base_keys, rules)
 
 
 def _user_rules(user):
@@ -241,7 +298,8 @@ def user_permission_keys(db, user):
     keys = set(base)
     for _name, rules, _own in _department_rule_levels(db, user):
         keys = apply_rules(keys, rules)
-    keys = apply_rules(keys, _position_rules(db, user))
+    pos_rules, pos_scope = _position_info(db, user)
+    keys = apply_position_rules(keys, pos_rules, pos_scope)
     keys = apply_rules(keys, _user_rules(user))
     if cache_key and has_app_context():
         setattr(g, cache_key, keys)
@@ -297,13 +355,15 @@ def _department_preview_levels(db, department_id, own_rules=None):
 
 def _fetch_position_rules(db, position_id):
     if not position_id:
-        return None
+        return None, "shared"
     row = db.execute(
-        "SELECT permissions, is_active FROM position WHERE id = ?", (position_id,)
+        "SELECT permissions, is_active, scope, department_id "
+        "FROM position WHERE id = ?",
+        (position_id,),
     ).fetchone()
     if row is None or not row["is_active"]:
-        return None
-    return row["permissions"]
+        return None, "shared"
+    return row["permissions"], _position_scope_of_row(row)
 
 
 def permission_explanation(
@@ -324,8 +384,23 @@ def permission_explanation(
     if not department_id and department_name:
         department_id = department_id_by_name(db, department_name)
     dept_levels = _department_preview_levels(db, department_id, department_rules)
-    pos_rules = (position_rules if position_rules is not None
-                 else _fetch_position_rules(db, position_id))
+    if position_rules is not None:
+        pos_rules = position_rules
+        _rules, pos_scope = _fetch_position_rules(db, position_id)
+        # Explicit preview rules without an existing position default to a
+        # department-bounded (shared) position.
+        if not position_id:
+            pos_scope = "shared"
+    else:
+        pos_rules, pos_scope = _fetch_position_rules(db, position_id)
+
+    # Data-scope ceiling established by the role + department layers (before
+    # the position layer). Non-independent positions cannot exceed it.
+    cap_keys = set(base)
+    for _name, rules, _own in dept_levels:
+        cap_keys = apply_rules(cap_keys, rules)
+    cap_level = DATA_SCOPE_LEVELS[data_scope_from_keys(cap_keys)]
+
     items = []
     effective_keys = []
     for key in ALL_KEYS:
@@ -345,7 +420,13 @@ def permission_explanation(
                 source = "部门禁止" if own else "上级部门禁止"
 
         pos_state = _rule_state(pos_rules, key)
-        if pos_state == "allow":
+        pos_restricted = (
+            pos_state == "allow"
+            and pos_scope != "independent"
+            and key in DATA_SCOPE_KEY_LEVELS
+            and DATA_SCOPE_KEY_LEVELS[key] > cap_level
+        )
+        if pos_state == "allow" and not pos_restricted:
             state = True
             source = "岗位允许"
         elif pos_state == "deny":
@@ -371,15 +452,19 @@ def permission_explanation(
             "default": default,
             "department_rule": dept_state,
             "position_rule": pos_state,
+            "position_restricted": pos_restricted,
             "user_rule": user_state,
             "effective": state,
             "source": source,
         })
         if state:
             effective_keys.append(key)
+    resolved_scope = data_scope_from_keys(effective_keys)
     return {
         "role": role,
         "department_path": [name for name, _rules, _own in dept_levels if name],
+        "position_scope": pos_scope,
+        "data_scope": resolved_scope,
         "effective_keys": sorted(effective_keys),
         "effective_count": len(effective_keys),
         "total": len(ALL_KEYS),

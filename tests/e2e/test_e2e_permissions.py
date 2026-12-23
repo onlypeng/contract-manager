@@ -48,8 +48,11 @@ print("=" * 70)
 # ---------------------------------------------------------------- [A] admin bootstrap
 print("\n[A] Admin bootstrap exposes catalog + full permissions")
 boot = jr(client.get("/api/meta/bootstrap", headers=H))["data"]
-check("permission catalog present", len(boot.get("permission_catalog", [])) == 3,
+check("permission catalog present", len(boot.get("permission_catalog", [])) == 4,
       str(len(boot.get("permission_catalog", []))))
+check("data scope group present",
+      any(g.get("key") == "data" for g in boot.get("permission_catalog", [])),
+      str([g.get("key") for g in boot.get("permission_catalog", [])]))
 admin_perms = boot["permissions"]
 check("admin sees all menus", all(admin_perms["menus"].values()), str(admin_perms["menus"]))
 check("admin has position manage", admin_perms["can_manage_positions"] is True, "")
