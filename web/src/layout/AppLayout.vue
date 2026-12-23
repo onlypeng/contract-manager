@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessageBox, ElNotification } from "element-plus";
 import { session, unread, logout, refreshUnread } from "../api";
+import { usePermissions } from "../permissions";
 import { useViewport } from "../viewport";
 import { todoBellTitle, todoPopupTitle, todoPopupMessage } from "../noticeText";
 import TagsView from "./components/TagsView/index.vue";
@@ -44,14 +45,12 @@ let unreadTimer = null;
 let notifiedTodos = null; // last todo count we popped a notification for
 
 const user = computed(() => session.user || {});
-const meta = computed(() => session.meta || {});
-const perms = computed(() => meta.value.permissions || {});
-const menus = computed(() => perms.value.menus || {});
+const { can, canAny } = usePermissions();
 const orgMenuVisible = computed(() =>
-  ["users", "departments", "positions"].some((key) => menus.value[key])
+  canAny("menu_users", "menu_departments", "menu_positions")
 );
 const settingsMenuVisible = computed(() =>
-  ["dictionaries", "email", "logs", "system_upgrade"].some((key) => menus.value[key])
+  canAny("menu_dictionaries", "menu_email", "menu_logs", "menu_system_upgrade")
 );
 
 const activeMenu = computed(() => {
@@ -185,10 +184,10 @@ watch(() => route.fullPath, () => loadUnread());
       </div>
 
       <div class="header-right">
-        <el-button v-if="perms.can_create_contract" text @click="go('/contracts/new')">
+        <el-button v-if="can('contract_create')" text @click="go('/contracts/new')">
           <el-icon><Plus /></el-icon><span class="header-create-text">新建合同</span>
         </el-button>
-        <el-badge v-if="menus.notifications" :value="unreadCount" :hidden="!unreadCount" :max="99" class="notice-bell">
+        <el-badge v-if="can('menu_notifications')" :value="unreadCount" :hidden="!unreadCount" :max="99" class="notice-bell">
           <el-button text circle @click="go('/notifications')"
                      :title="todoBellTitle(unreadTodos)">
             <el-icon><Bell /></el-icon>
@@ -246,35 +245,35 @@ watch(() => route.fullPath, () => loadUnread());
           router
           @select="onMenuSelect"
         >
-        <el-menu-item v-if="menus.dashboard" index="/" data-rail-label="工作台">
+        <el-menu-item v-if="can('menu_dashboard')" index="/" data-rail-label="工作台">
           <el-icon><Grid /></el-icon>
           <template #title><span class="menu-label">工作台</span></template>
         </el-menu-item>
-        <el-menu-item v-if="menus.contracts" index="/contracts" data-rail-label="合同台账">
+        <el-menu-item v-if="can('menu_contracts')" index="/contracts" data-rail-label="合同台账">
           <el-icon><FolderOpened /></el-icon>
           <template #title><span class="menu-label">合同台账</span></template>
         </el-menu-item>
-        <el-menu-item v-if="menus.approvals" index="/approvals" data-rail-label="待办审批">
+        <el-menu-item v-if="can('menu_approvals')" index="/approvals" data-rail-label="待办审批">
           <el-icon><Tickets /></el-icon>
           <template #title><span class="menu-label">待办审批</span></template>
         </el-menu-item>
 
-        <template v-if="menus.groups || menus.contract_tags">
+        <template v-if="can('menu_groups') || can('menu_contract_tags')">
           <el-sub-menu index="group">
             <template #title>
               <el-icon><CollectionTag /></el-icon>
               <span class="menu-label">分组与标签</span>
             </template>
-            <el-menu-item v-if="menus.groups" index="/groups">分组维护</el-menu-item>
-            <el-menu-item v-if="menus.contract_tags" index="/tags">标签管理</el-menu-item>
+            <el-menu-item v-if="can('menu_groups')" index="/groups">分组维护</el-menu-item>
+            <el-menu-item v-if="can('menu_contract_tags')" index="/tags">标签管理</el-menu-item>
           </el-sub-menu>
         </template>
-        <el-menu-item v-if="menus.counterparties" index="/counterparties" data-rail-label="相对方管理">
+        <el-menu-item v-if="can('menu_counterparties')" index="/counterparties" data-rail-label="相对方管理">
           <el-icon><OfficeBuilding /></el-icon>
           <template #title><span class="menu-label">相对方管理</span></template>
         </el-menu-item>
 
-        <el-menu-item v-if="menus.templates" index="/templates" data-rail-label="模板管理">
+        <el-menu-item v-if="can('menu_templates')" index="/templates" data-rail-label="模板管理">
           <el-icon><Files /></el-icon>
           <template #title><span class="menu-label">模板管理</span></template>
         </el-menu-item>
@@ -285,16 +284,16 @@ watch(() => route.fullPath, () => loadUnread());
               <el-icon><UserFilled /></el-icon>
               <span class="menu-label">组织管理</span>
             </template>
-            <el-menu-item v-if="menus.users" index="/admin/users">用户管理</el-menu-item>
-            <el-menu-item v-if="menus.departments" index="/admin/departments">部门管理</el-menu-item>
-            <el-menu-item v-if="menus.positions" index="/admin/positions">职位管理</el-menu-item>
+            <el-menu-item v-if="can('menu_users')" index="/admin/users">用户管理</el-menu-item>
+            <el-menu-item v-if="can('menu_departments')" index="/admin/departments">部门管理</el-menu-item>
+            <el-menu-item v-if="can('menu_positions')" index="/admin/positions">职位管理</el-menu-item>
           </el-sub-menu>
         </template>
-        <el-menu-item v-if="menus.flows" index="/admin/flows" data-rail-label="审批流程">
+        <el-menu-item v-if="can('menu_flows')" index="/admin/flows" data-rail-label="审批流程">
           <el-icon><Connection /></el-icon>
           <template #title><span class="menu-label">审批流程</span></template>
         </el-menu-item>
-        <el-menu-item v-if="menus.company" index="/admin/company" data-rail-label="公司信息">
+        <el-menu-item v-if="can('menu_company')" index="/admin/company" data-rail-label="公司信息">
           <el-icon><Postcard /></el-icon>
           <template #title><span class="menu-label">公司信息</span></template>
         </el-menu-item>
@@ -305,10 +304,10 @@ watch(() => route.fullPath, () => loadUnread());
               <el-icon><Setting /></el-icon>
               <span class="menu-label">系统设置</span>
             </template>
-            <el-menu-item v-if="menus.dictionaries" index="/admin/dictionaries">数据字典</el-menu-item>
-            <el-menu-item v-if="menus.system_upgrade" index="/admin/upgrade">系统升级</el-menu-item>
-            <el-menu-item v-if="menus.email" index="/admin/email-settings">邮件设置</el-menu-item>
-            <el-menu-item v-if="menus.logs" index="/admin/logs">操作日志</el-menu-item>
+            <el-menu-item v-if="can('menu_dictionaries')" index="/admin/dictionaries">数据字典</el-menu-item>
+            <el-menu-item v-if="can('menu_system_upgrade')" index="/admin/upgrade">系统升级</el-menu-item>
+            <el-menu-item v-if="can('menu_email')" index="/admin/email-settings">邮件设置</el-menu-item>
+            <el-menu-item v-if="can('menu_logs')" index="/admin/logs">操作日志</el-menu-item>
           </el-sub-menu>
         </template>
       </el-menu>

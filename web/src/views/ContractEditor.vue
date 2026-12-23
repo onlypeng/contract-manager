@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
 import { tagGroupOptions, pruneTagsForGroup, feeItemOptions as pickFeeItemOptions } from "../tagOptions";
+import { usePermissions } from "../permissions";
 import {
   isUnitOnlyMode, usesFeeItems, pricingAmountLabel, pricingModeHint,
 } from "../pricing";
@@ -17,6 +18,8 @@ const props = defineProps({
   external: { type: Boolean, default: false },
   renew: { type: Boolean, default: false },
 });
+
+const { can } = usePermissions();
 
 const route = useRoute();
 const router = useRouter();
@@ -1612,7 +1615,7 @@ onMounted(async () => {
                 />
               </template>
               <el-button
-                v-else-if="session.meta?.permissions?.can_manage_company"
+                v-else-if="can('company_manage')"
                 link
                 type="primary"
                 @click="$router.push('/admin/company')"

@@ -3,7 +3,8 @@ import { firstFieldError } from "../validators";
 import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElNotification } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -40,7 +41,8 @@ const deleteOpen = ref(false);
 const deleting = ref(null);
 const removeLinks = ref(false);
 
-const canManage = computed(() => session.meta?.permissions?.can_manage_tags);
+const { can } = usePermissions();
+const canManage = computed(() => can("tag_manage"));
 const activeCount = computed(() => rows.value.filter((t) => t.is_active).length);
 const visibleRows = computed(() =>
   groupFilter.value

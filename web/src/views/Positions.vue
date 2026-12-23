@@ -4,6 +4,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
+import { usePermissions } from "../permissions";
 import PermissionPicker from "../components/PermissionPicker.vue";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -40,8 +41,8 @@ function onScopeChange() {
   if (form.scope !== "department") form.department_id = null;
 }
 
-const perms = computed(() => session.meta?.permissions || {});
-const canManage = computed(() => Boolean(perms.value.can_manage_positions));
+const { can } = usePermissions();
+const canManage = computed(() => can("position_manage"));
 const departments = computed(() => session.meta?.departments || []);
 const catalog = computed(() => session.meta?.permission_catalog || []);
 

@@ -1,14 +1,16 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, loadBootstrap, previewUrl, session } from "../api";
+import { api, loadBootstrap, previewUrl } from "../api";
+import { usePermissions } from "../permissions";
 import { firstFieldError } from "../validators";
 
 const loading = ref(false);
 const saving = ref(false);
 const fields = ref([]);
 const form = reactive({});
-const canManage = computed(() => Boolean(session.meta?.permissions?.can_manage_company));
+const { can } = usePermissions();
+const canManage = computed(() => can("company_manage"));
 const hasSeal = ref(false);
 const sealUploading = ref(false);
 const sealUrl = ref("");

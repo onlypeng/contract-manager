@@ -3,7 +3,8 @@ import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -16,8 +17,8 @@ const busy = ref(false);
 const form = reactive({ name: "", contract_type: "", description: "" });
 
 const types = computed(() => options.value.contract_types || []);
-const perms = computed(() => session.meta?.permissions || {});
-const canManageFlows = computed(() => Boolean(perms.value.can_manage_flows));
+const { can } = usePermissions();
+const canManageFlows = computed(() => can("flow_manage"));
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const response = await api.get("/flows");

@@ -2,7 +2,8 @@
 import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, logout, session } from "../api";
+import { api, logout } from "../api";
+import { usePermissions } from "../permissions";
 import { useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -55,7 +56,8 @@ const STAGE_LABELS = {
   failed: "失败",
 };
 
-const canManage = computed(() => Boolean(session.meta?.permissions?.can_manage_upgrade));
+const { can } = usePermissions();
+const canManage = computed(() => can("system_upgrade"));
 const enabled = computed(() => Boolean(status.value?.enabled));
 const history = computed(() => status.value?.history || []);
 

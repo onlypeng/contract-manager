@@ -7,6 +7,7 @@ import * as ElementPlusIconsVue from "@element-plus/icons-vue";
 import App from "./App.vue";
 import router from "./router";
 import HintTip from "./components/HintTip.vue";
+import { permDirective } from "./permissions";
 import "./styles.css";
 
 const app = createApp(App);
@@ -15,6 +16,7 @@ for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
   app.component(key, component);
 }
 app.component("HintTip", HintTip);
+app.directive("perm", permDirective);
 
 app.use(ElementPlus, { locale: zhCn });
 app.use(router);

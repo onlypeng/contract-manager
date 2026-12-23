@@ -3,15 +3,16 @@ import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 
 const route = useRoute();
 const router = useRouter();
 const loading = ref(false);
 const saving = ref(false);
 const flowId = computed(() => Number(route.params.id));
-const perms = computed(() => session.meta?.permissions || {});
-const canManageFlows = computed(() => Boolean(perms.value.can_manage_flows));
+const { can } = usePermissions();
+const canManageFlows = computed(() => can("flow_manage"));
 
 const form = reactive({ name: "", contract_type: "", description: "", is_active: true });
 const flowSource = ref("internal");

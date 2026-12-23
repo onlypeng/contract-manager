@@ -3,7 +3,8 @@ import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api, refreshUnread, session } from "../api";
+import { api, refreshUnread } from "../api";
+import { usePermissions } from "../permissions";
 import { TODO_LABEL, TODO_UNIT, todoBadge, todoEmpty } from "../noticeText";
 import { useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -24,7 +25,7 @@ const form = reactive({
 
 const todos = computed(() => data.value.todos || []);
 const done = computed(() => data.value.done || []);
-const perms = computed(() => session.meta?.permissions || {});
+const { can } = usePermissions();
 
 // Batch approval selection
 const selectedIds = ref([]);
@@ -173,7 +174,7 @@ async function submit() {
         >
           全选（已选 {{ selectedIds.length }} / {{ todos.length }}）
         </el-checkbox>
-        <el-button v-if="perms.can_approve" type="success" size="small" :disabled="!selectedIds.length" @click="openBatch">
+        <el-button v-if="can('contract_approve')" type="success" size="small" :disabled="!selectedIds.length" @click="openBatch">
           <el-icon><Select /></el-icon> 批量通过
         </el-button>
       </div>
@@ -205,7 +206,7 @@ async function submit() {
             <el-button @click="router.push(`/contracts/${node.contract_id}`)">
               <el-icon><View /></el-icon>查看合同
             </el-button>
-            <template v-if="perms.can_approve">
+            <template v-if="can('contract_approve')">
               <el-button type="success" @click="open(node, 'approve')">
                 <el-icon><Check /></el-icon>通过
               </el-button>

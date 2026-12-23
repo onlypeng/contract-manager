@@ -1,7 +1,8 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import { useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -42,10 +43,8 @@ function sameQuery(a, b) {
   return keysA.length === keysB.length && keysA.every((key) => a[key] === b[key]);
 }
 const filters = reactive(filtersFromQuery(route.query || {}));
-const canTagSummary = computed(() => Boolean(
-  session.meta?.permissions?.menus?.contracts
-  || session.meta?.permissions?.menus?.contract_tags
-));
+const { can } = usePermissions();
+const canTagSummary = computed(() => can("menu_contracts") || can("menu_contract_tags"));
 const hasFilters = computed(() =>
   Boolean(filters.keyword.trim() || filters.status || filters.hasContracts)
 );

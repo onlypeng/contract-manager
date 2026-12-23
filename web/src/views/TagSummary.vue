@@ -2,7 +2,8 @@
 import { computed, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -83,9 +84,10 @@ const totals = ref({
   renewal_alert_count: 0,
   amount_sum: 0,
 });
-const canRenew = computed(() => Boolean(session.meta?.permissions?.can_renew_contract));
-const canManageTags = computed(() => Boolean(session.meta?.permissions?.can_manage_tags));
-const canGroupSummary = computed(() => Boolean(session.meta?.permissions?.menus?.group_summary));
+const { can } = usePermissions();
+const canRenew = computed(() => can("contract_renew"));
+const canManageTags = computed(() => can("tag_manage"));
+const canGroupSummary = computed(() => can("menu_group_summary"));
 const groupOptions = computed(() =>
   [...new Set(items.value.map((item) => item.group_name || "").filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, "zh"))

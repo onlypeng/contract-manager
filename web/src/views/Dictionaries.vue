@@ -2,7 +2,8 @@
 import { firstFieldError } from "../validators";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, loadBootstrap, session } from "../api";
+import { api, loadBootstrap } from "../api";
+import { usePermissions } from "../permissions";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -53,11 +54,11 @@ onBeforeUnmount(() => {
   if (sideRaf) cancelAnimationFrame(sideRaf);
 });
 
-const perms = computed(() => session.meta?.permissions || {});
+const { can } = usePermissions();
 const { isBusy, run: runRow } = useRowBusy();
 const tableRef = ref(null);
 const typeBusy = ref("");
-const canManageDicts = computed(() => Boolean(perms.value.can_manage_dicts));
+const canManageDicts = computed(() => can("dict_manage"));
 const types = ref([]);
 const grouped = ref({});
 const selectedCode = ref("");

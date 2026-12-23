@@ -3,6 +3,7 @@ import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, session } from "../api";
+import { usePermissions } from "../permissions";
 import PermissionPicker from "../components/PermissionPicker.vue";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -144,7 +145,8 @@ function openFormPreview() {
 }
 
 const meta = computed(() => session.meta || {});
-const canManage = computed(() => Boolean(meta.value.permissions?.can_manage_users));
+const { can } = usePermissions();
+const canManage = computed(() => can("user_manage"));
 
 const resetOpen = ref(false);
 const resetTarget = ref(null);

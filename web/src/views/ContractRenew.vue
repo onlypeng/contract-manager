@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import ContractEditor from "./ContractEditor.vue";
 import SignedContractEditor from "./SignedContractEditor.vue";
 
@@ -10,8 +11,9 @@ const sourceId = computed(() => (route.params.id ? Number(route.params.id) : nul
 const source = ref(null);
 const mode = ref("standard");
 
-const canExternal = computed(() => Boolean(session.meta?.permissions?.can_external_contract));
-const canSigned = computed(() => Boolean(session.meta?.permissions?.can_signed_entry));
+const { can } = usePermissions();
+const canExternal = computed(() => can("contract_external"));
+const canSigned = computed(() => can("contract_signed_entry"));
 
 const modes = computed(() => [
   {

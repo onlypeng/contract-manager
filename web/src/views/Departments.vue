@@ -3,7 +3,8 @@ import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import PermissionPicker from "../components/PermissionPicker.vue";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -23,8 +24,8 @@ const form = reactive({
   permissions: [],
 });
 
-const perms = computed(() => session.meta?.permissions || {});
-const canManage = computed(() => Boolean(perms.value.can_manage_departments));
+const { can } = usePermissions();
+const canManage = computed(() => can("department_manage"));
 
 const deleteOpen = ref(false);
 const deleting = ref(null);

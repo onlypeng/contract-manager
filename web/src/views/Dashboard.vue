@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import { useDataRefresh } from "../asyncTable";
 import { todoEmpty } from "../noticeText";
 import { isReceivableMode, usesFeeItems } from "../pricing";
@@ -34,7 +35,7 @@ const statusMeta = [
 ];
 
 const counts = computed(() => data.value?.counts || {});
-const perms = computed(() => session.meta?.permissions || {});
+const { can } = usePermissions();
 
 const statusSlices = computed(() => {
   const rows = stats.value?.by_status || [];
@@ -231,22 +232,22 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
   <div v-loading="loading">
     <div class="page-heading">
       <div class="page-actions">
-        <el-button v-if="perms.menus?.contracts" @click="router.push('/contracts')">
+        <el-button v-if="can('menu_contracts')" @click="router.push('/contracts')">
           <el-icon><FolderOpened /></el-icon> 合同台账
         </el-button>
-        <el-button v-if="perms.menus?.group_summary" @click="openGroupView()">
+        <el-button v-if="can('menu_group_summary')" @click="openGroupView()">
           <el-icon><DataAnalysis /></el-icon> 分组视图
         </el-button>
-        <el-button v-if="perms.menus?.contracts || perms.menus?.contract_tags" @click="openTagView()">
+        <el-button v-if="can('menu_contracts') || can('menu_contract_tags')" @click="openTagView()">
           <el-icon><CollectionTag /></el-icon> 标签视图
         </el-button>
-        <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
+        <el-button v-if="can('contract_external')" @click="router.push('/contracts/external/new')">
           <el-icon><Upload /></el-icon> 外部登记
         </el-button>
-        <el-button v-if="perms.can_signed_entry && perms.menus?.contracts" @click="router.push('/signed-contracts/new')">
+        <el-button v-if="can('contract_signed_entry') && can('menu_contracts')" @click="router.push('/signed-contracts/new')">
           <el-icon><DocumentAdd /></el-icon> 录入已签
         </el-button>
-        <el-button v-if="perms.can_create_contract" type="primary" @click="router.push('/contracts/new')">
+        <el-button v-if="can('contract_create')" type="primary" @click="router.push('/contracts/new')">
           <el-icon><Plus /></el-icon> 新建合同
         </el-button>
       </div>
@@ -618,7 +619,7 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
         <div class="panel h100">
           <div class="panel-head">
             <span class="panel-title"><el-icon><Clock /></el-icon>最近更新合同</span>
-            <el-button v-if="perms.menus?.contracts" link type="primary" @click="router.push('/contracts')">
+            <el-button v-if="can('menu_contracts')" link type="primary" @click="router.push('/contracts')">
               查看全部
             </el-button>
           </div>

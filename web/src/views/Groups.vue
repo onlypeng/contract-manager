@@ -3,7 +3,8 @@ import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, ElNotification } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -30,8 +31,9 @@ const deleteOpen = ref(false);
 const deleting = ref(null);
 const migrateTo = ref("");
 
-const canManage = computed(() => session.meta?.permissions?.can_manage_groups);
-const canGroupSummary = computed(() => Boolean(session.meta?.permissions?.menus?.group_summary));
+const { can } = usePermissions();
+const canManage = computed(() => can("group_manage"));
+const canGroupSummary = computed(() => can("menu_group_summary"));
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const response = await api.get("/groups");

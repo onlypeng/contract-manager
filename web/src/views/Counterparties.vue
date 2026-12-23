@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, session, loadBootstrap } from "../api";
+import { usePermissions } from "../permissions";
 import { firstFieldError } from "../validators";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
@@ -57,7 +58,8 @@ const deleteOpen = ref(false);
 const deleting = ref(null);
 const migrateTo = ref("");
 
-const canManage = computed(() => session.meta?.permissions?.can_manage_counterparties);
+const { can } = usePermissions();
+const canManage = computed(() => can("counterparty_manage"));
 const categoryOptions = computed(() => {
   const list = session.meta?.dicts?.counterparty_category || [];
   const active = list.filter((item) => item.is_active !== false && item.is_active !== 0);

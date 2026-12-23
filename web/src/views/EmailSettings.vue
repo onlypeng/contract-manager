@@ -2,11 +2,12 @@
 import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { api, session } from "../api";
+import { api } from "../api";
+import { usePermissions } from "../permissions";
 
 const loading = ref(false);
-const perms = computed(() => session.meta?.permissions || {});
-const canManage = computed(() => Boolean(perms.value.can_manage_email));
+const { can } = usePermissions();
+const canManage = computed(() => can("email_manage"));
 const saving = ref(false);
 const testing = ref(false);
 const testRecipient = ref("");

@@ -8,6 +8,7 @@ import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 import { useTablePagingConfig } from "../tablePaging";
 import { isUnitOnlyMode } from "../pricing";
+import { usePermissions } from "../permissions";
 
 const router = useRouter();
 const route = useRoute();
@@ -63,7 +64,7 @@ const tagGroupOptions = computed(() =>
 );
 const groups = computed(() => meta.value.groups || []);
 const sorts = computed(() => meta.value.sorts || []);
-const perms = computed(() => meta.value.permissions || {});
+const { can } = usePermissions();
 
 // Source is the single dimension that distinguishes the three kinds of
 // contracts: internal (system-created), external (counterparty-stamped
@@ -375,12 +376,12 @@ function formatAmount(value) {
 
 function canSignedEdit(row) {
   return row.source === "signed" && row.status === "signed"
-    && Boolean(perms.value.can_edit_contract);
+    && can("contract_edit");
 }
 
 function canSignedArchive(row) {
   return row.source === "signed" && row.status === "signed"
-    && Boolean(perms.value.can_archive_contract);
+    && can("contract_archive");
 }
 
 async function archiveContract(row) {
@@ -594,19 +595,19 @@ watch(
   <div>
     <div class="page-heading">
       <div class="page-actions">
-        <el-button v-if="perms.can_create_contract" type="primary" @click="router.push('/contracts/new')">
+        <el-button v-if="can('contract_create')" type="primary" @click="router.push('/contracts/new')">
           <el-icon><Plus /></el-icon> 新建内部合同
         </el-button>
-        <el-button v-if="perms.can_external_contract" @click="router.push('/contracts/external/new')">
+        <el-button v-if="can('contract_external')" @click="router.push('/contracts/external/new')">
           <el-icon><Download /></el-icon> 新建外部合同
         </el-button>
-        <el-button v-if="perms.can_signed_entry" @click="router.push('/signed-contracts/new')">
+        <el-button v-if="can('contract_signed_entry')" @click="router.push('/signed-contracts/new')">
           <el-icon><DocumentChecked /></el-icon> 录入已签合同
         </el-button>
-        <el-button v-if="perms.can_import_contracts" @click="openImport">
+        <el-button v-if="can('contract_import')" @click="openImport">
           <el-icon><Upload /></el-icon> 批量导入
         </el-button>
-        <el-button v-if="perms.can_export_contracts" type="success" plain @click="exportExcel">
+        <el-button v-if="can('contract_export')" type="success" plain @click="exportExcel">
           <el-icon><Document /></el-icon> 批量导出
         </el-button>
       </div>
@@ -628,7 +629,7 @@ watch(
       <el-select v-model="filters.source" placeholder="全部来源" clearable class="filter-source" @change="onSourceChange">
         <el-option label="系统内创建" value="internal" />
         <el-option label="外部登记" value="external" />
-        <el-option v-if="perms.menus?.signed_contracts" label="已签录入" value="signed" />
+        <el-option v-if="can('menu_signed_contracts')" label="已签录入" value="signed" />
       </el-select>
 
       <el-select v-model="filters.status" placeholder="全部状态" clearable class="filter-status" @change="applyFilters">
@@ -689,7 +690,7 @@ watch(
     <div v-if="selectedRows.length" class="bulk-bar">
       <span class="bulk-count">已选 <strong>{{ selectedRows.length }}</strong> 项</span>
       <el-button
-        v-if="perms.can_archive_contract"
+        v-if="can('contract_archive')"
         size="small"
         type="success"
         plain
@@ -699,7 +700,7 @@ watch(
         <el-icon><CircleCheck /></el-icon>批量归档
       </el-button>
       <el-button
-        v-if="perms.can_edit_contract"
+        v-if="can('contract_edit')"
         size="small"
         plain
         :loading="bulkBusy"
@@ -708,7 +709,7 @@ watch(
         <el-icon><FolderOpened /></el-icon>批量设置分组
       </el-button>
       <el-button
-        v-if="perms.can_edit_contract"
+        v-if="can('contract_edit')"
         size="small"
         plain
         :loading="bulkBusy"
@@ -717,7 +718,7 @@ watch(
         <el-icon><PriceTag /></el-icon>添加标签
       </el-button>
       <el-button
-        v-if="perms.can_edit_contract"
+        v-if="can('contract_edit')"
         size="small"
         plain
         :loading="bulkBusy"
@@ -726,7 +727,7 @@ watch(
         <el-icon><PriceTag /></el-icon>移除标签
       </el-button>
       <el-button
-        v-if="perms.can_export_contracts"
+        v-if="can('contract_export')"
         size="small"
         type="success"
         plain
@@ -735,7 +736,7 @@ watch(
         <el-icon><Document /></el-icon>导出所选
       </el-button>
       <el-button
-        v-if="perms.can_delete_contract"
+        v-if="can('contract_delete')"
         size="small"
         type="danger"
         plain
