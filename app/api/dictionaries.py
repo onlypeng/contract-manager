@@ -8,7 +8,7 @@ from ._helpers import (
 
 
 @api_bp.get("/dictionaries")
-@api_login_required
+@api_permission_required("menu_dictionaries", "dict_manage")
 def list_dictionaries():
     db = get_db()
     types = db.execute(

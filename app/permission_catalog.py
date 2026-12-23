@@ -31,7 +31,8 @@ import json
 from flask import g, has_app_context
 
 from .authz import (
-    DATA_SCOPE_KEY_LEVELS, DATA_SCOPE_LEVELS, data_scope_from_keys,
+    DATA_SCOPE_KEY_LEVELS, DATA_SCOPE_LABELS, DATA_SCOPE_LEVELS,
+    data_scope_from_keys, is_admin, is_privileged,
 )
 from .org_hierarchy import department_chain_rows, department_id_by_name
 
@@ -126,6 +127,132 @@ PERMISSIONS = {
 }
 ALL_KEYS = tuple(PERMISSIONS)
 
+
+class Perm:
+    """Constants for every catalog key so business code stops using literals."""
+
+    @classmethod
+    def all(cls):
+        return set(ALL_KEYS)
+
+
+for _key_name in ALL_KEYS:
+    setattr(Perm, _key_name.upper(), _key_name)
+
+# ---- meta/bootstrap permissions payload (single source of truth) -----------
+# The legacy boolean aliases must keep their historical names because the SPA
+# consumes them directly; they are generated from the catalog rather than
+# hand-maintained so a new key cannot drift out of the bootstrap payload.
+MENU_PERMISSION_FIELDS = (
+    ("dashboard", Perm.MENU_DASHBOARD),
+    ("contracts", Perm.MENU_CONTRACTS),
+    ("signed_contracts", Perm.MENU_SIGNED_CONTRACTS),
+    ("approvals", Perm.MENU_APPROVALS),
+    ("notifications", Perm.MENU_NOTIFICATIONS),
+    ("groups", Perm.MENU_GROUPS),
+    ("group_summary", Perm.MENU_GROUP_SUMMARY),
+    ("counterparties", Perm.MENU_COUNTERPARTIES),
+    ("templates", Perm.MENU_TEMPLATES),
+    ("template_guide", Perm.MENU_TEMPLATE_GUIDE),
+    ("users", Perm.MENU_USERS),
+    ("departments", Perm.MENU_DEPARTMENTS),
+    ("positions", Perm.MENU_POSITIONS),
+    ("flows", Perm.MENU_FLOWS),
+    ("dictionaries", Perm.MENU_DICTIONARIES),
+    ("company", Perm.MENU_COMPANY),
+    ("email", Perm.MENU_EMAIL),
+    ("logs", Perm.MENU_LOGS),
+    ("contract_tags", Perm.MENU_CONTRACT_TAGS),
+    ("system_upgrade", Perm.MENU_SYSTEM_UPGRADE),
+)
+
+CAN_PERMISSION_FIELDS = (
+    ("can_manage_groups", Perm.GROUP_MANAGE),
+    ("can_manage_tags", Perm.TAG_MANAGE),
+    ("can_manage_counterparties", Perm.COUNTERPARTY_MANAGE),
+    ("can_manage_templates", Perm.TEMPLATE_MANAGE),
+    ("can_create_contract", Perm.CONTRACT_CREATE),
+    ("can_external_contract", Perm.CONTRACT_EXTERNAL),
+    ("can_signed_entry", Perm.CONTRACT_SIGNED_ENTRY),
+    ("can_import_contracts", Perm.CONTRACT_IMPORT),
+    ("can_export_contracts", Perm.CONTRACT_EXPORT),
+    ("can_edit_contract", Perm.CONTRACT_EDIT),
+    ("can_submit_contract", Perm.CONTRACT_SUBMIT),
+    ("can_sign_contract", Perm.CONTRACT_SIGN),
+    ("can_renew_contract", Perm.CONTRACT_RENEW),
+    ("can_archive_contract", Perm.CONTRACT_ARCHIVE),
+    ("can_terminate_contract", Perm.CONTRACT_TERMINATE),
+    ("can_delete_contract", Perm.CONTRACT_DELETE),
+    ("can_manage_files", Perm.CONTRACT_MANAGE_FILES),
+    ("can_grant_manager", Perm.CONTRACT_GRANT),
+    ("can_approve", Perm.CONTRACT_APPROVE),
+    ("can_manage_payments", Perm.PAYMENT_MANAGE),
+    ("can_manage_supplements", Perm.SUPPLEMENT_MANAGE),
+    ("can_manage_dicts", Perm.DICT_MANAGE),
+    ("can_manage_flows", Perm.FLOW_MANAGE),
+    ("can_manage_company", Perm.COMPANY_MANAGE),
+    ("can_manage_users", Perm.USER_MANAGE),
+    ("can_manage_departments", Perm.DEPARTMENT_MANAGE),
+    ("can_manage_positions", Perm.POSITION_MANAGE),
+    ("can_manage_email", Perm.EMAIL_MANAGE),
+    ("can_view_logs", Perm.LOGS_VIEW),
+    ("can_manage_upgrade", Perm.SYSTEM_UPGRADE),
+)
+
+# ---- shared read-access key groups used by route decorators ----------------
+# Read endpoints accept any of the related menu or action keys ("menu_x OR
+# manage_x"), so a capability grant implies the matching read endpoint while a
+# denied menu still closes it.
+CONTRACT_READ_PERMS = (
+    Perm.MENU_CONTRACTS, Perm.MENU_SIGNED_CONTRACTS, Perm.MENU_DASHBOARD,
+    Perm.MENU_GROUP_SUMMARY, Perm.MENU_CONTRACT_TAGS, Perm.MENU_APPROVALS,
+    Perm.CONTRACT_CREATE, Perm.CONTRACT_EDIT, Perm.CONTRACT_EXTERNAL,
+    Perm.CONTRACT_SIGNED_ENTRY, Perm.CONTRACT_IMPORT, Perm.CONTRACT_EXPORT,
+    Perm.CONTRACT_APPROVE, Perm.CONTRACT_SUBMIT, Perm.CONTRACT_SIGN,
+    Perm.CONTRACT_ARCHIVE, Perm.CONTRACT_TERMINATE, Perm.CONTRACT_DELETE,
+    Perm.CONTRACT_MANAGE_FILES, Perm.CONTRACT_GRANT, Perm.CONTRACT_RENEW,
+    Perm.PAYMENT_MANAGE, Perm.SUPPLEMENT_MANAGE,
+)
+COUNTERPARTY_READ_PERMS = (
+    Perm.MENU_COUNTERPARTIES, Perm.COUNTERPARTY_MANAGE,
+    Perm.CONTRACT_CREATE, Perm.CONTRACT_EDIT, Perm.CONTRACT_EXTERNAL,
+    Perm.CONTRACT_SIGNED_ENTRY, Perm.TEMPLATE_MANAGE, Perm.MENU_TEMPLATES,
+    Perm.MENU_CONTRACTS, Perm.MENU_SIGNED_CONTRACTS,
+)
+GROUP_READ_PERMS = (
+    Perm.MENU_GROUPS, Perm.GROUP_MANAGE, Perm.MENU_GROUP_SUMMARY,
+    Perm.MENU_CONTRACT_TAGS, Perm.TAG_MANAGE, Perm.MENU_CONTRACTS,
+    Perm.MENU_DASHBOARD,
+)
+TAG_READ_PERMS = (
+    Perm.MENU_CONTRACT_TAGS, Perm.TAG_MANAGE, Perm.MENU_CONTRACTS,
+    Perm.MENU_DASHBOARD, Perm.MENU_GROUP_SUMMARY,
+)
+ORG_READ_PERMS = (
+    Perm.MENU_USERS, Perm.USER_MANAGE, Perm.MENU_DEPARTMENTS,
+    Perm.DEPARTMENT_MANAGE, Perm.MENU_POSITIONS, Perm.POSITION_MANAGE,
+    Perm.MENU_FLOWS, Perm.FLOW_MANAGE,
+)
+
+
+def permissions_payload(perm_keys, user):
+    """Build the ``permissions`` object for meta/bootstrap from one key set.
+
+    Keeps every legacy ``menus.*`` / ``can_*`` alias for the SPA while adding
+    the resolved data-scope summary so the UI can display it without guessing.
+    """
+    keys = set(perm_keys or [])
+    scope = data_scope_from_keys(keys)
+    return {
+        "is_admin": is_admin(user),
+        "is_privileged": is_privileged(user),
+        "keys": sorted(keys),
+        "data_scope": scope,
+        "data_scope_label": DATA_SCOPE_LABELS.get(scope, scope),
+        "menus": {field: key in keys for field, key in MENU_PERMISSION_FIELDS},
+        **{field: key in keys for field, key in CAN_PERMISSION_FIELDS},
+    }
+
 _MENU_KEYS = {k for k in ALL_KEYS if k.startswith("menu_")}
 _LEGAL_KEYS = _MENU_KEYS - {
     "menu_users", "menu_departments", "menu_positions", "menu_flows",
@@ -169,31 +296,69 @@ ROLE_DEFAULT_PERMISSIONS = {
 }
 
 
-def normalize_rules(raw):
-    """Parse stored JSON / list rules into ``["key", "!denied", ...]``."""
+def _raw_rule_entries(raw):
+    """Yield raw rule strings from a stored JSON string / list / None."""
     if raw is None:
-        return []
+        return
     if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return
         try:
-            raw = json.loads(raw or "[]")
+            raw = json.loads(text)
         except (TypeError, ValueError):
-            return []
+            yield text
+            return
     if not isinstance(raw, list):
-        return []
-    rules = []
+        return
     for entry in raw:
         text = str(entry or "").strip()
-        if not text:
-            continue
+        if text:
+            yield text
+
+
+def normalize_rules(raw):
+    """Parse stored JSON / list rules into ``["key", "!denied", ...]``."""
+    rules = []
+    for text in _raw_rule_entries(raw):
         key = text[1:] if text.startswith("!") else text
         if key in PERMISSIONS and text not in rules:
             rules.append(text)
     return rules
 
 
+def rule_validation_errors(raw):
+    """Return human-readable errors for unknown permission keys in rules.
+
+    Unknown keys were previously dropped silently by ``normalize_rules`` which
+    made typos in department / position / user rules invisible. Write endpoints
+    now reject them with 422 instead.
+    """
+    errors = []
+    for text in _raw_rule_entries(raw):
+        key = text[1:] if text.startswith("!") else text
+        if key not in PERMISSIONS and f"未知权限标识「{key}」。" not in errors:
+            errors.append(f"未知权限标识「{key}」。")
+    return errors
+
+
 def serialize_rules(raw):
     """Normalise a submitted rule list into a compact JSON string."""
     return json.dumps(normalize_rules(raw), ensure_ascii=False)
+
+
+def invalidate_permission_cache(user_id=None):
+    """Drop the request-scoped resolved-key cache after rule mutations."""
+    if not has_app_context():
+        return
+    if user_id is None:
+        for attr in list(vars(g)):
+            if attr.startswith("_perm_keys_"):
+                delattr(g, attr)
+        return
+    attr = f"_perm_keys_{user_id}"
+    if hasattr(g, attr):
+        delattr(g, attr)
 
 
 def apply_rules(base_keys, raw_rules):

@@ -4,12 +4,15 @@ from datetime import date, timedelta
 from ..contracts import STATUS_LABELS, contract_tag_map, tag_renewal_state
 from ..db import get_db
 from ..dictionaries import dict_label
-from ..permissions import visible_contract_where
-from ._helpers import api_bp, api_login_required, as_list, ok, resolve_user
+from ..permissions import contract_data_scope, visible_contract_where
+from ._helpers import (
+    api_bp, api_login_required, api_permission_required, as_list, ok,
+    resolve_user,
+)
 
 
 @api_bp.get("/dashboard")
-@api_login_required
+@api_permission_required("menu_dashboard")
 def dashboard():
     db = get_db()
     user = resolve_user()
@@ -161,13 +164,13 @@ def dashboard():
         "pending_sealed": as_list(pending_sealed),
         "today": today.isoformat(),
         "soon": soon.isoformat(),
-        "scope_label": "全部合同" if user["role"] in ("admin", "legal")
+        "scope_label": "全部合同" if contract_data_scope(user) == "all"
         else "本人 / 本部门 / 待我审批 / 授权管理",
     })
 
 
 @api_bp.get("/dashboard/stats")
-@api_login_required
+@api_permission_required("menu_dashboard")
 def dashboard_stats():
     """Aggregates for the workbench charts, scoped to the caller's contracts."""
     db = get_db()

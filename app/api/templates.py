@@ -372,7 +372,7 @@ def _discover_fields(template):
 
 
 @api_bp.get("/templates/<int:template_id>/fields")
-@api_login_required
+@api_permission_required(*_TEMPLATE_ACCESS_PERMS)
 def template_fields(template_id):
     """Discover fillable fields in any supported template format.
 
@@ -465,7 +465,7 @@ def set_template_required_fields(template_id):
 
 
 @api_bp.post("/templates/<int:template_id>/render")
-@api_login_required
+@api_permission_required(*_TEMPLATE_ACCESS_PERMS)
 def render_template(template_id):
     """Render a print-ready HTML preview of a filled template (any format)."""
     denied = _template_access_error()
@@ -490,7 +490,7 @@ def render_template(template_id):
 
 
 @api_bp.post("/templates/<int:template_id>/render/docx")
-@api_login_required
+@api_permission_required(*_TEMPLATE_ACCESS_PERMS)
 def render_template_docx(template_id):
     """Download the template with values filled in, as DOCX (any format).
 
@@ -535,7 +535,7 @@ def render_template_docx(template_id):
 
 
 @api_bp.post("/templates/<int:template_id>/render/pdf")
-@api_login_required
+@api_permission_required(*_TEMPLATE_ACCESS_PERMS)
 def render_template_pdf(template_id):
     """Preview the filled contract body as a PDF, without archiving it.
 
@@ -588,7 +588,7 @@ def render_template_pdf(template_id):
 
 
 @api_bp.post("/templates/<int:template_id>/print/html")
-@api_login_required
+@api_permission_required(*_TEMPLATE_ACCESS_PERMS)
 def print_template_html(template_id):
     """Build a print-ready HTML page containing the WPS-rendered contract.
 
@@ -743,7 +743,7 @@ def _builtin_source_pdf(template, data, ext):
 
 
 @api_bp.post("/templates/<int:template_id>/preview-source/pdf")
-@api_login_required
+@api_permission_required(*_TEMPLATE_ACCESS_PERMS)
 def preview_template_source_pdf(template_id):
     """Render the ORIGINAL template file to PDF with a real layout engine.
 

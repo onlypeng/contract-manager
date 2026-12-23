@@ -1,7 +1,7 @@
 """Contract tag master CRUD (independent from 数据字典 and 分组)."""
 from ..db import get_db
 from ..master_links import reference_counts
-from ..permission_catalog import user_permission_keys
+from ..permission_catalog import TAG_READ_PERMS, user_permission_keys
 from ..permissions import visible_contract_where
 from ..tags import tag_choices, tag_group_options
 from ..utils import log_action, now_str
@@ -46,7 +46,7 @@ def _validate_payload(db, payload, tag_id=None):
 
 
 @api_bp.get("/tags")
-@api_login_required
+@api_permission_required(*TAG_READ_PERMS)
 def list_tags():
     db = get_db()
     user = resolve_user()
@@ -120,7 +120,7 @@ def create_tag():
 
 
 @api_bp.get("/tags/<int:tag_id>")
-@api_login_required
+@api_permission_required(*TAG_READ_PERMS)
 def tag_detail(tag_id):
     db = get_db()
     row = db.execute(
@@ -386,7 +386,7 @@ def delete_tag(tag_id):
 
 
 @api_bp.get("/tags/options")
-@api_login_required
+@api_permission_required(*TAG_READ_PERMS)
 def tag_options_api():
     db = get_db()
     return ok([

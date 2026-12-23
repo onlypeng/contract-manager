@@ -2,7 +2,10 @@
 from ..authz import POSITION_SCOPE_LABELS, normalize_position_scope
 from ..db import get_db
 from ..org_hierarchy import department_ancestor_ids
-from ..permission_catalog import forbidden_rule_keys, normalize_rules, serialize_rules
+from ..permission_catalog import (
+    ORG_READ_PERMS, forbidden_rule_keys, invalidate_permission_cache,
+    normalize_rules, rule_validation_errors, serialize_rules,
+)
 from ..utils import log_action, now_str
 from ._helpers import (
     api_bp, api_login_required, api_permission_required, as_list, body, fail,
@@ -59,11 +62,12 @@ def _validate(db, payload, position_id=None):
         "SELECT 1 FROM position WHERE code = ? AND id IS NOT ?", (code, position_id)
     ).fetchone():
         errors.append("岗位编码已存在，请换一个编码。")
+    errors.extend(rule_validation_errors(payload.get("permissions")))
     return errors, name, code, department_id, scope
 
 
 @api_bp.get("/positions")
-@api_login_required
+@api_permission_required(*ORG_READ_PERMS)
 def list_positions():
     db = get_db()
     user = resolve_user()
@@ -121,6 +125,7 @@ def create_position():
         ),
     )
     db.commit()
+    invalidate_permission_cache()
     log_action("position", "create", object_id=cursor.lastrowid,
                detail=f"新建岗位 {name}")
     return ok({"id": cursor.lastrowid}, message=f"岗位「{name}」已创建。")
@@ -182,6 +187,7 @@ def update_position(position_id):
         ),
     )
     db.commit()
+    invalidate_permission_cache()
     log_action("position", "update", object_id=position_id,
                detail=f"编辑岗位 {position['name']} → {name}")
     return ok({"id": position_id}, message="岗位已更新。")
@@ -206,6 +212,7 @@ def toggle_position(position_id):
         (new_value, now_str(), position_id),
     )
     db.commit()
+    invalidate_permission_cache()
     log_action("position", "toggle", object_id=position_id,
                detail=f"岗位 {position['name']} 设为{'启用' if new_value else '停用'}")
     return ok({"is_active": bool(new_value)},
@@ -246,6 +253,7 @@ def delete_position(position_id):
         )
     db.execute("DELETE FROM position WHERE id = ?", (position_id,))
     db.commit()
+    invalidate_permission_cache()
     log_action("position", "delete", object_id=position_id,
                detail=f"删除岗位 {position['name']}"
                       + (f"，同时移除 {grants} 条合同授权" if grants else ""))

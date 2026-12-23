@@ -41,12 +41,14 @@ from ..templates import read_required_fields
 from ..notifications import (
     clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids,
 )
-from ..permission_catalog import has_permission, user_permission_keys
-from ..permissions import (
-    can_delete_contract, can_edit_contract, can_manage_contract_files,
-    can_operate_contract, can_view_contract, contract_manager_flags,
-    visible_contract_where,
+from ..permission_catalog import (
+    CONTRACT_READ_PERMS, has_permission, user_permission_keys,
 )
+from ..permissions import (
+    can_delete_contract, can_grant_managers, can_operate_contract,
+    can_view_contract, contract_capabilities, visible_contract_where,
+)
+from ..authz import is_privileged
 from ..utils import (
     allowed_file, generate_contract_no, log_action, now_str, parse_amount,
     parse_form_date, validate_date_order,
@@ -460,7 +462,7 @@ def _validate_department(db, raw_department, user, errors, current=None):
     if row is None:
         errors.append("请选择有效的启用部门。")
         return None
-    if (user is not None and user["role"] not in ("admin", "legal")
+    if (user is not None and not is_privileged(user)
             and raw != (user["department"] or "")):
         errors.append("只能选择本人所在部门。")
         return None
@@ -532,7 +534,7 @@ def _validate_filter_args():
 
 
 @api_bp.get("/contracts")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def list_contracts():
     filter_errors = _validate_filter_args()
     if filter_errors:
@@ -575,7 +577,7 @@ def list_contracts():
 
 
 @api_bp.get("/contracts/<int:contract_id>")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def contract_detail(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -661,11 +663,6 @@ def contract_detail(contract_id):
         except ValueError:
             pass
 
-    privileged = user["role"] in ("admin", "legal")
-    editable = contract["status"] not in ("archived", "terminated")
-    can_manage = contract_manager_flags(user, contract)["view"]
-    can_operate = can_operate_contract(user, contract)
-
     notify_recipients = []
     if instance is not None:
         saved_ids, saved_emails, saved_message = read_recipient_selection(instance)
@@ -718,11 +715,6 @@ def contract_detail(contract_id):
         item.pop("file_hash", None)
         file_items.append(item)
 
-    perm_keys = user_permission_keys(db, user)
-
-    def can(key):
-        return key in perm_keys
-
     tag_entries = contract_tag_map(db, [contract_id]).get(contract_id, [])
 
     return ok({
@@ -764,25 +756,7 @@ def contract_detail(contract_id):
             "FROM user u WHERE u.is_active = 1 ORDER BY u.display_name"
         ).fetchall()),
         "has_sealed": has_current_sealed_scan(contract_id),
-        "permissions": {
-            "editable": editable,
-            "privileged": privileged,
-            "can_manage": can_manage,
-            "can_edit": can_edit_contract(user, contract),
-            "can_grant": ((privileged or contract["owner_id"] == user["id"])
-                          and editable and can("contract_grant")),
-            "can_write_files": (editable and can_manage_contract_files(db, user, contract)),
-            "can_submit": (contract["status"] == "draft"
-                           and can_operate and can("contract_submit")),
-            "can_sign": (contract["status"] == "approved"
-                         and can_operate and can("contract_sign")),
-            "can_archive": (contract["status"] == "signed"
-                            and can_operate and can("contract_archive")),
-            "can_renew": (contract["status"] in ("approved", "signed", "archived")
-                          and can_operate and can("contract_renew")),
-            "can_terminate": (editable and privileged and can("contract_terminate")),
-            "can_delete": can_delete_contract(user, contract),
-        },
+        "permissions": contract_capabilities(user, contract),
     })
 
 
@@ -1083,7 +1057,7 @@ def batch_import_contracts():
 
 
 @api_bp.put("/contracts/<int:contract_id>")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def update_contract(contract_id):
     contract, error = load_contract(contract_id, action="edit")
     if error:
@@ -1451,7 +1425,8 @@ def create_signed_contract():
 
 
 @api_bp.get("/contracts/signed/summary")
-@api_login_required
+@api_permission_required("menu_signed_contracts", "menu_contracts",
+                         "contract_signed_entry")
 def signed_contracts_summary():
     """Headline numbers for the signed-contract management page."""
     user = resolve_user()
@@ -1511,7 +1486,7 @@ def _start_approval(db, contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/submit")
-@api_login_required
+@api_permission_required("contract_submit")
 def submit_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -1538,7 +1513,7 @@ def submit_contract(contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/sign")
-@api_login_required
+@api_permission_required("contract_sign")
 def sign_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -1632,7 +1607,7 @@ def terminate_contract(contract_id):
 
 
 @api_bp.delete("/contracts/<int:contract_id>")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def delete_contract(contract_id):
     """Soft-delete a contract (admin or a manager granted delete); keep files/logs."""
     user = resolve_user()
@@ -1722,9 +1697,9 @@ def _manager_access_error(db, user, contract):
         return fail("合同不存在。", 404)
     if not can_view_contract(user, contract):
         return fail("你没有权限访问这份合同。", 403)
-    if "contract_grant" not in user_permission_keys(db, user):
-        return fail("你没有修改管理人的权限。", 403)
-    if not can_operate_contract(user, contract):
+    # Only the owner or a privileged role may grant rights; managers cannot
+    # delegate their contract-level capabilities to others.
+    if not can_grant_managers(user, contract):
         return fail("你没有权限修改管理人。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("合同已归档或终止，不能修改管理人。", 409)
@@ -1751,7 +1726,7 @@ def _manager_row_label(db, row):
 
 
 @api_bp.post("/contracts/<int:contract_id>/managers")
-@api_login_required
+@api_permission_required("contract_grant")
 def add_manager(contract_id):
     db = get_db()
     user = resolve_user()
@@ -1901,7 +1876,7 @@ def add_manager(contract_id):
 
 
 @api_bp.put("/contracts/<int:contract_id>/managers/<int:manager_id>")
-@api_login_required
+@api_permission_required("contract_grant")
 def update_manager(contract_id, manager_id):
     db = get_db()
     user = resolve_user()
@@ -1946,7 +1921,7 @@ def update_manager(contract_id, manager_id):
 
 
 @api_bp.delete("/contracts/<int:contract_id>/managers/row/<int:manager_id>")
-@api_login_required
+@api_permission_required("contract_grant")
 def remove_manager_row(contract_id, manager_id):
     db = get_db()
     user = resolve_user()
@@ -1972,7 +1947,7 @@ def remove_manager_row(contract_id, manager_id):
 
 
 @api_bp.delete("/contracts/<int:contract_id>/managers/<int:user_id>")
-@api_login_required
+@api_permission_required("contract_grant")
 def remove_manager(contract_id, user_id):
     db = get_db()
     user = resolve_user()
@@ -2012,7 +1987,7 @@ BULK_LIMIT = 200
 
 
 @api_bp.post("/contracts/bulk")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def bulk_operate_contracts():
     """Apply one common action to many selected ledger rows.
 
@@ -2199,7 +2174,8 @@ def bulk_operate_contracts():
 # Group summary + export
 # ---------------------------------------------------------------------------
 @api_bp.get("/contracts/group-summary")
-@api_login_required
+@api_permission_required("menu_group_summary", "group_manage",
+                         "menu_contracts", "menu_dashboard")
 def group_summary():
     from ..permissions import visible_contract_where
 
@@ -2254,7 +2230,8 @@ def group_summary():
 
 
 @api_bp.get("/contracts/tag-summary")
-@api_login_required
+@api_permission_required("menu_contract_tags", "tag_manage",
+                         "menu_contracts", "menu_dashboard")
 def tag_summary():
     """Per-tag summary of visible contracts (mirrors group_summary).
 

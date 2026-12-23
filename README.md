@@ -60,7 +60,8 @@ docker compose -f docker-compose.prod.yml up -d
 - **历史版本还原与数据丢失判断**：升级历史每条记录提供「还原到 <版本>」按钮（当前记录会还原到升级前版本）。还原任务为异步后台任务并显示还原进度（校验目标版本 → 备份当前数据库 → 恢复该版本对应的数据库备份 → 切换版本 → 重启服务），完成后强制刷新。系统按「离开目标版本时的升级前备份」定位与目标版本兼容的数据库备份，并与当前数据库指纹比对：如备份后新增/修改了业务数据，确认弹窗会以红色标题提示「还原将丢失数据」并说明将恢复备份、丢失变更；若仅发生升级迁移且无后续业务数据改动则提示不会丢失业务数据；还原前始终先备份当前数据库（`pre-restore-*.db`）以便手工找回，还原动作同样写入操作日志与历史记录（方式=还原）。
 - **计价方式扩展为六种 + 合同管理人部门/细粒度授权 + 台账多选批量操作（v2.27.0）**：计价方式在原付款类三种之外新增收款类三种，统一命名为「付款 / 付款按量 / 付款+付款按量 / 收款 / 收款按量 / 收款+收款按量」；合同管理人既可授权给具体用户，也可授权给整个部门（该部门全体成员生效），并按「查看 / 修改 / 管理文件 / 删除」分别控制权限，修改权限后可随时调整或移除；合同台账支持行多选，选中后出现批量操作栏（批量归档、批量设置分组、批量添加/移除标签、导出所选、批量删除），逐份按单条权限校验并汇总成功/失败明细。
 - **统一授权架构：用户 / 部门 / 职位三类授权对象，职位三种归属，固定金额可为 0（v2.28.0）**：新增 `app/authz.py` 作为「授权对象 + 职位归属 + 合同授权匹配」的唯一事实源——合同管理人授权对象支持**具体用户 / 整个部门（含下级部门）/ 职位（全体任职者）**，均按「查看 / 修改 / 管理文件 / 删除」粒度控制；职位归属分为**部门通用**（所有部门可担任）、**部门独有**（所属部门及下级部门可担任）、**独立于部门**（不归属部门体系，任意部门可担任，如系统管理员），用户选岗、职位管理与后端校验统一按归属类型判断；固定金额模式（付款 / 收款）及混合模式的金额允许填写 0（空值仍必填），处理费明细与统计口径不变。
-- **功能权限与数据范围分离（v2.29.0）**：权限目录新增「数据范围」组（`data_scope_all` 查看全部部门合同 / `data_scope_department_tree` 查看本部门及下级部门合同 / `data_scope_department` 查看本部门合同），与菜单、按钮等功能权限分离；默认角色基线为 admin/legal → 全部部门、business/viewer → 本部门、approver → 仅审批与本人/被授权合同。**部门通用 / 部门独有职位受所在部门数据范围掣肘**：其规则不能突破「角色 + 部门层」确定的数据范围上限（例如各部门「部长」职位授予 `data_scope_all` 仍只能看到本部门合同，权限预览会标记 `position_restricted`）；跨部门查看需将 `data_scope_all` 授予对应部门（如**法律部/法务部**的部门规则，部门成员及其部长即可查看全部部门合同）、授予**独立于部门**的职位（如集团法务总监），或作为个人特例授予；部门规则还可授予本部门及下级部门范围或禁止默认部门范围（降为仅本人/被授权合同）。
+- **权限系统架构重构（v2.30.0）**：权限系统整理为“单一事实源 + 统一决策 + 声明式鉴权”——`permission_catalog.py` 新增 `Perm` 权限常量、meta/bootstrap 权限载荷全部由目录自动生成（保留旧 `menus.*`/`can_*` 别名并新增 `data_scope` / `data_scope_label`）；部门/岗位/用户规则写入遇到未知权限键返回 422 不再静默丢弃；所有 `/api` 路由必须显式声明 `@api_permission_required`、`@allow_ticket`、`@public` 或登录白名单；`permissions.py` 统一 `contract_capabilities`（详情与接口共用能力矩阵）与 `can_grant_managers`（仅发起人/特权角色 + `contract_grant`，**禁止管理人转授权**）；去除 `legal` 可见性硬编码，全量可见由 `data_scope_all` 键表达，个人规则 `!data_scope_all` 可真正收回；数据范围匹配改为 `department_id` 优先、部门名称仅作旧数据回退，SQL 与单对象判断共用同一份范围解析；删除全部未注册的旧版 Jinja 蓝图路由死代码。
+- **功能权限与数据范围分离（v2.30.0）**：权限目录新增「数据范围」组（`data_scope_all` 查看全部部门合同 / `data_scope_department_tree` 查看本部门及下级部门合同 / `data_scope_department` 查看本部门合同），与菜单、按钮等功能权限分离；默认角色基线为 admin/legal → 全部部门、business/viewer → 本部门、approver → 仅审批与本人/被授权合同。**部门通用 / 部门独有职位受所在部门数据范围掣肘**：其规则不能突破「角色 + 部门层」确定的数据范围上限（例如各部门「部长」职位授予 `data_scope_all` 仍只能看到本部门合同，权限预览会标记 `position_restricted`）；跨部门查看需将 `data_scope_all` 授予对应部门（如**法律部/法务部**的部门规则，部门成员及其部长即可查看全部部门合同）、授予**独立于部门**的职位（如集团法务总监），或作为个人特例授予；部门规则还可授予本部门及下级部门范围或禁止默认部门范围（降为仅本人/被授权合同）。
 
 **数据字典 · 系统配置**
 
@@ -79,9 +80,9 @@ docker compose -f docker-compose.prod.yml up -d
 
 **版本号、GitHub Releases 与镜像命名**
 
-- 程序版本号定义在根目录 `VERSION`（当前 `2.29.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.29.0`）、「系统升级」页面及 `/api/meta/version` 接口。
-- 推送 `v*` 标签（例如 `git tag v2.29.0 && git push origin v2.29.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
-- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.29.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.29.0` 固定版本。
+- 程序版本号定义在根目录 `VERSION`（当前 `2.30.0`），并出现在登录页、侧栏页脚（`轻量合同管理系统 v2.30.0`）、「系统升级」页面及 `/api/meta/version` 接口。
+- 推送 `v*` 标签（例如 `git tag v2.30.0 && git push origin v2.30.0`）会触发 `.github/workflows/release.yml`：自动构建前端并执行 `python scripts/build_release.py`，把 `dist/contract-manager-release-<版本>.zip` 上传到 GitHub Releases，可直接下载后在「系统升级」页面上传。
+- Docker 镜像同样带版本：GHCR 会额外推送 `ghcr.io/onlypeng/contract-manager:<版本>`（如 `:2.30.0`）标签，镜像内写入 `org.opencontainers.image.version` 标签；生产可在 `.env` 中设置 `IMAGE_TAG=2.30.0` 固定版本。
 - 本地构建镜像可执行 `python scripts/build_image.py`，生成的镜像名为 `contract-manager_<版本>`（同时打上 `contract-manager:<版本>` 别名）；加 `--save` 会同时导出 `dist/contract-manager_<版本>.tar`。
 
 镜像采用多阶段构建：前端在 `node:20-slim` 中打包后只复制 `web/dist`；运行层基于 `python:3.12-slim-bookworm`，使用无界面版 LibreOffice（`libreoffice-writer-nogui`）、精简中文字体（文泉驿正黑）并清理 apt/文档缓存，避免把完整桌面套件和 Noto CJK 全字库打进镜像。如部署环境已配置 Gotenberg、不需要镜像内置 LibreOffice，可构建更小的 lite 版：

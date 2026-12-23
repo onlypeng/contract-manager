@@ -3,7 +3,8 @@ from ..db import get_db
 from ..notifications import notify_count, todo_unread_count
 from ..utils import now_str
 from ._helpers import (
-    api_bp, api_login_required, arg, arg_int, as_list, fail, ok, resolve_user,
+    api_bp, api_permission_required, arg, arg_int, as_list, fail, ok,
+    resolve_user,
 )
 
 LIMIT = 200
@@ -11,7 +12,7 @@ VALID_TYPES = {"approval_todo", "approval_completed"}
 
 
 @api_bp.get("/notifications")
-@api_login_required
+@api_permission_required("menu_notifications")
 def list_notifications():
     db = get_db()
     user = resolve_user()
@@ -44,7 +45,7 @@ def list_notifications():
 
 
 @api_bp.get("/notifications/unread-count")
-@api_login_required
+@api_permission_required("menu_notifications")
 def unread_count():
     db = get_db()
     user_id = resolve_user()["id"]
@@ -55,7 +56,7 @@ def unread_count():
 
 
 @api_bp.post("/notifications/<int:notification_id>/read")
-@api_login_required
+@api_permission_required("menu_notifications")
 def mark_read(notification_id):
     db = get_db()
     user = resolve_user()
@@ -77,7 +78,7 @@ def mark_read(notification_id):
 
 
 @api_bp.post("/notifications/read-all")
-@api_login_required
+@api_permission_required("menu_notifications")
 def mark_all_read():
     db = get_db()
     user = resolve_user()

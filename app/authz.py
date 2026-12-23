@@ -44,6 +44,26 @@ MANAGER_FLAG_LABELS = (
     ("delete", "删除"),
 )
 
+# 角色只作为权限基线；这两个角色在合同级能力上保留“特权”兜底。
+# 数据可见范围不再按角色硬编码（由 data_scope_* 权限键表达），以便个人
+# 规则 / 部门规则可以显式收回。
+PRIVILEGED_ROLES = ("admin", "legal")
+
+
+def is_privileged(user):
+    """Whether the user holds a built-in privileged role (admin / legal)."""
+    if user is None:
+        return False
+    keys = user.keys() if hasattr(user, "keys") else []
+    return "role" in keys and user["role"] in PRIVILEGED_ROLES
+
+
+def is_admin(user):
+    if user is None:
+        return False
+    keys = user.keys() if hasattr(user, "keys") else []
+    return "role" in keys and user["role"] == "admin"
+
 # ---- 数据范围（可查看的合同范围）-------------------------------------------
 # 功能权限（菜单 / 按钮）与数据范围分离：职位规则只决定“能不能做”，
 # 数据范围决定“能看哪些合同”。三者按包含关系递增，取已授予的最高层级：

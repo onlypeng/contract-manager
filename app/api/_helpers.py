@@ -222,6 +222,16 @@ def resolve_user():
     return user
 
 
+def public(view):
+    """Explicitly mark a route as public (no login, no permission key)."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        return view(*args, **kwargs)
+
+    wrapped._api_access = "public"
+    return wrapped
+
+
 def api_login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -229,6 +239,8 @@ def api_login_required(view):
             return fail("登录状态已失效，请重新登录。", 401)
         return view(*args, **kwargs)
 
+    # Explicit access marker used by the route-coverage audit test.
+    wrapped._api_access = "login"
     return wrapped
 
 
@@ -252,6 +264,7 @@ def allow_ticket(scope, resource_builder=None):
                 g._api_user_id = ticket_user["id"]
             return view(*args, **kwargs)
 
+        wrapped._api_access = "ticket"
         return wrapped
 
     return decorator
@@ -267,6 +280,7 @@ def api_role_required(*roles):
                 return fail("你没有权限执行该操作。", 403)
             return view(*args, **kwargs)
 
+        wrapped._api_access = "role"
         return wrapped
 
     return decorator
@@ -277,8 +291,15 @@ def api_permission_required(*keys):
 
     Permissions are resolved from role defaults plus department / position
     rules (see ``app.permission_catalog``), so menu and button grants also
-    enforce the matching backend endpoints.
+    enforce the matching backend endpoints. Unknown keys fail fast at import
+    time so a typo can never silently disable a check.
     """
+    from ..permission_catalog import PERMISSIONS
+
+    unknown = [key for key in keys if key not in PERMISSIONS]
+    if not keys or unknown:
+        raise ValueError(f"api_permission_required: invalid keys {unknown or keys}")
+
     def decorator(view):
         @wraps(view)
         @api_login_required
@@ -291,6 +312,8 @@ def api_permission_required(*keys):
                 return fail("你没有权限执行该操作。", 403)
             return view(*args, **kwargs)
 
+        wrapped._api_access = "perm"
+        wrapped._api_permission_keys = tuple(keys)
         return wrapped
 
     return decorator

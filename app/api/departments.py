@@ -3,7 +3,9 @@ from ..db import get_db
 from ..departments import _descendant_ids, _references, department_choices
 from ..org_hierarchy import department_ancestor_ids
 from ..permission_catalog import (
-    forbidden_rule_keys, normalize_rules, serialize_rules, user_permission_keys,
+    ORG_READ_PERMS, forbidden_rule_keys, invalidate_permission_cache,
+    normalize_rules, rule_validation_errors, serialize_rules,
+    user_permission_keys,
 )
 from ..utils import log_action, now_str
 from ._helpers import (
@@ -83,7 +85,7 @@ def _validate(db, form, department_id=None):
 
 
 @api_bp.get("/departments")
-@api_login_required
+@api_permission_required(*ORG_READ_PERMS)
 def list_departments():
     db = get_db()
     rows = db.execute(
@@ -160,11 +162,13 @@ def department_detail(department_id):
 def create_department():
     db = get_db()
     caller = resolve_user()
-    form = _form(body())
+    payload = body()
+    form = _form(payload)
     errors = _validate(db, form)
+    errors.extend(rule_validation_errors(payload.get("permissions")))
     if errors:
         return fail("提交的信息有误。", 422, errors)
-    payload_rules = body().get("permissions")
+    payload_rules = payload.get("permissions")
     forbidden = forbidden_rule_keys(db, caller, payload_rules)
     if forbidden:
         return fail(
@@ -189,6 +193,7 @@ def create_department():
          form["sort_order"], now, now),
     )
     db.commit()
+    invalidate_permission_cache()
     log_action("department", "create", object_id=cursor.lastrowid,
                detail=f"新建部门 {form['name']}")
     return ok({"id": cursor.lastrowid}, message=f"部门「{form['name']}」已创建。")
@@ -208,6 +213,7 @@ def update_department(department_id):
     payload = body()
     form = _form(payload)
     errors = _validate(db, form, department_id)
+    errors.extend(rule_validation_errors(payload.get("permissions")))
     if errors:
         return fail("提交的信息有误。", 422, errors)
     forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
@@ -256,6 +262,7 @@ def update_department(department_id):
          form["sort_order"], now_str(), department_id),
     )
     db.commit()
+    invalidate_permission_cache()
     detail = f"编辑部门 {dept['name']} → {form['name']}"
     if synced:
         detail += f"，同步 {synced} 条名称"
@@ -282,6 +289,7 @@ def toggle_department(department_id):
         (new_value, now_str(), department_id),
     )
     db.commit()
+    invalidate_permission_cache()
     log_action("department", "toggle", object_id=department_id,
                detail=f"部门 {dept['name']} 设为{'启用' if new_value else '停用'}")
     return ok({"is_active": bool(new_value)},
@@ -368,6 +376,7 @@ def delete_department(department_id):
         )
     db.execute("DELETE FROM department WHERE id = ?", (department_id,))
     db.commit()
+    invalidate_permission_cache()
     log_action("department", "delete", object_id=department_id,
                detail=f"删除部门 {dept['name']}"
                       + (f"，迁移到 {target_name or '未分配'}" if total else ""))

@@ -9,11 +9,11 @@ from ..files import (
     _type_clause, attachment_limits, contract_file_limits, save_contract_file,
     storage_size, validate_contract_upload,
 )
-from ..permission_catalog import has_permission
+from ..permission_catalog import CONTRACT_READ_PERMS, has_permission
 from ..permissions import can_manage_contract_files, can_view_contract
 from ..utils import log_action, now_str, safe_upload_path
 from ._helpers import (
-    allow_ticket, api_bp, api_login_required, body, fail, ok, resolve_user,
+    allow_ticket, api_bp, api_permission_required, body, fail, ok, resolve_user,
 )
 
 
@@ -44,7 +44,7 @@ def _can_write_contract_files(db, user, contract):
 
 
 @api_bp.post("/contracts/<int:contract_id>/files")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def upload_file(contract_id):
     db = get_db()
     user = resolve_user()
@@ -252,7 +252,7 @@ def view_file(contract_id, file_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/files/<int:file_id>/set-current")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def set_current(contract_id, file_id):
     db = get_db()
     user = resolve_user()
@@ -287,7 +287,7 @@ def set_current(contract_id, file_id):
 
 
 @api_bp.delete("/contracts/<int:contract_id>/files/<int:file_id>")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def delete_file(contract_id, file_id):
     db = get_db()
     user = resolve_user()
@@ -322,7 +322,7 @@ def delete_file(contract_id, file_id):
 # Contract body versions
 # ---------------------------------------------------------------------------
 @api_bp.get("/contracts/<int:contract_id>/body-versions")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def body_versions(contract_id):
     """List archived body drafts (auto-generated PDFs) oldest first.
 

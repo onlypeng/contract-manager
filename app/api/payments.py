@@ -13,10 +13,11 @@ from ..payments import (
     decorate_payment,
     summarize,
 )
+from ..permission_catalog import CONTRACT_READ_PERMS
 from ..utils import log_action, now_str, parse_amount, parse_form_date
 from ._helpers import (
     api_bp,
-    api_login_required,
+    api_permission_required,
     body,
     fail,
     load_contract,
@@ -95,7 +96,7 @@ def _load_payment(payment_id):
 # Read
 # ---------------------------------------------------------------------------
 @api_bp.get("/contracts/<int:contract_id>/payments")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def list_contract_payments(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -132,7 +133,7 @@ def list_contract_payments(contract_id):
 # Create / update / delete
 # ---------------------------------------------------------------------------
 @api_bp.post("/contracts/<int:contract_id>/payments")
-@api_login_required
+@api_permission_required("payment_manage")
 def create_contract_payment(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -173,7 +174,7 @@ def create_contract_payment(contract_id):
 
 
 @api_bp.put("/payments/<int:payment_id>")
-@api_login_required
+@api_permission_required("payment_manage")
 def update_contract_payment(payment_id):
     payment, contract, error = _load_payment(payment_id)
     if error:
@@ -209,7 +210,7 @@ def update_contract_payment(payment_id):
 
 
 @api_bp.delete("/payments/<int:payment_id>")
-@api_login_required
+@api_permission_required("payment_manage")
 def delete_contract_payment(payment_id):
     payment, contract, error = _load_payment(payment_id)
     if error:
@@ -230,7 +231,7 @@ def delete_contract_payment(payment_id):
 # Settle / reset
 # ---------------------------------------------------------------------------
 @api_bp.post("/payments/<int:payment_id>/settle")
-@api_login_required
+@api_permission_required("payment_manage")
 def settle_contract_payment(payment_id):
     payment, contract, error = _load_payment(payment_id)
     if error:
@@ -284,7 +285,7 @@ def settle_contract_payment(payment_id):
 
 
 @api_bp.post("/payments/<int:payment_id>/reset")
-@api_login_required
+@api_permission_required("payment_manage")
 def reset_contract_payment(payment_id):
     payment, contract, error = _load_payment(payment_id)
     if error:

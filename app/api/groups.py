@@ -1,7 +1,7 @@
 """Contract groups (project / business line / customer group)."""
 from ..db import get_db
 from ..groups import MANAGERS, active_group_names, group_choices
-from ..permission_catalog import user_permission_keys
+from ..permission_catalog import GROUP_READ_PERMS, user_permission_keys
 from ..permissions import visible_contract_where
 from ..utils import log_action, now_str
 from ._helpers import (
@@ -11,7 +11,7 @@ from ._helpers import (
 
 
 @api_bp.get("/groups")
-@api_login_required
+@api_permission_required(*GROUP_READ_PERMS)
 def list_groups():
     db = get_db()
     user = resolve_user()
@@ -391,7 +391,7 @@ def delete_group(group_id):
 
 
 @api_bp.get("/groups/options")
-@api_login_required
+@api_permission_required(*GROUP_READ_PERMS)
 def group_options():
     db = get_db()
     return ok([

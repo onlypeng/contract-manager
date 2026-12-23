@@ -4,8 +4,9 @@ from functools import wraps
 from flask import abort, flash, g, redirect, request, session, url_for
 
 from .authz import (
-    data_scope_from_keys, flatten_grant_flags, matching_manager_grants,
-    user_department_id, user_department_scope_ids, user_position_id,
+    data_scope_from_keys, flatten_grant_flags, is_admin, is_privileged,
+    matching_manager_grants, user_department_id, user_department_scope_ids,
+    user_position_id,
 )
 from .db import get_db
 from .permission_catalog import has_permission, user_permission_keys
@@ -81,7 +82,7 @@ def contract_manager_flags(user, contract):
     keys = contract.keys() if hasattr(contract, "keys") else contract
     if "deleted_at" in keys and contract["deleted_at"]:
         return flags
-    if user["role"] in ("admin", "legal") or contract["owner_id"] == user["id"]:
+    if is_privileged(user) or contract["owner_id"] == user["id"]:
         flags.update(view=True, edit=True, files=True)
         return flags
     return _explicit_manager_flags(user, contract)
@@ -109,7 +110,7 @@ def can_operate_contract(user, contract):
     """
     if user is None or contract is None:
         return False
-    if user["role"] in ("admin", "legal"):
+    if is_privileged(user):
         return True
     if contract["owner_id"] == user["id"]:
         return True
@@ -125,18 +126,32 @@ def can_manage_contract_files(db, user, contract):
     """
     if user is None or contract is None:
         return False
-    if user["role"] in ("admin", "legal"):
-        return True
-    if contract["owner_id"] == user["id"]:
+    if is_privileged(user) or contract["owner_id"] == user["id"]:
         return has_permission(db, user, "contract_manage_files")
     return contract_manager_flags(user, contract)["files"]
+
+
+def can_grant_managers(user, contract):
+    """Who may add / adjust / remove contract managers.
+
+    Only the contract owner or a privileged role (admin / legal) holding the
+    ``contract_grant`` key may grant rights. Managers who were granted edit or
+    file capabilities cannot re-grant them to others (no delegation chain).
+    Contract status (archived/terminated) is checked by the caller so a status
+    conflict can still surface as 409.
+    """
+    if user is None or contract is None:
+        return False
+    if not (is_privileged(user) or contract["owner_id"] == user["id"]):
+        return False
+    return has_permission(get_db(), user, "contract_grant")
 
 
 def can_delete_contract(user, contract):
     """Soft-delete rights: admin with the key, or a manager granted ``delete``."""
     if user is None or contract is None:
         return False
-    if user["role"] == "admin":
+    if is_admin(user):
         return has_permission(get_db(), user, "contract_delete")
     return _explicit_manager_flags(user, contract)["delete"]
 
@@ -146,17 +161,26 @@ def contract_data_scope(user):
 
     Derived from the resolved permission keys (role → department → position
     with department bounds → personal) so positions and department rules can
-    grant or narrow contract visibility without touching role code.
+    grant or narrow contract visibility without touching role code. ``admin``
+    remains a super-admin safety net; ``legal`` relies on its default
+    ``data_scope_all`` key so personal/position rules can take it back.
     """
     if user is None:
         return "self"
-    if user["role"] in ("admin", "legal"):
+    if is_admin(user):
         return "all"
     return data_scope_from_keys(user_permission_keys(get_db(), user))
 
 
-def _department_scope_names(db, user, include_children=False):
-    """Department names covered by the user's own department (optionally subtree)."""
+def _department_scope_targets(db, user, include_children=False):
+    """``(department_ids, department_names)`` covered by the user's scope.
+
+    Contracts match by ``department_id`` first and fall back to the legacy
+    ``department`` name for rows created before ids were stored. Both the SQL
+    filter and the single-object check use this one helper so they cannot
+    drift apart.
+    """
+    ids = set()
     names = set()
     dept_id = user_department_id(db, user)
     keys = user.keys() if hasattr(user, "keys") else []
@@ -164,15 +188,16 @@ def _department_scope_names(db, user, include_children=False):
     if own_name:
         names.add(own_name)
     if not dept_id:
-        return names
+        return ids, names
     if not include_children:
+        ids.add(dept_id)
         if not names:
             row = db.execute(
                 "SELECT name FROM department WHERE id = ?", (dept_id,)
             ).fetchone()
             if row:
                 names.add(row["name"])
-        return names
+        return ids, names
     rows = db.execute("SELECT id, name, parent_id FROM department").fetchall()
     children = {}
     name_by_id = {}
@@ -186,10 +211,11 @@ def _department_scope_names(db, user, include_children=False):
         if current in seen:
             continue
         seen.add(current)
+        ids.add(current)
         if current in name_by_id:
             names.add(name_by_id[current])
         stack.extend(children.get(current, []))
-    return names
+    return ids, names
 
 
 def can_view_contract(user, contract):
@@ -199,13 +225,18 @@ def can_view_contract(user, contract):
     keys = contract.keys() if hasattr(contract, "keys") else contract
     if "deleted_at" in keys and contract["deleted_at"]:
         return False
-    if user["role"] in ("admin", "legal"):
+    if is_admin(user):
         return True
     db = get_db()
     scope = contract_data_scope(user)
     if scope == "all":
         return True
-    if contract_manager_flags(user, contract)["view"]:
+    # Visibility through an explicit contract grant or ownership; privileged
+    # roles are not an implicit bypass here so `!data_scope_all` can take full
+    # visibility back from a legal user.
+    if contract["owner_id"] == user["id"]:
+        return True
+    if _explicit_manager_flags(user, contract)["view"]:
         return True
     # Anyone assigned to an approval node of this contract may view it, except
     # approvers who transferred the node away (they no longer act on it).
@@ -218,12 +249,16 @@ def can_view_contract(user, contract):
     ).fetchone()
     if node:
         return True
-    if contract["owner_id"] == user["id"]:
-        return True
-    if scope == "department_tree":
-        return contract["department"] in _department_scope_names(db, user, True)
-    if scope == "department":
-        return contract["department"] in _department_scope_names(db, user, False)
+    if scope in ("department", "department_tree"):
+        dept_ids, names = _department_scope_targets(
+            db, user, include_children=(scope == "department_tree")
+        )
+        contract_dept_id = (
+            contract["department_id"] if "department_id" in keys else None
+        )
+        if contract_dept_id is not None:
+            return contract_dept_id in dept_ids
+        return contract["department"] in names
     return False
 
 
@@ -235,7 +270,7 @@ def can_edit_contract(user, contract):
     if contract["status"] in ("archived", "terminated"):
         return False
     db = get_db()
-    if user["role"] in ("admin", "legal"):
+    if is_privileged(user):
         return has_permission(db, user, "contract_edit")
     if contract["owner_id"] != user["id"]:
         # An explicit manager grant with ``edit`` is scoped to this contract,
@@ -251,6 +286,41 @@ def can_edit_contract(user, contract):
     # Signed-entry contracts behave the same way (entered already executed).
     return (contract["source"] in ("external", "signed")
             and contract["status"] in ("approved", "signed"))
+
+
+def contract_capabilities(user, contract):
+    """Single capability snapshot shared by detail API and write endpoints.
+
+    Keeping this in one function avoids the detail page and the backend
+    disagreeing about what a manager may do.
+    """
+    db = get_db()
+    keys = user_permission_keys(db, user)
+
+    def can(key):
+        return key in keys
+
+    editable = contract["status"] not in ("archived", "terminated")
+    can_operate = can_operate_contract(user, contract)
+    return {
+        "editable": editable,
+        "privileged": is_privileged(user),
+        "can_manage": contract_manager_flags(user, contract)["view"],
+        "can_edit": can_edit_contract(user, contract),
+        "can_grant": editable and can_grant_managers(user, contract),
+        "can_write_files": (editable
+                            and can_manage_contract_files(db, user, contract)),
+        "can_submit": (contract["status"] == "draft"
+                       and can_operate and can("contract_submit")),
+        "can_sign": (contract["status"] == "approved"
+                     and can_operate and can("contract_sign")),
+        "can_archive": (contract["status"] == "signed"
+                        and can_operate and can("contract_archive")),
+        "can_renew": (contract["status"] in ("approved", "signed", "archived")
+                      and can_operate and can("contract_renew")),
+        "can_terminate": (editable and can_operate and can("contract_terminate")),
+        "can_delete": can_delete_contract(user, contract),
+    }
 
 
 def contract_access_required(param="contract_id", action="view"):
@@ -288,7 +358,7 @@ def visible_contract_where(user):
     Kept in sync with :func:`can_view_contract` so the file download route
     cannot leak rows that never appear in a user's list.
     """
-    if user["role"] in ("admin", "legal"):
+    if is_admin(user):
         return "c.deleted_at IS NULL", []
 
     db = get_db()
@@ -333,17 +403,26 @@ def visible_contract_where(user):
     conditions.append("c.owner_id = ?")
     params.append(user["id"])
 
-    if scope == "department_tree":
-        names = sorted(_department_scope_names(db, user, True))
+    if scope in ("department_tree", "department"):
+        dept_ids, names = _department_scope_targets(
+            db, user, include_children=(scope == "department_tree")
+        )
+        matches = []
+        name_matches = []
+        if dept_ids:
+            placeholders = ",".join("?" for _ in dept_ids)
+            matches.append(f"c.department_id IN ({placeholders})")
+            params.extend(sorted(dept_ids))
         if names:
             placeholders = ",".join("?" for _ in names)
-            conditions.append(f"c.department IN ({placeholders})")
-            params.extend(names)
-    elif scope == "department":
-        names = sorted(_department_scope_names(db, user, False))
-        if names:
-            placeholders = ",".join("?" for _ in names)
-            conditions.append(f"c.department IN ({placeholders})")
-            params.extend(names)
+            # Name matching is a legacy fallback only for rows that predate
+            # department_id; a populated id is authoritative.
+            name_matches.append(
+                f"(c.department_id IS NULL AND c.department IN ({placeholders}))"
+            )
+            params.extend(sorted(names))
+        or_parts = matches + name_matches
+        if or_parts:
+            conditions.append("(" + " OR ".join(or_parts) + ")")
 
     return "c.deleted_at IS NULL AND (" + " OR ".join(conditions) + ")", params

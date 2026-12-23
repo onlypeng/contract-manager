@@ -7,7 +7,7 @@ from ..db import get_db
 from ..utils import hash_password, log_action, verify_password
 from ._helpers import (
     api_bp, api_login_required, body, create_ticket, create_token, fail, ok,
-    resolve_user, revoke_tokens,
+    public, resolve_user, revoke_tokens,
 )
 
 MAX_LOGIN_FAILURES = 5
@@ -43,6 +43,7 @@ def _user_payload(user):
 
 
 @api_bp.post("/auth/login")
+@public
 def login():
     payload = body()
     username = (payload.get("username") or "").strip()

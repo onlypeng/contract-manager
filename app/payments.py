@@ -5,6 +5,7 @@
 """
 from datetime import date
 
+from .authz import is_privileged
 from .permissions import can_operate_contract
 from .permission_catalog import has_permission
 from .db import get_db
@@ -48,7 +49,7 @@ def can_manage_payments(user, contract):
         return False
     if not has_permission(get_db(), user, "payment_manage"):
         return False
-    return user["role"] in ("admin", "legal") or can_operate_contract(user, contract)
+    return is_privileged(user) or can_operate_contract(user, contract)
 
 
 def payment_status(row, today=None):

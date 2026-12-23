@@ -17,10 +17,11 @@ from ..supplements import (
     decorate_supplement,
     summarize,
 )
+from ..permission_catalog import CONTRACT_READ_PERMS
 from ..utils import log_action, now_str, parse_amount, parse_form_date
 from ._helpers import (
     api_bp,
-    api_login_required,
+    api_permission_required,
     body,
     fail,
     load_contract,
@@ -145,7 +146,7 @@ def _decorate(row):
 # Read
 # ---------------------------------------------------------------------------
 @api_bp.get("/contracts/<int:contract_id>/supplements")
-@api_login_required
+@api_permission_required(*CONTRACT_READ_PERMS)
 def list_supplements(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -169,7 +170,7 @@ def list_supplements(contract_id):
 # Create / update / delete
 # ---------------------------------------------------------------------------
 @api_bp.post("/contracts/<int:contract_id>/supplements")
-@api_login_required
+@api_permission_required("supplement_manage")
 def create_supplement(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -208,7 +209,7 @@ def create_supplement(contract_id):
 
 
 @api_bp.put("/supplements/<int:supplement_id>")
-@api_login_required
+@api_permission_required("supplement_manage")
 def update_supplement(supplement_id):
     db = get_db()
     row = db.execute(
@@ -251,7 +252,7 @@ def update_supplement(supplement_id):
 
 
 @api_bp.delete("/supplements/<int:supplement_id>")
-@api_login_required
+@api_permission_required("supplement_manage")
 def delete_supplement(supplement_id):
     db = get_db()
     row = db.execute(
@@ -280,7 +281,7 @@ def delete_supplement(supplement_id):
 # Apply changes back to the master contract (idempotent)
 # ---------------------------------------------------------------------------
 @api_bp.post("/supplements/<int:supplement_id>/apply")
-@api_login_required
+@api_permission_required("supplement_manage")
 def apply_supplement(supplement_id):
     db = get_db()
     row = db.execute(
@@ -345,7 +346,7 @@ def apply_supplement(supplement_id):
 # Attachment (sealed scan) — reuses contract_file storage
 # ---------------------------------------------------------------------------
 @api_bp.post("/contracts/<int:contract_id>/supplements/<int:supplement_id>/attachment")
-@api_login_required
+@api_permission_required("supplement_manage")
 def upload_supplement_attachment(contract_id, supplement_id):
     contract, error = load_contract(contract_id)
     if error:

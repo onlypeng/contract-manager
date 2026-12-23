@@ -7,7 +7,7 @@ from ..db import get_db
 from ..master_links import (
     link_filter, load_tags, parse_links, save_tags, tag_map,
 )
-from ..permission_catalog import user_permission_keys
+from ..permission_catalog import COUNTERPARTY_READ_PERMS, user_permission_keys
 from ..permissions import visible_contract_where
 from ..utils import log_action, now_str
 from ._helpers import (
@@ -74,7 +74,7 @@ def _filter_args():
 
 
 @api_bp.get("/counterparties")
-@api_login_required
+@api_permission_required(*COUNTERPARTY_READ_PERMS)
 def list_counterparties():
     db = get_db()
     user = resolve_user()
@@ -132,7 +132,7 @@ def list_counterparties():
 
 
 @api_bp.get("/counterparties/options")
-@api_login_required
+@api_permission_required(*COUNTERPARTY_READ_PERMS)
 def counterparty_options():
     db = get_db()
     keyword = request.args.get("keyword", "").strip()
@@ -158,7 +158,7 @@ def counterparty_options():
 
 
 @api_bp.get("/counterparties/<int:cp_id>")
-@api_login_required
+@api_permission_required("counterparty_manage")
 def counterparty_detail(cp_id):
     db = get_db()
     perm_keys = user_permission_keys(db, resolve_user())
@@ -324,7 +324,7 @@ def delete_counterparty(cp_id):
 
 
 @api_bp.get("/counterparties/choices")
-@api_login_required
+@api_permission_required(*COUNTERPARTY_READ_PERMS)
 def counterparty_choices_route():
     """Choice list including the current contract's historical value."""
     db = get_db()

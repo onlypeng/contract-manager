@@ -12,7 +12,7 @@ from ..notifications import (
 from ..permission_catalog import has_permission, user_permission_keys
 from ..utils import log_action, now_str
 from ._helpers import (
-    api_bp, api_login_required, as_list, body, fail, ok, resolve_user,
+    api_bp, api_permission_required, as_list, body, fail, ok, resolve_user,
 )
 
 
@@ -47,7 +47,7 @@ def _actionable(node, instance, contract):
 
 
 @api_bp.get("/approvals")
-@api_login_required
+@api_permission_required("menu_approvals", "contract_approve")
 def list_approvals():
     db = get_db()
     user = resolve_user()
@@ -237,7 +237,7 @@ def _perform_approve(node, instance, contract, user, payload):
 
 
 @api_bp.post("/approvals/<int:node_id>/approve")
-@api_login_required
+@api_permission_required("contract_approve")
 def approve(node_id):
     node, instance, contract = _load_node(node_id)
     if node is None:
@@ -260,7 +260,7 @@ def approve(node_id):
 
 
 @api_bp.post("/approvals/batch-approve")
-@api_login_required
+@api_permission_required("contract_approve")
 def batch_approve():
     """Approve several todo nodes at once with one shared comment."""
     payload = body() or {}
@@ -320,7 +320,7 @@ def batch_approve():
 
 
 @api_bp.post("/approvals/<int:node_id>/reject")
-@api_login_required
+@api_permission_required("contract_approve")
 def reject(node_id):
     node, instance, contract = _load_node(node_id)
     if node is None:
@@ -366,7 +366,7 @@ def reject(node_id):
 
 
 @api_bp.post("/approvals/<int:node_id>/transfer")
-@api_login_required
+@api_permission_required("contract_approve")
 def transfer(node_id):
     node, instance, contract = _load_node(node_id)
     if node is None:

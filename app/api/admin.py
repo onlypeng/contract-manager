@@ -18,8 +18,9 @@ from ..authz import position_applies_to_department
 from ..db import get_db
 from ..departments import department_choices
 from ..permission_catalog import (
-    explain_user_permissions, has_permission, normalize_rules,
-    permission_explanation, serialize_rules, user_permission_keys,
+    explain_user_permissions, has_permission, invalidate_permission_cache,
+    normalize_rules, permission_explanation, rule_validation_errors,
+    serialize_rules, user_permission_keys,
 )
 from ..template_vars import company_field_labels
 from ..dictionaries import dict_options
@@ -199,6 +200,7 @@ def _validate_user(db, payload, user=None):
         errors=errors,
         labels={"email": "邮箱", "username": "用户名"},
     )
+    errors.extend(rule_validation_errors(payload.get("permissions")))
 
     return errors, {
         "username": username,
@@ -243,6 +245,7 @@ def create_user():
          values["gender"], values["original_location"], values["email"], now_str()),
     )
     db.commit()
+    invalidate_permission_cache()
     log_action("user", "create",
                detail=f"创建用户 {values['username']}（{values['role']}）")
     return ok({"username": values["username"]},
@@ -306,6 +309,7 @@ def update_user(user_id):
     db.commit()
     if values["password"]:
         revoke_tokens(user_id)
+    invalidate_permission_cache(user_id)
     log_action("user", "update", object_id=user_id,
                detail=f"编辑用户 {user['username']}（{values['role']}）")
     return ok({"id": user_id}, message=f"用户 {user['username']} 已更新。")
@@ -329,6 +333,7 @@ def toggle_user(user_id):
         (0 if user["is_active"] else 1, user_id),
     )
     revoke_tokens(user_id)
+    invalidate_permission_cache(user_id)
     log_action("user", "update", object_id=user_id,
                detail=f"用户 {user['username']} 启用状态变更")
     return ok({"is_active": not bool(user["is_active"])}, message="用户状态已更新。")
@@ -353,6 +358,7 @@ def reset_password(user_id):
         (hash_password(new_password), user_id),
     )
     revoke_tokens(user_id)
+    invalidate_permission_cache(user_id)
     log_action("user", "update", object_id=user_id,
                detail=f"重置用户 {user['username']} 的密码")
     return ok({"message": "密码已重置。"})
@@ -389,6 +395,16 @@ def preview_permissions():
     """
     db = get_db()
     payload = body() or {}
+
+    for field_name, label in (
+        ("permissions", "个人权限"),
+        ("department_permissions", "部门规则"),
+        ("position_permissions", "岗位规则"),
+    ):
+        if field_name in payload:
+            rule_errors = rule_validation_errors(payload.get(field_name))
+            if rule_errors:
+                return fail(f"{label}有误。", 422, rule_errors)
 
     def opt_int(value):
         try:

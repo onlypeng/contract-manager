@@ -11,9 +11,13 @@ from ..master_links import tag_map
 from ..tags import tag_options
 from ..version import APP_VERSION
 from ..notifications import notify_count, todo_unread_count
-from ..permission_catalog import PERMISSION_GROUPS, user_permission_keys
+from ..permission_catalog import (
+    PERMISSION_GROUPS, permissions_payload, user_permission_keys,
+)
 from ..system_config import table_page_size_config
-from ._helpers import api_bp, api_login_required, ok, resolve_user
+from ._helpers import (
+    api_bp, api_login_required, ok, public, resolve_user,
+)
 
 ROLE_LABELS = {
     "admin": "管理员",
@@ -30,6 +34,7 @@ APPROVER_TYPE_LABELS = {
 
 
 @api_bp.get("/meta/version")
+@public
 def app_version():
     """Public version probe (used by the login page and health checks)."""
     return ok({"name": "contract-manager", "version": APP_VERSION})
@@ -63,9 +68,6 @@ def bootstrap():
         position_name = row["name"] if row else None
 
     perm_keys = user_permission_keys(db, user)
-
-    def can(key):
-        return key in perm_keys
 
     # Least-privilege bootstrap: viewers/approvers get selection labels only,
     # not counterparty bank/tax contacts, full user directory or company bank
@@ -224,61 +226,5 @@ def bootstrap():
             ).fetchall()
         ],
         "permission_catalog": PERMISSION_GROUPS,
-        "permissions": {
-            "is_admin": user["role"] == "admin",
-            "is_privileged": user["role"] in ("admin", "legal"),
-            "keys": sorted(perm_keys),
-            "menus": {
-                "dashboard": can("menu_dashboard"),
-                "contracts": can("menu_contracts"),
-                "signed_contracts": can("menu_signed_contracts"),
-                "approvals": can("menu_approvals"),
-                "notifications": can("menu_notifications"),
-                "groups": can("menu_groups"),
-                "group_summary": can("menu_group_summary"),
-                "counterparties": can("menu_counterparties"),
-                "templates": can("menu_templates"),
-                "template_guide": can("menu_template_guide"),
-                "users": can("menu_users"),
-                "departments": can("menu_departments"),
-                "positions": can("menu_positions"),
-                "flows": can("menu_flows"),
-                "dictionaries": can("menu_dictionaries"),
-                "company": can("menu_company"),
-                "email": can("menu_email"),
-                "logs": can("menu_logs"),
-                "contract_tags": can("menu_contract_tags"),
-                "system_upgrade": can("menu_system_upgrade"),
-            },
-            "can_manage_groups": can("group_manage"),
-            "can_manage_tags": can("tag_manage"),
-            "can_manage_counterparties": can("counterparty_manage"),
-            "can_manage_templates": can("template_manage"),
-            "can_create_contract": can("contract_create"),
-            "can_external_contract": can("contract_external"),
-            "can_signed_entry": can("contract_signed_entry"),
-            "can_import_contracts": can("contract_import"),
-            "can_export_contracts": can("contract_export"),
-            "can_edit_contract": can("contract_edit"),
-            "can_submit_contract": can("contract_submit"),
-            "can_sign_contract": can("contract_sign"),
-            "can_renew_contract": can("contract_renew"),
-            "can_archive_contract": can("contract_archive"),
-            "can_terminate_contract": can("contract_terminate"),
-            "can_delete_contract": can("contract_delete"),
-            "can_manage_files": can("contract_manage_files"),
-            "can_grant_manager": can("contract_grant"),
-            "can_approve": can("contract_approve"),
-            "can_manage_payments": can("payment_manage"),
-            "can_manage_supplements": can("supplement_manage"),
-            "can_manage_dicts": can("dict_manage"),
-            "can_manage_flows": can("flow_manage"),
-            "can_manage_company": can("company_manage"),
-            "can_manage_users": can("user_manage"),
-            "can_manage_departments": can("department_manage"),
-            "can_manage_positions": can("position_manage"),
-            "can_manage_email": can("email_manage"),
-            "can_view_logs": can("logs_view"),
-            "can_manage_upgrade": can("system_upgrade"),
-        },
+        "permissions": permissions_payload(perm_keys, user),
     })
