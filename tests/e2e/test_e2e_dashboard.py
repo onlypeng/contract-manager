@@ -171,8 +171,8 @@ check("recent includes created contracts",
       c_expired in recent_by_id and c_mixed in recent_by_id and len(recent) >= 6,
       str(list(recent_by_id.keys())))
 check("recent carries pricing label",
-      recent_by_id.get(c_mixed, {}).get("pricing_label") == "付款+按量"
-      and recent_by_id.get(c_expiring, {}).get("pricing_label") == "按量计费",
+      recent_by_id.get(c_mixed, {}).get("pricing_label") == "付款+付款按量"
+      and recent_by_id.get(c_expiring, {}).get("pricing_label") == "付款按量",
       str(recent_by_id.get(c_mixed)))
 check("recent carries tag labels",
       recent_by_id.get(c_expired, {}).get("tag_labels") == ["续签到期"],
@@ -196,8 +196,8 @@ check("by_pricing counts three modes",
       str(pricing))
 check("by_pricing resolved dictionary labels",
       pricing.get("fixed_total", {}).get("label") == "付款"
-      and pricing.get("unit_price", {}).get("label") == "按量计费"
-      and pricing.get("mixed", {}).get("label") == "付款+按量",
+      and pricing.get("unit_price", {}).get("label") == "付款按量"
+      and pricing.get("mixed", {}).get("label") == "付款+付款按量",
       str([(k, v.get("label")) for k, v in pricing.items()]))
 check("unit_price mode contributes no amount",
       round(pricing.get("unit_price", {}).get("amount", 0), 2) == 0

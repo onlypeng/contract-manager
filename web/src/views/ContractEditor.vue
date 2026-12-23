@@ -5,6 +5,9 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, downloadPost, fetchBlob, loadBootstrap, session } from "../api";
 import { useViewport } from "../viewport";
 import { tagGroupOptions, pruneTagsForGroup, feeItemOptions as pickFeeItemOptions } from "../tagOptions";
+import {
+  isUnitOnlyMode, usesFeeItems, pricingAmountLabel, pricingModeHint,
+} from "../pricing";
 import { filterMasterItems } from "../masterFilter";
 import { isPositiveAmount, isNonNegativeAmount, firstFieldError } from "../validators";
 import { amountToChinese } from "../moneyText";
@@ -108,13 +111,10 @@ const form = reactive({
 
 // 处理费明细：每项一行（项目取自标签 + 单价 + 单位），仅按量/混合模式使用。
 const feeItems = reactive([]);
-const feeItemsEnabled = computed(
-  () => form.pricing_type === "unit_price" || form.pricing_type === "mixed"
-);
-const isUnitOnly = computed(() => form.pricing_type === "unit_price");
-const amountLabel = computed(() =>
-  form.pricing_type === "fixed_total" ? "付款金额" : "付款金额"
-);
+const feeItemsEnabled = computed(() => usesFeeItems(form.pricing_type));
+const isUnitOnly = computed(() => isUnitOnlyMode(form.pricing_type));
+const amountLabel = computed(() => pricingAmountLabel(form.pricing_type));
+const pricingHint = computed(() => pricingModeHint(form.pricing_type));
 // 处理项目下拉：仅显示合同已勾选的标签（标签本身已随分组裁剪），
 // 同时保留处理费明细里已引用的项目，避免编辑旧合同时静默丢值。
 const feeItemOptions = computed(() =>
@@ -1251,7 +1251,7 @@ onMounted(async () => {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :md="6">
-              <el-form-item :label="isUnitOnly ? '金额（按量模式留空）' : '付款金额'">
+              <el-form-item :label="isUnitOnly ? '金额（按量模式留空）' : amountLabel">
                 <el-input v-model="form.amount" :placeholder="isUnitOnly ? '留空' : '0.00'" :disabled="isUnitOnly">
                   <template #prefix>¥</template>
                 </el-input>
@@ -1280,15 +1280,7 @@ onMounted(async () => {
             </el-col>
             <el-col :xs="24" :sm="12" :md="16">
               <div class="tool-hint" style="padding-top: 6px; line-height: 1.5">
-                <template v-if="isUnitOnly">
-                按量计费：付款金额留空，仅登记各处理项目的计价依据（固定单价如污泥 800 元/吨，或交易时市场行情价）；实际消费金额不参与统计。
-                </template>
-                <template v-else-if="form.pricing_type === 'mixed'">
-                  付款+按量：填写付款金额（计入统计）并登记各处理项目单价；处理费仅作商务条款，不计入统计。
-                </template>
-                <template v-else>
-                  付款：金额即签约应付金额，计入台账、看板与金额大写；不登记处理费单价。
-                </template>
+                {{ pricingHint }}
               </div>
             </el-col>
           </el-row>

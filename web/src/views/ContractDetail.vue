@@ -7,6 +7,7 @@ import {
   api, downloadProtected, openPreview, previewUrl, session,
 } from "../api";
 import { useViewport } from "../viewport";
+import { isUnitOnlyMode, pricingDirection } from "../pricing";
 import { useRowBusy, useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -47,7 +48,39 @@ const attachmentRules = computed(() => ({
 const attachmentExtText = computed(() =>
   (attachmentRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
 );
-const managerForm = reactive({ username: "" });
+const managerForm = reactive({
+  mode: "create",           // create | edit
+  rowId: null,
+  targetType: "user",       // user | department
+  targetLabel: "",
+  username: "",
+  department_id: null,
+  view: true,
+  edit: true,
+  files: true,
+  delete: false,
+});
+const managerDialogTitle = computed(() =>
+  managerForm.mode === "edit" ? "调整管理人权限" : "添加合同管理人"
+);
+const managerFormFlags = computed({
+  get() {
+    const list = [];
+    if (managerForm.view) list.push("view");
+    if (managerForm.edit) list.push("edit");
+    if (managerForm.files) list.push("files");
+    if (managerForm.delete) list.push("delete");
+    return list;
+  },
+  set(list) {
+    const selected = Array.isArray(list) ? list : [];
+    const hasOther = selected.some((key) => ["edit", "files", "delete"].includes(key));
+    managerForm.view = selected.includes("view") || hasOther;
+    managerForm.edit = selected.includes("edit");
+    managerForm.files = selected.includes("files");
+    managerForm.delete = selected.includes("delete");
+  },
+});
 const signForm = reactive({ signed_date: "", signer: "" });
 const terminateForm = reactive({ reason: "" });
 const deleteForm = reactive({ reason: "" });
@@ -104,6 +137,9 @@ const pricingLabel = computed(() => {
   const code = contract.value?.pricing_type || "fixed_total";
   return (session.meta?.dicts?.pricing_type || []).find((p) => p.value === code)?.label || "付款";
 });
+const pricingDir = computed(() =>
+  pricingDirection(contract.value?.pricing_type || "fixed_total")
+);
 const feeItems = computed(() => detail.value?.fee_items || []);
 function isMarketFee(row) {
   return (row?.pricing_basis || "fixed") === "market";
@@ -582,10 +618,12 @@ async function resetPayment(row) {
   });
 }
 
-async function runAction(path, payload, successMessage) {
+async function runAction(path, payload, successMessage, method = "post") {
   busy.value = true;
   try {
-    const response = await api.post(path, payload);
+    const response = method === "put"
+      ? await api.put(path, payload)
+      : await api.post(path, payload);
     ElMessage.success(response.message || successMessage);
     await load();
     return true;
@@ -661,24 +699,112 @@ async function doDelete() {
   }
 }
 
-async function addManager() {
-  const fieldError = firstFieldError({ username: managerForm.username }, { username: "管理人名" });
-  if (fieldError) { ElMessage.warning(fieldError); return; }
-  if (!managerForm.username) {
-    ElMessage.warning("请选择用户");
+function managerLabel(row) {
+  if (row.department_id && !row.user_id) {
+    return `部门「${row.department_name || row.department_id}」`;
+  }
+  return row.display_name || row.username || "-";
+}
+
+function managerFlagList(row) {
+  const list = [];
+  if (row.can_view) list.push({ label: "查看", type: "info" });
+  if (row.can_edit) list.push({ label: "修改", type: "primary" });
+  if (row.can_manage_files) list.push({ label: "管理文件", type: "success" });
+  if (row.can_delete) list.push({ label: "删除", type: "danger" });
+  return list;
+}
+
+function managerPermissionsPayload() {
+  return {
+    view: managerForm.view,
+    edit: managerForm.edit,
+    files: managerForm.files,
+    delete: managerForm.delete,
+  };
+}
+
+function openAddManager() {
+  Object.assign(managerForm, {
+    mode: "create",
+    rowId: null,
+    targetType: "user",
+    targetLabel: "",
+    username: "",
+    department_id: null,
+    view: true,
+    edit: true,
+    files: true,
+    delete: false,
+  });
+  managerOpen.value = true;
+}
+
+function openEditManager(row) {
+  Object.assign(managerForm, {
+    mode: "edit",
+    rowId: row.id,
+    targetType: row.department_id && !row.user_id ? "department" : "user",
+    targetLabel: managerLabel(row),
+    username: row.username || "",
+    department_id: row.department_id || null,
+    view: Boolean(row.can_view),
+    edit: Boolean(row.can_edit),
+    files: Boolean(row.can_manage_files),
+    delete: Boolean(row.can_delete),
+  });
+  managerOpen.value = true;
+}
+
+async function submitManager() {
+  const permissions = managerPermissionsPayload();
+  if (!(permissions.view || permissions.edit || permissions.files || permissions.delete)) {
+    ElMessage.warning("请至少勾选一项权限");
     return;
   }
-  const ok = await runAction(`/contracts/${contractId.value}/managers`, { username: managerForm.username }, "已授权。");
+  if (managerForm.mode === "edit") {
+    const ok = await runAction(
+      `/contracts/${contractId.value}/managers/${managerForm.rowId}`,
+      { permissions },
+      "管理人权限已更新。",
+      "put"
+    );
+    if (ok) {
+      managerOpen.value = false;
+    }
+    return;
+  }
+  let payload;
+  if (managerForm.targetType === "department") {
+    if (!managerForm.department_id) {
+      ElMessage.warning("请选择部门");
+      return;
+    }
+    payload = { department_id: managerForm.department_id, permissions };
+  } else {
+    const fieldError = firstFieldError(
+      { username: managerForm.username }, { username: "管理人名" }
+    );
+    if (fieldError) { ElMessage.warning(fieldError); return; }
+    if (!managerForm.username) {
+      ElMessage.warning("请选择用户");
+      return;
+    }
+    payload = { username: managerForm.username, permissions };
+  }
+  const ok = await runAction(
+    `/contracts/${contractId.value}/managers`, payload, "已授权。"
+  );
   if (ok) {
     managerOpen.value = false;
-    managerForm.username = "";
   }
 }
 
 async function removeManager(row) {
+  const label = managerLabel(row);
   try {
     await ElMessageBox.confirm(
-      `移除后 ${row.display_name} 将失去对这份合同的管理权限。确定移除？`,
+      `移除后 ${label} 将失去对这份合同的管理权限。确定移除？`,
       "移除管理人",
       { confirmButtonText: "移除", cancelButtonText: "取消", type: "warning" }
     );
@@ -687,7 +813,7 @@ async function removeManager(row) {
   }
   await runRow(row, "remove", async () => {
     try {
-      const response = await api.del(`/contracts/${contractId.value}/managers/${row.user_id}`);
+      const response = await api.del(`/contracts/${contractId.value}/managers/row/${row.id}`);
       ElMessage.success(response.message);
       await load({ silent: true });
     } catch (error) {
@@ -851,7 +977,7 @@ useDataRefresh(() => {
           <span class="meta-chip"><el-icon><OfficeBuilding /></el-icon>{{ contract.counterparty }}</span>
           <span class="meta-chip">
             <el-icon><Money /></el-icon>
-            付款金额 {{ contract.amount != null ? Number(contract.amount).toFixed(2) + " " + contract.currency : (contract.pricing_type === "unit_price" ? "（按量计费，无付款）" : "未填写") }}
+             {{ pricingDir }}金额 {{ contract.amount != null ? Number(contract.amount).toFixed(2) + " " + contract.currency : (isUnitOnlyMode(contract.pricing_type) ? `（${pricingLabel}，无金额）` : "未填写") }}
           </span>
           <span class="meta-chip"><el-icon><Calendar /></el-icon>{{ contract.start_date || "—" }} 至 {{ contract.end_date || "—" }}</span>
           <span class="meta-chip" v-if="contract.pricing_type && contract.pricing_type !== 'fixed_total'">计价方式：{{ pricingLabel }}</span>
@@ -899,7 +1025,7 @@ useDataRefresh(() => {
               <el-dropdown-item v-if="permissions.can_write_files" @click="uploadOpen = true">
                 <el-icon><Upload /></el-icon>上传合同文件
               </el-dropdown-item>
-              <el-dropdown-item v-if="permissions.can_grant" @click="managerOpen = true">
+              <el-dropdown-item v-if="permissions.can_grant" @click="openAddManager">
                 <el-icon><UserFilled /></el-icon>添加合同管理人
               </el-dropdown-item>
               <el-dropdown-item divided v-if="permissions.can_terminate" @click="terminateOpen = true">
@@ -1024,28 +1150,52 @@ useDataRefresh(() => {
               <el-col :xs="24" :lg="9">
                 <div class="section-title">
                   合同管理人
-                  <el-button v-if="permissions.can_grant" link type="primary" @click="managerOpen = true">
+                  <el-button v-if="permissions.can_grant" link type="primary" @click="openAddManager">
                     <el-icon><Plus /></el-icon>添加
                   </el-button>
                 </div>
                 <DataTable :auto-height="false" :paginated="false" :data="managers" size="small" empty-text="暂无其他管理人">
-                  <el-table-column label="姓名" min-width="110">
+                  <el-table-column label="对象" min-width="120">
                     <template #default="{ row }">
-                      <strong>{{ row.display_name }}</strong>
-                      <div class="tool-hint mono">{{ row.username }}</div>
+                      <strong>{{ managerLabel(row) }}</strong>
+                      <div class="tool-hint">
+                        <template v-if="row.department_id && !row.user_id">部门授权 · 全体成员</template>
+                        <template v-else>{{ row.username }}</template>
+                      </div>
                     </template>
                   </el-table-column>
-                  <el-table-column prop="department" label="部门" width="100">
-                    <template #default="{ row }">{{ row.department || "-" }}</template>
-                  </el-table-column>
-                  <el-table-column label="操作" width="70" align="right">
+                  <el-table-column label="部门" width="96">
                     <template #default="{ row }">
-                      <el-button v-if="permissions.can_grant" link type="danger" :loading="isBusy(row, 'remove')" @click="removeManager(row)">移除</el-button>
+                      {{ row.department_id && !row.user_id ? row.department_name || "-" : row.department || "-" }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="权限" min-width="150">
+                    <template #default="{ row }">
+                      <div class="tag-cell">
+                        <el-tag
+                          v-for="flag in managerFlagList(row)"
+                          :key="flag.label"
+                          :type="flag.type"
+                          size="small"
+                          effect="plain"
+                        >{{ flag.label }}</el-tag>
+                      </div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="110" align="right">
+                    <template #default="{ row }">
+                      <template v-if="permissions.can_grant">
+                        <el-button link type="primary" @click="openEditManager(row)">权限</el-button>
+                        <el-button link type="danger" :loading="isBusy(row, 'remove')" @click="removeManager(row)">移除</el-button>
+                      </template>
                       <span v-else class="tool-hint">-</span>
                     </template>
                   </el-table-column>
                 </DataTable>
-                <div class="tool-hint" style="margin-top: 8px">发起人及 admin / legal 始终拥有管理权限。</div>
+                <div class="tool-hint" style="margin-top: 8px">
+                  可授权给具体用户或整个部门，并按查看 / 修改 / 管理文件 / 删除单独控制权限。
+                  发起人及 admin / legal 始终拥有管理权限。
+                </div>
               </el-col>
             </el-row>
           </div>
@@ -1517,24 +1667,59 @@ useDataRefresh(() => {
       </template>
     </el-dialog>
 
-    <!-- 添加管理人 -->
-    <el-dialog v-model="managerOpen" title="添加合同管理人" width="480px">
-      <p class="tool-hint" style="margin-top: 0">被授权的用户可以编辑这份合同、上传文件并提交审批。</p>
+    <!-- 添加 / 调整合同管理人 -->
+    <el-dialog v-model="managerOpen" :title="managerDialogTitle" width="520px">
+      <p class="tool-hint" style="margin-top: 0">
+        被授权的用户或部门成员只能在本合同范围内行使勾选的权限；查看是其他权限的前提。
+      </p>
       <el-form label-position="top">
-        <el-form-item label="选择用户">
-          <el-select v-model="managerForm.username" filterable placeholder="搜索姓名或用户名" style="width: 100%">
-            <el-option
-              v-for="user in detail?.users || []"
-              :key="user.username"
-              :label="`${user.display_name}（${user.username}）· ${user.department || '未设部门'}`"
-              :value="user.username"
-            />
-          </el-select>
+        <template v-if="managerForm.mode === 'edit'">
+          <el-form-item label="授权对象">
+            <div><strong>{{ managerForm.targetLabel }}</strong></div>
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item label="授权对象类型">
+            <el-radio-group v-model="managerForm.targetType">
+              <el-radio value="user">指定用户</el-radio>
+              <el-radio value="department">整个部门</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="managerForm.targetType === 'user'" label="选择用户">
+            <el-select v-model="managerForm.username" filterable placeholder="搜索姓名或用户名" style="width: 100%">
+              <el-option
+                v-for="user in detail?.users || []"
+                :key="user.username"
+                :label="`${user.display_name}（${user.username}）· ${user.department || '未设部门'}`"
+                :value="user.username"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-else label="选择部门">
+            <el-select v-model="managerForm.department_id" filterable placeholder="选择部门（该部门全体成员生效）" style="width: 100%">
+              <el-option
+                v-for="dept in detail?.departments || []"
+                :key="dept.id"
+                :label="dept.name"
+                :value="dept.id"
+              />
+            </el-select>
+          </el-form-item>
+        </template>
+        <el-form-item label="权限设置">
+          <el-checkbox-group v-model="managerFormFlags">
+            <el-checkbox value="view">查看</el-checkbox>
+            <el-checkbox value="edit">修改</el-checkbox>
+            <el-checkbox value="files">管理文件</el-checkbox>
+            <el-checkbox value="delete">删除</el-checkbox>
+          </el-checkbox-group>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="managerOpen = false">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="addManager">确认授权</el-button>
+        <el-button type="primary" :loading="busy" @click="submitManager">
+          {{ managerForm.mode === "edit" ? "保存权限" : "确认授权" }}
+        </el-button>
       </template>
     </el-dialog>
 

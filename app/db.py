@@ -234,11 +234,16 @@ CREATE TABLE IF NOT EXISTS contract_tag (
 CREATE INDEX IF NOT EXISTS idx_contract_tag
   ON contract_tag(tag, contract_id);
 
--- 合同管理人（授权他人管理非本人创建的合同）
+-- 合同管理人（授权他人/部门管理非本人创建的合同；支持查看/修改/文件/删除细粒度权限）
 CREATE TABLE IF NOT EXISTS contract_manager (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   contract_id INTEGER NOT NULL,
-  user_id INTEGER NOT NULL,
+  user_id INTEGER,                     -- NULL 表示按部门授权
+  department_id INTEGER,               -- 非空表示该部门全体成员获得授权
+  can_view INTEGER NOT NULL DEFAULT 1,
+  can_edit INTEGER NOT NULL DEFAULT 1,
+  can_manage_files INTEGER NOT NULL DEFAULT 1,
+  can_delete INTEGER NOT NULL DEFAULT 0,
   granted_by INTEGER,
   granted_at TEXT NOT NULL,
   UNIQUE (contract_id, user_id),
@@ -510,10 +515,13 @@ DEFAULT_DICTIONARIES = (
         ("JPY", "日元 (JPY)", 0),
         ("GBP", "英镑 (GBP)", 0),
     )),
-    ("pricing_type", "计价方式", "合同金额的计价方式：付款 / 按量计费（单价×实际量）/ 付款+按量；仅付款部分计入金额统计", 25, (
+    ("pricing_type", "计价方式", "合同金额的计价方式：付款/收款两类，各含固定金额、按量计费（单价×实际量）、固定+按量；仅固定金额计入金额统计", 25, (
         ("fixed_total", "付款", 1),
-        ("unit_price", "按量计费", 0),
-        ("mixed", "付款+按量", 0),
+        ("unit_price", "付款按量", 0),
+        ("mixed", "付款+付款按量", 0),
+        ("receivable_fixed", "收款", 0),
+        ("receivable_unit", "收款按量", 0),
+        ("receivable_mixed", "收款+收款按量", 0),
     )),
     ("fee_pricing_basis", "处理费计价依据", "按量计费处理费的定价方式：固定单价 / 交易时市场行情价", 26, (
         ("fixed", "固定单价", 1),
@@ -705,14 +713,24 @@ def _seed_dictionaries(conn, now):
                 (code, value, label, order + index, is_default, now, now),
             )
 
-    # v2.18.0 pricing_type 三模式迁移：修正旧 label、补齐 mixed 选项、恢复默认标记。
+    # v2.27.0 pricing_type 六模式：付款类三种 + 收款类三种。
     # 不删除任何行以保留管理员自定义；只按已知 value 更新 label/sort/default/is_active。
     pricing_entries = (
         ("fixed_total", "付款", 25, 1),
-        ("unit_price", "按量计费", 26, 0),
-        ("mixed", "付款+按量", 27, 0),
+        ("unit_price", "付款按量", 26, 0),
+        ("mixed", "付款+付款按量", 27, 0),
+        ("receivable_fixed", "收款", 28, 0),
+        ("receivable_unit", "收款按量", 29, 0),
+        ("receivable_mixed", "收款+收款按量", 30, 0),
     )
     for value, label, sort_order, is_default in pricing_entries:
+        conn.execute(
+            """INSERT OR IGNORE INTO dict_entry
+                 (type_code, value, label, sort_order, is_active, is_default,
+                  remark, created_at, updated_at)
+               VALUES ('pricing_type', ?, ?, ?, 1, ?, NULL, ?, ?)""",
+            (value, label, sort_order, is_default, now, now),
+        )
         conn.execute(
             """UPDATE dict_entry
                  SET label = ?, sort_order = ?, is_default = ?, is_active = 1,
@@ -724,7 +742,7 @@ def _seed_dictionaries(conn, now):
         """UPDATE dict_type SET description = ?, updated_at = ?
            WHERE code = 'pricing_type'""",
         (
-            "合同金额的计价方式：付款 / 按量计费（单价×实际量）/ 付款+按量；仅付款部分计入金额统计",
+            "合同金额的计价方式：付款/收款两类，各含固定金额、按量计费（单价×实际量）、固定+按量；仅固定金额计入金额统计",
             now,
         ),
     )
@@ -958,6 +976,79 @@ def _seed_system_admin_position(conn, now):
     conn.execute(
         "UPDATE user SET position_id = ? WHERE role = 'admin' AND position_id IS NULL",
         (position_id,),
+    )
+
+
+def _migrate_contract_manager(conn, now):
+    """Upgrade contract_manager to support department grants + granular flags.
+
+    The original table declared ``user_id NOT NULL``; SQLite cannot relax that
+    in place, so a one-off table rebuild is performed when needed.
+    """
+    cols = {
+        row[1]: row for row in conn.execute("PRAGMA table_info(contract_manager)")
+    }
+    if not cols:
+        return
+    needs_rebuild = cols["user_id"][3] == 1  # notnull flag
+    if needs_rebuild:
+        conn.execute("DROP TABLE IF EXISTS contract_manager_new")
+        conn.execute(
+            """CREATE TABLE contract_manager_new (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 contract_id INTEGER NOT NULL,
+                 user_id INTEGER,
+                 department_id INTEGER,
+                 can_view INTEGER NOT NULL DEFAULT 1,
+                 can_edit INTEGER NOT NULL DEFAULT 1,
+                 can_manage_files INTEGER NOT NULL DEFAULT 1,
+                 can_delete INTEGER NOT NULL DEFAULT 0,
+                 granted_by INTEGER,
+                 granted_at TEXT NOT NULL,
+                 UNIQUE (contract_id, user_id),
+                 FOREIGN KEY (contract_id) REFERENCES contract(id),
+                 FOREIGN KEY (user_id) REFERENCES user(id)
+               )"""
+        )
+        sel_dept = "department_id" if "department_id" in cols else "NULL"
+        if "can_view" in cols:
+            sel_flags = "can_view, can_edit, can_manage_files, can_delete"
+        else:
+            sel_flags = "1, 1, 1, 0"
+        conn.execute(
+            f"""INSERT INTO contract_manager_new
+                  (id, contract_id, user_id, department_id, can_view, can_edit,
+                   can_manage_files, can_delete, granted_by, granted_at)
+                SELECT id, contract_id, user_id, {sel_dept}, {sel_flags},
+                       granted_by, granted_at
+                  FROM contract_manager"""
+        )
+        conn.execute("DROP TABLE contract_manager")
+        conn.execute("ALTER TABLE contract_manager_new RENAME TO contract_manager")
+    else:
+        for column, ddl in (
+            ("department_id", "INTEGER"),
+            ("can_view", "INTEGER NOT NULL DEFAULT 1"),
+            ("can_edit", "INTEGER NOT NULL DEFAULT 1"),
+            ("can_manage_files", "INTEGER NOT NULL DEFAULT 1"),
+            ("can_delete", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in cols:
+                conn.execute(
+                    f"ALTER TABLE contract_manager ADD COLUMN {column} {ddl}"
+                )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_manager_user "
+        "ON contract_manager(user_id, contract_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_manager_dept "
+        "ON contract_manager(department_id, contract_id)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_manager_contract_dept "
+        "ON contract_manager(contract_id, department_id) "
+        "WHERE department_id IS NOT NULL"
     )
 
 
@@ -1262,6 +1353,7 @@ def init_db(app=None):
                 flush=True,
             )
 
+        _migrate_contract_manager(conn, imported_at)
         _migrate_departments(conn, imported_at)
         _migrate_approval_flows(
             conn, imported_at, config.get("APPROVAL_CHAINS_PATH")

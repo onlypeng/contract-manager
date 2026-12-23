@@ -40,7 +40,7 @@ _VARIABLE_TABLE = [
     ("contract", "contract_type", "合同类型", "合同", "合同类型"),
     ("contract", "amount", "合同金额", "合同", "付款金额（计入统计的部分）"),
     ("contract", "amount_upper", "合同金额大写", "合同", "付款金额（中文大写）"),
-    ("contract", "pricing_type", "计价方式", "合同", "计价方式（付款/按量计费/付款+按量）"),
+    ("contract", "pricing_type", "计价方式", "合同", "计价方式（付款/收款及按量组合）"),
     ("contract", "currency", "币种", "合同", "币种"),
     ("contract", "start_date", "开始日期", "合同", "开始日期"),
     ("contract", "signed_date", "签订日期", "合同", "签订日期"),
@@ -92,8 +92,9 @@ def resolve_pricing_label(db, context):
     """Replace the ``pricing_type`` code in a context with its dictionary label.
 
     Stored contracts keep the machine code (e.g. ``unit_price`` / ``mixed``) for
-    logic, but a rendered document should read "按量计费" / "付款+按量". Safe to
-    call repeatedly: an already-resolved label fails the lookup and is kept.
+    logic, but a rendered document should read the dictionary label (e.g.
+    付款按量 / 收款按量). Safe to call repeatedly: an already-resolved label
+    fails the lookup and is kept.
     """
     if not context or not context.get("pricing_type"):
         return context

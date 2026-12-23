@@ -10,7 +10,7 @@ from ..files import (
     storage_size, validate_contract_upload,
 )
 from ..permission_catalog import has_permission
-from ..permissions import can_manage_contract, can_view_contract
+from ..permissions import can_manage_contract_files, can_view_contract
 from ..utils import log_action, now_str, safe_upload_path
 from ._helpers import (
     allow_ticket, api_bp, api_login_required, body, fail, ok, resolve_user,
@@ -36,15 +36,11 @@ def _load_contract(contract_id):
 def _can_write_contract_files(db, user, contract):
     """Overlay rule shared by set-current / delete / upload.
 
-    The caller must hold ``contract_manage_files`` AND (be admin/legal or be
-    the contract owner / an explicitly granted manager). Uploader identity
-    alone never grants write access after management rights are revoked.
+    Admins/legal always pass. Owners need the global ``contract_manage_files``
+    key; managers pass when their grant carries the ``files`` capability.
+    Uploader identity alone never grants write access after rights are revoked.
     """
-    if not has_permission(db, user, "contract_manage_files"):
-        return False
-    if user["role"] in ("admin", "legal"):
-        return True
-    return can_manage_contract(user, contract)
+    return can_manage_contract_files(db, user, contract)
 
 
 @api_bp.post("/contracts/<int:contract_id>/files")
@@ -59,9 +55,7 @@ def upload_file(contract_id):
         return fail("合同不存在。", 404)
     if not can_view_contract(user, contract):
         return fail("你没有权限访问这份合同。", 403)
-    if (not has_permission(db, user, "contract_manage_files")
-            or (user["role"] not in ("admin", "legal")
-                and not can_manage_contract(user, contract))):
+    if not _can_write_contract_files(db, user, contract):
         return fail("你没有权限上传文件。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("合同已归档或终止，文件为只读。", 409)

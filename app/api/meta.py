@@ -257,6 +257,7 @@ def bootstrap():
             "can_renew_contract": can("contract_renew"),
             "can_archive_contract": can("contract_archive"),
             "can_terminate_contract": can("contract_terminate"),
+            "can_delete_contract": can("contract_delete"),
             "can_manage_files": can("contract_manage_files"),
             "can_grant_manager": can("contract_grant"),
             "can_approve": can("contract_approve"),

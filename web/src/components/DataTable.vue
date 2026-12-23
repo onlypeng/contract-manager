@@ -156,6 +156,7 @@ function onSizeChange(value) {
 
 // ---- 自动高度：表格占满屏幕剩余空间 ----
 const rootRef = ref(null);
+const tableRef = ref(null);
 const footerRef = ref(null);
 const autoHeightPx = ref(null);
 const fillHeightPx = ref(null);
@@ -222,12 +223,18 @@ watch(
   { flush: "post" }
 );
 
-defineExpose({ resetPage });
+defineExpose({
+  resetPage,
+  clearSelection: () => tableRef.value?.clearSelection?.(),
+  toggleRowSelection: (row, selected) =>
+    tableRef.value?.toggleRowSelection?.(row, selected),
+});
 </script>
 
 <template>
   <div ref="rootRef" class="data-table" :class="{ 'is-fill': props.fill }">
     <el-table
+      ref="tableRef"
       v-bind="$attrs"
       v-loading="props.loading"
       :data="pagedData"

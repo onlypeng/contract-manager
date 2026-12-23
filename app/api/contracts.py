@@ -43,7 +43,8 @@ from ..notifications import (
 )
 from ..permission_catalog import has_permission, user_permission_keys
 from ..permissions import (
-    can_edit_contract, can_manage_contract, can_view_contract,
+    can_delete_contract, can_edit_contract, can_manage_contract_files,
+    can_operate_contract, can_view_contract, contract_manager_flags,
     visible_contract_where,
 )
 from ..utils import (
@@ -177,15 +178,20 @@ def _parse_fee_items(raw_items, errors, db=None):
 def _validate_pricing(db, form, errors, current=None, fee_items=None):
     """Validate pricing mode + processing-fee rows for every contract form.
 
-    Modes (``pricing_type`` dictionary):
-      * ``fixed_total`` (付款): ``amount`` required and > 0; no fee rows needed.
-      * ``unit_price`` (按量计费): ``amount`` must be empty; fee rows required.
-      * ``mixed`` (付款+按量): ``amount`` required and > 0; fee rows required.
+    Modes (``pricing_type`` dictionary) are six: three payment modes
+    (``fixed_total`` 付款 / ``unit_price`` 付款按量 / ``mixed`` 付款+付款按量)
+    and three receivable modes (``receivable_fixed`` 收款 /
+    ``receivable_unit`` 收款按量 / ``receivable_mixed`` 收款+收款按量).
+    Each direction follows the same three shapes:
+      * fixed: amount required and > 0; no fee rows needed;
+      * unit-only: amount must be empty; fee rows required;
+      * mixed: amount required and > 0; fee rows required.
 
     Only ``amount`` is ever counted in ledger/dashboard/approval totals; fee
     rows are informational unit prices and never enter any money aggregate.
     """
     from ..dictionaries import active_dict_values
+    from ..pricing import direction_label, is_mixed, is_unit_only
 
     allowed = active_dict_values(db, "pricing_type")
     if current is not None:
@@ -201,22 +207,29 @@ def _validate_pricing(db, form, errors, current=None, fee_items=None):
 
     rows = _parse_fee_items(fee_items, errors, db=db)
     amount = parse_amount(form.get("amount", ""), errors)
+    direction = direction_label(raw_type)
 
-    if raw_type == "unit_price":
+    if is_unit_only(raw_type):
         if amount not in (None, 0):
-            errors.append("按量计费的合同金额应留空，付款金额才计入统计。")
+            errors.append(
+                f"{direction}按量模式的合同金额应留空，实际收付款金额不计入统计。"
+            )
             amount = None
         if not rows:
-            errors.append("按量计费至少需要填写一项处理费用。")
-    elif raw_type == "mixed":
+            errors.append(f"{direction}按量模式至少需要填写一项处理费用。")
+    elif is_mixed(raw_type):
         if amount is None or amount <= 0:
-            errors.append("付款+按量模式必须填写大于 0 的付款金额。")
+            errors.append(
+                f"{direction}+{direction}按量模式必须填写大于 0 的金额。"
+            )
         if not rows:
-            errors.append("付款+按量模式至少需要填写一项处理费用。")
-    else:  # fixed_total
+            errors.append(
+                f"{direction}+{direction}按量模式至少需要填写一项处理费用。"
+            )
+    else:  # fixed_total / receivable_fixed
         if amount is None or amount <= 0:
-            errors.append("付款模式必须填写大于 0 的合同金额。")
-        rows = []  # 付款模式忽略明细
+            errors.append(f"{direction}模式必须填写大于 0 的合同金额。")
+        rows = []  # 固定金额模式忽略明细
 
     return raw_type, amount, rows
 
@@ -605,12 +618,25 @@ def contract_detail(contract_id):
         (contract_id,),
     ).fetchall()
     managers = db.execute(
-        """SELECT cm.user_id, cm.granted_at, u.display_name, u.username, u.department
+        """SELECT cm.id, cm.user_id, cm.department_id,
+                  cm.can_view, cm.can_edit, cm.can_manage_files, cm.can_delete,
+                  cm.granted_at, cm.granted_by,
+                  u.display_name, u.username,
+                  COALESCE(ud.name, u.department) AS department,
+                  d.name AS department_name,
+                  gu.display_name AS granted_by_name
              FROM contract_manager cm
-             JOIN user u ON u.id = cm.user_id
+             LEFT JOIN user u ON u.id = cm.user_id
+             LEFT JOIN department d ON d.id = cm.department_id
+             LEFT JOIN department ud ON ud.id = u.department_id
+             LEFT JOIN user gu ON gu.id = cm.granted_by
             WHERE cm.contract_id = ?
-            ORDER BY cm.granted_at""",
+            ORDER BY cm.id""",
         (contract_id,),
+    ).fetchall()
+    departments = db.execute(
+        "SELECT id, name, parent_id FROM department "
+        "WHERE is_active = 1 ORDER BY sort_order, id"
     ).fetchall()
     owner = db.execute(
         "SELECT display_name FROM user WHERE id = ?", (contract["owner_id"],)
@@ -625,7 +651,8 @@ def contract_detail(contract_id):
 
     privileged = user["role"] in ("admin", "legal")
     editable = contract["status"] not in ("archived", "terminated")
-    can_manage = can_manage_contract(user, contract)
+    can_manage = contract_manager_flags(user, contract)["view"]
+    can_operate = can_operate_contract(user, contract)
 
     notify_recipients = []
     if instance is not None:
@@ -703,11 +730,15 @@ def contract_detail(contract_id):
         "nodes": as_list(nodes),
         "logs": as_list(logs),
         "managers": as_list(managers),
+        "departments": [
+            {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"]}
+            for row in departments
+        ],
         "renewed_from": renewed_from,
         "renewals": renewal_items,
         "users": as_list(db.execute(
-            "SELECT id, username, display_name, department FROM user "
-            "WHERE is_active = 1 ORDER BY display_name"
+            "SELECT u.id, u.username, u.display_name, u.department, u.department_id "
+            "FROM user u WHERE u.is_active = 1 ORDER BY u.display_name"
         ).fetchall()),
         "has_sealed": has_current_sealed_scan(contract_id),
         "permissions": {
@@ -717,18 +748,17 @@ def contract_detail(contract_id):
             "can_edit": can_edit_contract(user, contract),
             "can_grant": ((privileged or contract["owner_id"] == user["id"])
                           and editable and can("contract_grant")),
-            "can_write_files": (editable and (can_manage or privileged)
-                                and can("contract_manage_files")),
+            "can_write_files": (editable and can_manage_contract_files(db, user, contract)),
             "can_submit": (contract["status"] == "draft"
-                           and (can_manage or privileged) and can("contract_submit")),
+                           and can_operate and can("contract_submit")),
             "can_sign": (contract["status"] == "approved"
-                         and (can_manage or privileged) and can("contract_sign")),
+                         and can_operate and can("contract_sign")),
             "can_archive": (contract["status"] == "signed"
-                            and (can_manage or privileged) and can("contract_archive")),
+                            and can_operate and can("contract_archive")),
             "can_renew": (contract["status"] in ("approved", "signed", "archived")
-                          and (can_manage or privileged) and can("contract_renew")),
+                          and can_operate and can("contract_renew")),
             "can_terminate": (editable and privileged and can("contract_terminate")),
-            "can_delete": (user["role"] == "admin" and can("contract_delete")),
+            "can_delete": can_delete_contract(user, contract),
         },
     })
 
@@ -1467,8 +1497,7 @@ def submit_contract(contract_id):
     db = get_db()
     perm_keys = user_permission_keys(db, user)
     if ("contract_submit" not in perm_keys
-            or not (can_manage_contract(user, contract)
-                    or user["role"] in ("admin", "legal"))):
+            or not can_operate_contract(user, contract)):
         return fail("你没有权限提交这份合同。", 403)
     if contract["status"] != "draft":
         return fail("只有草稿状态的合同可以提交审批。", 409)
@@ -1494,8 +1523,7 @@ def sign_contract(contract_id):
     user = resolve_user()
     db = get_db()
     if ("contract_sign" not in user_permission_keys(db, user)
-            or (user["role"] not in ("admin", "legal")
-                and not can_manage_contract(user, contract))):
+            or not can_operate_contract(user, contract)):
         return fail("你没有权限操作这份合同。", 403)
     if contract["status"] != "approved":
         return fail("只有已通过的合同可以标记为已签署。", 409)
@@ -1534,8 +1562,7 @@ def archive_contract(contract_id):
     if error:
         return error
     user = resolve_user()
-    if not (can_manage_contract(user, contract)
-            or user["role"] in ("admin", "legal")):
+    if not can_operate_contract(user, contract):
         return fail("你没有权限归档这份合同。", 403)
     if contract["status"] != "signed":
         return fail("只有已签署的合同可以归档。", 409)
@@ -1557,8 +1584,7 @@ def terminate_contract(contract_id):
     if error:
         return error
     user = resolve_user()
-    if not (can_manage_contract(user, contract)
-            or user["role"] in ("admin", "legal")):
+    if not can_operate_contract(user, contract):
         return fail("你没有权限终止这份合同。", 403)
     if contract["status"] in ("archived", "terminated"):
         return fail("该合同已归档或已终止，不能重复操作。", 409)
@@ -1583,17 +1609,17 @@ def terminate_contract(contract_id):
 
 
 @api_bp.delete("/contracts/<int:contract_id>")
-@api_permission_required("contract_delete")
+@api_login_required
 def delete_contract(contract_id):
-    """Soft-delete a contract (admin only); keep files/audit rows intact."""
+    """Soft-delete a contract (admin or a manager granted delete); keep files/logs."""
     user = resolve_user()
-    if user["role"] != "admin":
-        return fail("只有系统管理员可以删除合同。", 403)
     contract = get_db().execute(
         "SELECT * FROM contract WHERE id = ?", (contract_id,)
     ).fetchone()
     if contract is None:
         return fail("合同不存在。", 404)
+    if not can_delete_contract(user, contract):
+        return fail("你没有权限删除这份合同。", 403)
     if contract["deleted_at"]:
         return fail("合同已被删除。", 409)
     payload = body() or {}
@@ -1621,8 +1647,81 @@ def delete_contract(contract_id):
 
 
 # ---------------------------------------------------------------------------
-# Managers
+# Managers (user or department grants with view/edit/files/delete flags)
 # ---------------------------------------------------------------------------
+MANAGER_FLAG_LABELS = (
+    ("view", "查看"),
+    ("edit", "修改"),
+    ("files", "管理文件"),
+    ("delete", "删除"),
+)
+
+
+def _manager_flags_from_payload(payload, defaults=(1, 1, 1, 0)):
+    """Parse manager permission flags from a request body.
+
+    Accepts ``{"permissions": {"view": .., "edit": .., "files": ..,
+    "delete": ..}}`` or top-level ``can_*`` keys. Returns
+    ``(can_view, can_edit, can_manage_files, can_delete)`` as 0/1 ints.
+    """
+    source = payload.get("permissions")
+    if not isinstance(source, dict):
+        source = payload or {}
+
+    def pick(names, default):
+        for name in names:
+            if name in source:
+                return 1 if source[name] else 0
+        return default
+
+    view = pick(("view", "can_view"), defaults[0])
+    edit = pick(("edit", "can_edit"), defaults[1])
+    files = pick(("files", "manage_files", "can_manage_files"), defaults[2])
+    delete = pick(("delete", "can_delete"), defaults[3])
+    # Any granted capability implies visibility.
+    if edit or files or delete:
+        view = 1
+    return view, edit, files, delete
+
+
+def _manager_flags_text(view, edit, files, delete):
+    labels = [
+        label for (_key, label), on in zip(
+            MANAGER_FLAG_LABELS, (view, edit, files, delete)
+        ) if on
+    ]
+    return "、".join(labels) or "无权限"
+
+
+def _manager_access_error(db, user, contract):
+    """Shared permission/status guard for manager grant mutations."""
+    if contract is None:
+        return fail("合同不存在。", 404)
+    if not can_view_contract(user, contract):
+        return fail("你没有权限访问这份合同。", 403)
+    if "contract_grant" not in user_permission_keys(db, user):
+        return fail("你没有修改管理人的权限。", 403)
+    if not can_operate_contract(user, contract):
+        return fail("你没有权限修改管理人。", 403)
+    if contract["status"] in ("archived", "terminated"):
+        return fail("合同已归档或终止，不能修改管理人。", 409)
+    return None
+
+
+def _manager_row_label(db, row):
+    if row["user_id"]:
+        target = db.execute(
+            "SELECT display_name FROM user WHERE id = ?", (row["user_id"],)
+        ).fetchone()
+        return target["display_name"] if target else f"用户 {row['user_id']}"
+    if row["department_id"]:
+        dept = db.execute(
+            "SELECT name FROM department WHERE id = ?", (row["department_id"],)
+        ).fetchone()
+        return f"部门「{dept['name']}」" if dept else f"部门 {row['department_id']}"
+    return "管理人"
+
+
 @api_bp.post("/contracts/<int:contract_id>/managers")
 @api_login_required
 def add_manager(contract_id):
@@ -1631,43 +1730,173 @@ def add_manager(contract_id):
     contract = db.execute(
         "SELECT * FROM contract WHERE id = ?", (contract_id,)
     ).fetchone()
-    if contract is None:
-        return fail("合同不存在。", 404)
-    if not can_view_contract(user, contract):
-        return fail("你没有权限访问这份合同。", 403)
-    if "contract_grant" not in user_permission_keys(db, user):
-        return fail("你没有添加管理人的权限。", 403)
-    if (user["role"] not in ("admin", "legal")
-            and not can_manage_contract(user, contract)):
-        return fail("你没有权限修改管理人。", 403)
-    if contract["status"] in ("archived", "terminated"):
-        return fail("合同已归档或终止，不能修改管理人。", 409)
+    error = _manager_access_error(db, user, contract)
+    if error:
+        return error
 
     payload = body()
     from ..validators import validate_fields
     errors = validate_fields(payload, labels={"username": "管理人名"})
     if errors:
         return fail("提交的信息有误，请检查。", 422, errors)
+    view, edit, files, delete = _manager_flags_from_payload(payload)
+    if not (view or edit or files or delete):
+        return fail("请至少为管理人勾选一项权限。", 422)
+    flags_text = _manager_flags_text(view, edit, files, delete)
+
+    raw_dept = payload.get("department_id")
+    try:
+        department_id = (
+            int(raw_dept) if raw_dept not in (None, "", "null") else None
+        )
+    except (TypeError, ValueError):
+        return fail("部门参数无效。", 422)
+
+    if department_id:
+        dept = db.execute(
+            "SELECT * FROM department WHERE id = ? AND is_active = 1",
+            (department_id,),
+        ).fetchone()
+        if dept is None:
+            return fail("未找到该部门，请检查部门列表。", 404)
+        existing = db.execute(
+            "SELECT id FROM contract_manager "
+            "WHERE contract_id = ? AND department_id = ?",
+            (contract_id, department_id),
+        ).fetchone()
+        if existing:
+            return fail("该部门已在合同管理人中，可直接修改其权限。", 409)
+        cursor = db.execute(
+            """INSERT INTO contract_manager
+                 (contract_id, user_id, department_id, can_view, can_edit,
+                  can_manage_files, can_delete, granted_by, granted_at)
+               VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)""",
+            (contract_id, department_id, view, edit, files, delete,
+             user["id"], now_str()),
+        )
+        db.commit()
+        label = f"部门「{dept['name']}」"
+        log_action("contract", "grant_manager", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"授权{label}管理该合同（{flags_text}）")
+        return ok(
+            {"id": cursor.lastrowid, "department_id": department_id},
+            message=f"已授权{label}管理该合同（{flags_text}）。",
+        )
+
     username = (payload.get("username") or "").strip()
-    target = db.execute(
-        "SELECT * FROM user WHERE username = ? AND is_active = 1", (username,)
-    ).fetchone()
+    target = None
+    if username:
+        target = db.execute(
+            "SELECT * FROM user WHERE username = ? AND is_active = 1",
+            (username,),
+        ).fetchone()
+    elif payload.get("user_id") not in (None, ""):
+        try:
+            target_id = int(payload.get("user_id"))
+        except (TypeError, ValueError):
+            return fail("用户参数无效。", 422)
+        target = db.execute(
+            "SELECT * FROM user WHERE id = ? AND is_active = 1", (target_id,)
+        ).fetchone()
     if target is None:
         return fail("未找到该用户，请检查用户名。", 404)
     if target["id"] == contract["owner_id"]:
         return fail("发起人本身已拥有管理权限，无需添加。", 409)
+    existing = db.execute(
+        "SELECT id FROM contract_manager WHERE contract_id = ? AND user_id = ?",
+        (contract_id, target["id"]),
+    ).fetchone()
+    if existing:
+        return fail("该用户已在合同管理人中，可直接修改其权限。", 409)
 
-    db.execute(
-        """INSERT OR IGNORE INTO contract_manager
-             (contract_id, user_id, granted_by, granted_at)
-           VALUES (?, ?, ?, ?)""",
-        (contract_id, target["id"], user["id"], now_str()),
+    cursor = db.execute(
+        """INSERT INTO contract_manager
+             (contract_id, user_id, department_id, can_view, can_edit,
+              can_manage_files, can_delete, granted_by, granted_at)
+           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)""",
+        (contract_id, target["id"], view, edit, files, delete,
+         user["id"], now_str()),
     )
     db.commit()
     log_action("contract", "grant_manager", object_id=contract_id,
                contract_id=contract_id,
-               detail=f"授权 {target['display_name']} 管理该合同")
-    return ok({"message": f"已授权 {target['display_name']} 管理该合同。"})
+               detail=f"授权 {target['display_name']} 管理该合同（{flags_text}）")
+    return ok(
+        {"id": cursor.lastrowid, "user_id": target["id"]},
+        message=f"已授权 {target['display_name']} 管理该合同（{flags_text}）。",
+    )
+
+
+@api_bp.put("/contracts/<int:contract_id>/managers/<int:manager_id>")
+@api_login_required
+def update_manager(contract_id, manager_id):
+    db = get_db()
+    user = resolve_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    error = _manager_access_error(db, user, contract)
+    if error:
+        return error
+    row = db.execute(
+        "SELECT * FROM contract_manager WHERE id = ? AND contract_id = ?",
+        (manager_id, contract_id),
+    ).fetchone()
+    if row is None:
+        return fail("该管理人记录不存在。", 404)
+    payload = body() or {}
+    view, edit, files, delete = _manager_flags_from_payload(
+        payload,
+        defaults=(row["can_view"], row["can_edit"],
+                  row["can_manage_files"], row["can_delete"]),
+    )
+    if not (view or edit or files or delete):
+        return fail("请至少为管理人勾选一项权限。", 422)
+    db.execute(
+        """UPDATE contract_manager
+              SET can_view = ?, can_edit = ?, can_manage_files = ?,
+                  can_delete = ?
+            WHERE id = ? AND contract_id = ?""",
+        (view, edit, files, delete, manager_id, contract_id),
+    )
+    db.commit()
+    label = _manager_row_label(db, row)
+    flags_text = _manager_flags_text(view, edit, files, delete)
+    log_action("contract", "update_manager", object_id=contract_id,
+               contract_id=contract_id,
+               detail=f"调整 {label} 的合同管理权限为（{flags_text}）")
+    return ok(
+        {"id": manager_id, "can_view": view, "can_edit": edit,
+         "can_manage_files": files, "can_delete": delete},
+        message=f"已更新 {label} 的管理权限（{flags_text}）。",
+    )
+
+
+@api_bp.delete("/contracts/<int:contract_id>/managers/row/<int:manager_id>")
+@api_login_required
+def remove_manager_row(contract_id, manager_id):
+    db = get_db()
+    user = resolve_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    error = _manager_access_error(db, user, contract)
+    if error:
+        return error
+    row = db.execute(
+        "SELECT * FROM contract_manager WHERE id = ? AND contract_id = ?",
+        (manager_id, contract_id),
+    ).fetchone()
+    if row is None:
+        return fail("该管理人记录不存在。", 404)
+    label = _manager_row_label(db, row)
+    db.execute("DELETE FROM contract_manager WHERE id = ?", (manager_id,))
+    db.commit()
+    log_action("contract", "revoke_manager", object_id=contract_id,
+               contract_id=contract_id,
+               detail=f"取消 {label} 的合同管理权限")
+    return ok({"id": manager_id}, message="已取消该管理人权限。")
 
 
 @api_bp.delete("/contracts/<int:contract_id>/managers/<int:user_id>")
@@ -1678,18 +1907,9 @@ def remove_manager(contract_id, user_id):
     contract = db.execute(
         "SELECT * FROM contract WHERE id = ?", (contract_id,)
     ).fetchone()
-    if contract is None:
-        return fail("合同不存在。", 404)
-    if not can_view_contract(user, contract):
-        return fail("你没有权限访问这份合同。", 403)
-    if "contract_grant" not in user_permission_keys(db, user):
-        return fail("你没有修改管理人的权限。", 403)
-    if (user["role"] not in ("admin", "legal")
-            and not can_manage_contract(user, contract)):
-        return fail("你没有权限修改管理人。", 403)
-    if contract["status"] in ("archived", "terminated"):
-        return fail("合同已归档或终止，不能修改管理人。", 409)
-
+    error = _manager_access_error(db, user, contract)
+    if error:
+        return error
     row = db.execute(
         """SELECT cm.*, u.display_name FROM contract_manager cm
              JOIN user u ON u.id = cm.user_id
@@ -1707,6 +1927,200 @@ def remove_manager(contract_id, user_id):
                contract_id=contract_id,
                detail=f"取消 {row['display_name']} 的合同管理权限")
     return ok({"message": "已取消该用户的管理权限。"})
+
+
+BULK_ACTIONS = {
+    "archive": "归档",
+    "delete": "删除",
+    "set_group": "设置分组",
+    "add_tags": "添加标签",
+    "remove_tags": "移除标签",
+}
+BULK_LIMIT = 200
+
+
+@api_bp.post("/contracts/bulk")
+@api_login_required
+def bulk_operate_contracts():
+    """Apply one common action to many selected ledger rows.
+
+    Each contract is checked individually with the same permission rules as
+    the single-contract endpoint; rows that fail are reported in ``failed``
+    instead of aborting the whole batch.
+    """
+    user = resolve_user()
+    db = get_db()
+    payload = body() or {}
+    action = (payload.get("action") or "").strip()
+    if action not in BULK_ACTIONS:
+        return fail("不支持的批量操作。", 422)
+    raw_ids = payload.get("ids")
+    if not isinstance(raw_ids, list):
+        return fail("请选择要操作的合同。", 422)
+    ids = []
+    for value in raw_ids:
+        try:
+            contract_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if contract_id not in ids:
+            ids.append(contract_id)
+    if not ids:
+        return fail("请选择要操作的合同。", 422)
+    if len(ids) > BULK_LIMIT:
+        return fail(f"一次最多批量操作 {BULK_LIMIT} 份合同。", 422)
+
+    perm_keys = user_permission_keys(db, user)
+    from ..validators import validate_fields
+
+    # ---- action-specific payload validation (fail fast before touching rows)
+    group_name = None
+    tags = None
+    reason = ""
+    if action == "archive":
+        if "contract_archive" not in perm_keys:
+            return fail("你没有归档合同的权限。", 403)
+    elif action == "delete":
+        reason_errors = validate_fields(
+            {"reason": payload.get("reason") or ""}, labels={"reason": "删除原因"}
+        )
+        if reason_errors:
+            return fail("提交的信息有误，请检查。", 422, reason_errors)
+        reason = (payload.get("reason") or "").strip() or "批量删除"
+    elif action == "set_group":
+        raw_group = (payload.get("group_name") or "").strip()
+        group_name = "" if raw_group in ("", "__none__") else raw_group
+        group_errors = []
+        _check_group(group_name, active_group_names(db), group_errors)
+        if group_errors:
+            return fail("提交的信息有误，请检查。", 422, group_errors)
+    elif action in ("add_tags", "remove_tags"):
+        tag_errors = []
+        tags = normalize_tags(db, payload.get("tags") or [], tag_errors)
+        if tag_errors:
+            return fail("提交的信息有误，请检查。", 422, tag_errors)
+        if not tags:
+            return fail("请选择要操作的标签。", 422)
+
+    placeholders = ",".join("?" for _ in ids)
+    rows = db.execute(
+        f"SELECT * FROM contract WHERE id IN ({placeholders}) "
+        "AND deleted_at IS NULL",
+        ids,
+    ).fetchall()
+    by_id = {row["id"]: row for row in rows}
+
+    succeeded = 0
+    failed = []
+    now = now_str()
+
+    def fail_row(contract, message):
+        failed.append({
+            "id": contract["id"] if contract is not None else None,
+            "contract_no": contract["contract_no"] if contract is not None else "",
+            "title": contract["title"] if contract is not None else "",
+            "message": message,
+        })
+
+    for contract_id in ids:
+        contract = by_id.get(contract_id)
+        if contract is None:
+            fail_row(None, "合同不存在或已被删除。")
+            continue
+        locked = contract["status"] in ("archived", "terminated")
+
+        if action == "archive":
+            if not can_operate_contract(user, contract):
+                fail_row(contract, "你没有权限归档这份合同。")
+                continue
+            if contract["status"] != "signed":
+                fail_row(contract, "只有已签署的合同可以归档。")
+                continue
+            db.execute(
+                "UPDATE contract SET status = 'archived', updated_at = ? "
+                "WHERE id = ?",
+                (now, contract_id),
+            )
+            log_action("contract", "archive", object_id=contract_id,
+                       contract_id=contract_id, detail="批量归档合同")
+        elif action == "delete":
+            if not can_delete_contract(user, contract):
+                fail_row(contract, "你没有权限删除这份合同。")
+                continue
+            db.execute(
+                "UPDATE contract SET deleted_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, contract_id),
+            )
+            clear_todos_for_contract(db, contract_id)
+            log_action(
+                "contract", "delete", object_id=contract_id,
+                contract_id=contract_id,
+                detail=(f"批量删除合同 {contract['contract_no']} · "
+                        f"{contract['title']}；原因：{reason}"),
+            )
+        elif action == "set_group":
+            if locked:
+                fail_row(contract, "已归档或终止的合同不可修改。")
+                continue
+            if not can_operate_contract(user, contract):
+                fail_row(contract, "你没有权限修改这份合同。")
+                continue
+            db.execute(
+                "UPDATE contract SET group_name = ?, updated_at = ? WHERE id = ?",
+                (group_name or None, now, contract_id),
+            )
+            log_action(
+                "contract", "update", object_id=contract_id,
+                contract_id=contract_id,
+                detail=f"批量设置分组 → {group_name or '未分组'}",
+            )
+        elif action in ("add_tags", "remove_tags"):
+            if locked:
+                fail_row(contract, "已归档或终止的合同不可修改。")
+                continue
+            if not can_operate_contract(user, contract):
+                fail_row(contract, "你没有权限修改这份合同。")
+                continue
+            existing = [
+                row["tag"] for row in db.execute(
+                    "SELECT tag FROM contract_tag WHERE contract_id = ? "
+                    "ORDER BY id",
+                    (contract_id,),
+                ).fetchall()
+            ]
+            if action == "add_tags":
+                merged = existing + [tag for tag in tags if tag not in existing]
+            else:
+                merged = [tag for tag in existing if tag not in tags]
+            save_contract_tags(db, contract_id, merged)
+            db.execute(
+                "UPDATE contract SET updated_at = ? WHERE id = ?",
+                (now, contract_id),
+            )
+            log_action(
+                "contract", "update", object_id=contract_id,
+                contract_id=contract_id,
+                detail=(f"批量{'添加' if action == 'add_tags' else '移除'}标签："
+                        f"{'、'.join(tags)}"),
+            )
+        succeeded += 1
+
+    db.commit()
+    action_label = BULK_ACTIONS[action]
+    if succeeded:
+        log_action("contract", f"bulk_{action}",
+                   detail=(f"批量{action_label}：成功 {succeeded} 份，"
+                           f"失败 {len(failed)} 份"))
+    return ok({
+        "action": action,
+        "total": len(ids),
+        "succeeded": succeeded,
+        "failed": failed,
+    }, message=(
+        f"批量{action_label}完成：成功 {succeeded} 份"
+        + (f"，{len(failed)} 份未处理" if failed else "")
+        + "。"
+    ))
 
 
 # ---------------------------------------------------------------------------
@@ -1953,6 +2367,20 @@ def export_contracts():
     user = resolve_user()
     db = get_db()
     where, params, _filters = _build_filters(user, request.args)
+    # Selected rows export: ``ids=1,2,3`` narrows the filtered list further
+    # while keeping the visibility scope enforced by _build_filters.
+    raw_ids = (request.args.get("ids") or "").strip()
+    if raw_ids:
+        selected_ids = []
+        for token in raw_ids.split(","):
+            token = token.strip()
+            if token.isdigit() and int(token) not in selected_ids:
+                selected_ids.append(int(token))
+        if not selected_ids:
+            return fail("所选合同参数无效。", 422)
+        placeholders = ",".join("?" for _ in selected_ids)
+        where += f" AND c.id IN ({placeholders})"
+        params = list(params) + selected_ids
     rows, _total, _pages = _query_contracts(where, params, 1, per_page=100000)
 
     workbook = Workbook()

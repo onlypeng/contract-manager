@@ -5,6 +5,7 @@ import { ElMessage } from "element-plus";
 import { api, session } from "../api";
 import { useDataRefresh } from "../asyncTable";
 import { todoEmpty } from "../noticeText";
+import { isReceivableMode, usesFeeItems } from "../pricing";
 
 const router = useRouter();
 const loading = ref(false);
@@ -65,8 +66,15 @@ const maxAmount = computed(() =>
 const maxBarValue = (rows, key = "amount") =>
   Math.max(1, ...(rows || []).map((r) => r[key] || 0));
 
-// ---- 计价方式（v2.18 三模式：付款 / 按量计费 / 付款+按量）------------------
-const pricingColors = { fixed_total: "#4f46e5", unit_price: "#0ea5e9", mixed: "#8b5cf6" };
+// ---- 计价方式（六模式：付款/收款各含固定金额、按量、固定+按量）------------
+const pricingColors = {
+  fixed_total: "#4f46e5",
+  unit_price: "#0ea5e9",
+  mixed: "#8b5cf6",
+  receivable_fixed: "#059669",
+  receivable_unit: "#10b981",
+  receivable_mixed: "#14b8a6",
+};
 const pricingRows = computed(() => stats.value?.by_pricing || []);
 const pricingSlices = computed(() => {
   const rows = pricingRows.value.filter((r) => (r.count || 0) > 0);
@@ -94,8 +102,18 @@ const pricingGradient = computed(() => {
 });
 const variableContracts = computed(() =>
   pricingRows.value
-    .filter((r) => r.key !== "fixed_total")
+    .filter((r) => usesFeeItems(r.key))
     .reduce((sum, r) => sum + (r.count || 0), 0)
+);
+const paymentAmount = computed(() =>
+  pricingRows.value.reduce(
+    (sum, r) => sum + (isReceivableMode(r.key) ? 0 : Number(r.amount || 0)), 0
+  )
+);
+const receivableAmount = computed(() =>
+  pricingRows.value.reduce(
+    (sum, r) => sum + (isReceivableMode(r.key) ? Number(r.amount || 0) : 0), 0
+  )
 );
 const feeStats = computed(() => stats.value?.fee_stats || {});
 const feeProjects = computed(() => stats.value?.fee_projects || []);
@@ -240,12 +258,17 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
         <div class="kpi-value">{{ stats?.total_count ?? data?.total ?? 0 }}</div>
         <div class="kpi-hint">当前可见范围内的全部合同</div>
       </div>
-      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'fixed_total,mixed' })">
+      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'fixed_total,unit_price,mixed' })">
         <div class="kpi-label">付款金额合计</div>
-        <div class="kpi-value">¥{{ moneyExact(stats?.total_amount) }}</div>
-        <div class="kpi-hint">仅统计付款 / 付款+按量模式</div>
+        <div class="kpi-value">¥{{ moneyExact(paymentAmount) }}</div>
+        <div class="kpi-hint">仅统计付款类模式（付款 / 付款按量 / 付款+付款按量）</div>
       </div>
-      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'unit_price,mixed' })">
+      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'receivable_fixed,receivable_unit,receivable_mixed' })">
+        <div class="kpi-label">收款金额合计</div>
+        <div class="kpi-value">¥{{ moneyExact(receivableAmount) }}</div>
+        <div class="kpi-hint">仅统计收款类模式（收款 / 收款按量 / 收款+收款按量）</div>
+      </div>
+      <div class="kpi-card is-clickable" @click="openLedger({ pricing_type: 'unit_price,mixed,receivable_unit,receivable_mixed' })">
         <div class="kpi-label">按量计费合同</div>
         <div class="kpi-value">{{ variableContracts }}</div>
         <div class="kpi-hint">
@@ -632,7 +655,7 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 .feed-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 14px;
   margin-bottom: 14px;
 }

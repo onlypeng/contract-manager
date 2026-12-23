@@ -4,7 +4,7 @@
 （new_end_date）可"应用"回主合同，applied_at 作为幂等标记，避免重复累加。
 盖章扫描件复用 contract_file 表（file_category='supplement'）。
 """
-from .permissions import can_manage_contract
+from .permissions import can_operate_contract
 from .permission_catalog import has_permission
 from .db import get_db
 
@@ -30,7 +30,7 @@ def can_manage_supplements(user, contract):
         return False
     if not has_permission(get_db(), user, "supplement_manage"):
         return False
-    return user["role"] in ("admin", "legal") or can_manage_contract(user, contract)
+    return user["role"] in ("admin", "legal") or can_operate_contract(user, contract)
 
 
 def _num(value):

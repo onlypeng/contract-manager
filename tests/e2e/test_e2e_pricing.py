@@ -68,13 +68,20 @@ with app.app_context():
 meta = (jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {})
 pt = meta.get("dicts", {}).get("pricing_type") or []
 pt_values = {x["value"] for x in pt}
-check("pricing_type dict has 3 modes",
-      pt_values == {"fixed_total", "unit_price", "mixed"}, str(pt))
+check("pricing_type dict has 6 modes",
+      pt_values == {"fixed_total", "unit_price", "mixed",
+                    "receivable_fixed", "receivable_unit", "receivable_mixed"},
+      str(pt))
 check("fixed_total is default",
       any(x["value"] == "fixed_total" and x["is_default"] for x in pt), str(pt))
 check("mode labels",
       {x["value"]: x["label"] for x in pt} == {
-          "fixed_total": "付款", "unit_price": "按量计费", "mixed": "付款+按量"},
+          "fixed_total": "付款",
+          "unit_price": "付款按量",
+          "mixed": "付款+付款按量",
+          "receivable_fixed": "收款",
+          "receivable_unit": "收款按量",
+          "receivable_mixed": "收款+收款按量"},
       str([(x["value"], x["label"]) for x in pt]))
 
 # ---- 系统变量：单价变量已移除，计价方式保留 ----
@@ -175,7 +182,7 @@ if cid:
     c = detail.get("contract") or {}
     check("detail pricing_type", c.get("pricing_type") == "unit_price", str(c.get("pricing_type")))
     check("detail amount empty", c.get("amount") in (None, 0), str(c.get("amount")))
-    check("pricing_label resolved", detail.get("pricing_label") == "按量计费",
+    check("pricing_label resolved", detail.get("pricing_label") == "付款按量",
           str(detail.get("pricing_label")))
     items = detail.get("fee_items") or []
     check("detail returns 3 fee items", len(items) == 3, str(items))
@@ -235,10 +242,10 @@ with app.app_context():
     check("合同金额大写 from amount", vals["合同金额大写"] == "捌万元整",
           vals.get("合同金额大写"))
     labelled = resolve_pricing_label(_get_db(), dict(ctx))
-    check("pricing label resolved", labelled["pricing_type"] == "按量计费",
+    check("pricing label resolved", labelled["pricing_type"] == "付款按量",
           str(labelled.get("pricing_type")))
     merged = apply_system_values({}, contract=labelled)
-    check("计价方式 rendered as label", merged["计价方式"] == "按量计费",
+    check("计价方式 rendered as label", merged["计价方式"] == "付款按量",
           merged.get("计价方式"))
     check("单价 var no longer rendered", "单价" not in merged,
           str(merged.get("单价")))

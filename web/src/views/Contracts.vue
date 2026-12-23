@@ -7,11 +7,24 @@ import { api, download, session } from "../api";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 import { useTablePagingConfig } from "../tablePaging";
+import { isUnitOnlyMode } from "../pricing";
 
 const router = useRouter();
 const route = useRoute();
 
 const rows = ref([]);
+const tableRef = ref(null);
+const selectedRows = ref([]);
+const bulkBusy = ref(false);
+const bulkGroupOpen = ref(false);
+const bulkGroupName = ref("");
+const bulkTagOpen = ref(false);
+const bulkTagMode = ref("add");
+const bulkTagValues = ref([]);
+const bulkDeleteOpen = ref(false);
+const bulkDeleteReason = ref("");
+const bulkResultOpen = ref(false);
+const bulkResult = ref(null);
 const total = ref(0);
 const totalPages = ref(1);
 const page = ref(1);
@@ -392,6 +405,129 @@ async function archiveContract(row) {
   });
 }
 
+const selectedIds = computed(() => selectedRows.value.map((row) => row.id));
+const allSelectedArchivable = computed(() =>
+  selectedRows.value.length > 0
+  && selectedRows.value.every((row) => row.status === "signed")
+);
+
+function onSelectionChange(list) {
+  selectedRows.value = list || [];
+}
+
+function clearSelection() {
+  selectedRows.value = [];
+  tableRef.value?.clearSelection?.();
+}
+
+async function runBulk(action, extra = {}) {
+  if (!selectedIds.value.length) {
+    ElMessage.warning("请先勾选要操作的合同");
+    return;
+  }
+  bulkBusy.value = true;
+  try {
+    const response = await api.post("/contracts/bulk", {
+      action,
+      ids: selectedIds.value,
+      ...extra,
+    });
+    const data = response.data || {};
+    if ((data.failed || []).length) {
+      bulkResult.value = {
+        action,
+        succeeded: data.succeeded ?? 0,
+        failed: data.failed || [],
+        message: response.message,
+      };
+      bulkResultOpen.value = true;
+    } else {
+      ElMessage.success(response.message || "批量操作完成。");
+    }
+    clearSelection();
+    refresh();
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    bulkBusy.value = false;
+  }
+}
+
+async function bulkArchive() {
+  const count = selectedIds.value.length;
+  if (!count) return;
+  const skipped = selectedRows.value.filter((row) => row.status !== "signed").length;
+  const hint = `确定归档所选 ${count} 份合同？`
+    + (skipped ? `其中 ${skipped} 份不是已签署状态，将被跳过。` : "");
+  try {
+    await ElMessageBox.confirm(hint, "批量归档", {
+      confirmButtonText: "归档",
+      cancelButtonText: "取消",
+      type: "warning",
+    });
+  } catch (error) {
+    return;
+  }
+  await runBulk("archive");
+}
+
+function openBulkGroup() {
+  bulkGroupName.value = "";
+  bulkGroupOpen.value = true;
+}
+
+async function submitBulkGroup() {
+  bulkGroupOpen.value = false;
+  await runBulk("set_group", { group_name: bulkGroupName.value || "__none__" });
+}
+
+function openBulkTags(mode) {
+  bulkTagMode.value = mode;
+  bulkTagValues.value = [];
+  bulkTagOpen.value = true;
+}
+
+async function submitBulkTags() {
+  if (!bulkTagValues.value.length) {
+    ElMessage.warning("请选择标签");
+    return;
+  }
+  const action = bulkTagMode.value === "add" ? "add_tags" : "remove_tags";
+  bulkTagOpen.value = false;
+  await runBulk(action, { tags: bulkTagValues.value });
+}
+
+function openBulkDelete() {
+  bulkDeleteReason.value = "";
+  bulkDeleteOpen.value = true;
+}
+
+async function submitBulkDelete() {
+  const fieldError = firstFieldError({ reason: bulkDeleteReason.value }, { reason: "删除原因" });
+  if (fieldError) { ElMessage.warning(fieldError); return; }
+  try {
+    await ElMessageBox.confirm(
+      `确定删除所选 ${selectedIds.value.length} 份合同？删除后不再出现在台账中，操作会记入日志。`,
+      "批量删除合同",
+      { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" }
+    );
+  } catch (error) {
+    return;
+  }
+  const reason = bulkDeleteReason.value;
+  bulkDeleteOpen.value = false;
+  await runBulk("delete", { reason });
+}
+
+function exportSelected() {
+  if (!selectedIds.value.length) {
+    ElMessage.warning("请先勾选要导出的合同");
+    return;
+  }
+  const ids = selectedIds.value.join(",");
+  download(`/contracts/export?ids=${encodeURIComponent(ids)}`);
+}
+
 function exportExcel() {
   const query = new URLSearchParams(params({ page: 1 })).toString();
   download(`/contracts/export?${query}`);
@@ -550,18 +686,83 @@ watch(
       </div>
     </div>
 
+    <div v-if="selectedRows.length" class="bulk-bar">
+      <span class="bulk-count">已选 <strong>{{ selectedRows.length }}</strong> 项</span>
+      <el-button
+        v-if="perms.can_archive_contract"
+        size="small"
+        type="success"
+        plain
+        :loading="bulkBusy"
+        @click="bulkArchive"
+      >
+        <el-icon><CircleCheck /></el-icon>批量归档
+      </el-button>
+      <el-button
+        v-if="perms.can_edit_contract"
+        size="small"
+        plain
+        :loading="bulkBusy"
+        @click="openBulkGroup"
+      >
+        <el-icon><FolderOpened /></el-icon>批量设置分组
+      </el-button>
+      <el-button
+        v-if="perms.can_edit_contract"
+        size="small"
+        plain
+        :loading="bulkBusy"
+        @click="openBulkTags('add')"
+      >
+        <el-icon><PriceTag /></el-icon>添加标签
+      </el-button>
+      <el-button
+        v-if="perms.can_edit_contract"
+        size="small"
+        plain
+        :loading="bulkBusy"
+        @click="openBulkTags('remove')"
+      >
+        <el-icon><PriceTag /></el-icon>移除标签
+      </el-button>
+      <el-button
+        v-if="perms.can_export_contracts"
+        size="small"
+        type="success"
+        plain
+        @click="exportSelected"
+      >
+        <el-icon><Document /></el-icon>导出所选
+      </el-button>
+      <el-button
+        v-if="perms.can_delete_contract"
+        size="small"
+        type="danger"
+        plain
+        :loading="bulkBusy"
+        @click="openBulkDelete"
+      >
+        <el-icon><Delete /></el-icon>批量删除
+      </el-button>
+      <el-button size="small" text @click="clearSelection">清空选择</el-button>
+    </div>
+
     <div class="panel">
       <DataTable
+        ref="tableRef"
         v-model:page="page"
         v-model:page-size="pageSize"
         :data="rows"
         :loading="loading"
         :total="total"
         :page-sizes="pageSizes"
+        row-key="id"
         stripe
         @change="reload"
+        @selection-change="onSelectionChange"
         @row-dblclick="(row) => router.push(`/contracts/${row.id}`)"
       >
+        <el-table-column type="selection" width="46" fixed="left" reserve-selection />
         <el-table-column prop="contract_no" label="合同编号" width="160">
           <template #default="{ row }"><span class="mono">{{ row.contract_no }}</span></template>
         </el-table-column>
@@ -596,9 +797,9 @@ watch(
           </template>
         </el-table-column>
         <el-table-column prop="counterparty" label="相对方" min-width="150" show-overflow-tooltip />
-        <el-table-column label="付款金额 / 计价" min-width="150" align="right">
+        <el-table-column label="金额 / 计价" min-width="150" align="right">
           <template #default="{ row }">
-            <span class="num-strong">{{ row.amount != null ? Number(row.amount).toFixed(2) : (row.pricing_type === "unit_price" ? "按量" : "-") }}</span>
+            <span class="num-strong">{{ row.amount != null ? Number(row.amount).toFixed(2) : (isUnitOnlyMode(row.pricing_type) ? "按量" : "-") }}</span>
             <span class="tool-hint" v-if="row.amount != null"> {{ row.currency }}</span>
             <div v-if="row.pricing_type && row.pricing_type !== 'fixed_total'" class="tool-hint">
               {{ pricingLabels[row.pricing_type] || row.pricing_type }}
@@ -802,12 +1003,124 @@ watch(
         <el-button type="primary" :loading="importBusy" @click="submitImport">确认导入</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="bulkGroupOpen" title="批量设置分组" width="460px">
+      <p class="tool-hint" style="margin-top: 0">
+        将为所选 {{ selectedRows.length }} 份合同统一设置分组（已归档或终止的合同会被跳过）。
+      </p>
+      <el-form label-position="top">
+        <el-form-item label="分组">
+          <el-select v-model="bulkGroupName" clearable placeholder="选择分组" style="width: 100%">
+            <el-option label="未分组（清除分组）" value="__none__" />
+            <el-option v-for="g in groups" :key="g.id" :label="g.name" :value="g.name" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="bulkGroupOpen = false">取消</el-button>
+        <el-button type="primary" :loading="bulkBusy" @click="submitBulkGroup">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="bulkTagOpen"
+      :title="bulkTagMode === 'add' ? '批量添加标签' : '批量移除标签'"
+      width="480px"
+    >
+      <p class="tool-hint" style="margin-top: 0">
+        {{ bulkTagMode === "add"
+          ? `为所选 ${selectedRows.length} 份合同追加以下标签（已有标签不受影响）。`
+          : `从所选 ${selectedRows.length} 份合同中移除以下标签。` }}
+      </p>
+      <el-select
+        v-model="bulkTagValues"
+        multiple
+        filterable
+        collapse-tags
+        collapse-tags-tooltip
+        placeholder="选择标签（可多选）"
+        style="width: 100%"
+      >
+        <el-option-group
+          v-for="grp in tagGroups"
+          :key="grp.name || '__none__'"
+          :label="grp.name || '未分组'"
+        >
+          <el-option
+            v-for="w in grp.tags"
+            :key="w.value"
+            :label="w.label"
+            :value="w.value"
+          />
+        </el-option-group>
+      </el-select>
+      <template #footer>
+        <el-button @click="bulkTagOpen = false">取消</el-button>
+        <el-button type="primary" :loading="bulkBusy" @click="submitBulkTags">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="bulkDeleteOpen" title="批量删除合同" width="480px">
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 14px"
+        :title="`确定删除所选 ${selectedRows.length} 份合同？删除后不再出现在台账中，操作会记入日志。`"
+      />
+      <el-form label-position="top">
+        <el-form-item label="删除原因">
+          <el-input
+            v-model="bulkDeleteReason"
+            type="textarea"
+            :rows="3"
+            maxlength="500"
+            show-word-limit
+            placeholder="例如：误建 / 测试合同 / 重复录入"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="bulkDeleteOpen = false">取消</el-button>
+        <el-button type="danger" :loading="bulkBusy" @click="submitBulkDelete">确认删除</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="bulkResultOpen" title="批量操作结果" width="620px">
+      <div class="tool-hint" style="margin-bottom: 10px">
+        成功 {{ bulkResult?.succeeded ?? 0 }} 份，未处理 {{ (bulkResult?.failed || []).length }} 份
+      </div>
+      <DataTable :auto-height="false" :paginated="false" :data="bulkResult?.failed || []" size="small" empty-text="全部成功">
+        <el-table-column label="合同" min-width="200">
+          <template #default="{ row }">
+            <strong>{{ row.contract_no || "—" }}</strong>
+            <span class="tool-hint"> {{ row.title }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="message" label="未处理原因" min-width="220" />
+      </DataTable>
+      <template #footer>
+        <el-button type="primary" @click="bulkResultOpen = false">知道了</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
 .upload-progress { margin: 6px 0 12px; }
 .upload-progress-label { font-size: 12px; color: var(--app-muted); margin-bottom: 6px; }
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  margin-bottom: 10px;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #eff6ff;
+}
+.bulk-count { font-size: 13px; color: #1e40af; margin-right: 4px; }
+.bulk-count strong { font-size: 14px; }
 .filter-source { width: 145px; }
 .signed-stats {
   display: grid;
