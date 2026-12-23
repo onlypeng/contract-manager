@@ -1,4 +1,5 @@
 """Position (岗位) master data with menu / button permission rules."""
+from ..authz import POSITION_SCOPE_LABELS, normalize_position_scope
 from ..db import get_db
 from ..org_hierarchy import department_ancestor_ids
 from ..permission_catalog import forbidden_rule_keys, normalize_rules, serialize_rules
@@ -28,11 +29,26 @@ def _validate(db, payload, position_id=None):
         )
     except (TypeError, ValueError):
         department_id = None
-    if department_id and not db.execute(
-        "SELECT 1 FROM department WHERE id = ?", (department_id,)
-    ).fetchone():
-        errors.append("所属部门不存在。")
+
+    # 归属类型：部门通用 / 部门独有 / 独立于部门。
+    # 兼容旧客户端：未传 scope 时，带部门视为「部门独有」，否则「部门通用」。
+    raw_scope = (payload.get("scope") or "").strip()
+    if raw_scope and raw_scope not in POSITION_SCOPE_LABELS:
+        errors.append("职位归属类型无效，请选择部门通用 / 部门独有 / 独立于部门。")
+        raw_scope = ""
+    scope = raw_scope or ("department" if department_id else "shared")
+    if scope == "department":
+        if not department_id:
+            errors.append("部门独有职位必须选择所属部门。")
+        elif not db.execute(
+            "SELECT 1 FROM department WHERE id = ?", (department_id,)
+        ).fetchone():
+            errors.append("所属部门不存在。")
+            department_id = None
+    else:
+        # 部门通用 / 独立于部门的职位不绑定具体部门。
         department_id = None
+
     if not name:
         errors.append("岗位名称不能为空。")
     elif db.execute(
@@ -43,7 +59,7 @@ def _validate(db, payload, position_id=None):
         "SELECT 1 FROM position WHERE code = ? AND id IS NOT ?", (code, position_id)
     ).fetchone():
         errors.append("岗位编码已存在，请换一个编码。")
-    return errors, name, code, department_id
+    return errors, name, code, department_id, scope
 
 
 @api_bp.get("/positions")
@@ -62,6 +78,8 @@ def list_positions():
     for row in rows:
         item = dict(row)
         item["permissions"] = normalize_rules(item.get("permissions"))
+        item["scope"] = normalize_position_scope(item)
+        item["scope_label"] = POSITION_SCOPE_LABELS[item["scope"]]
         item["is_active"] = bool(item["is_active"])
         items.append(item)
     from ..permission_catalog import user_permission_keys
@@ -80,7 +98,7 @@ def create_position():
     db = get_db()
     caller = resolve_user()
     payload = body()
-    errors, name, code, department_id = _validate(db, payload)
+    errors, name, code, department_id, scope = _validate(db, payload)
     if errors:
         return fail("提交的信息有误。", 422, errors)
     forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
@@ -91,11 +109,11 @@ def create_position():
     now = now_str()
     cursor = db.execute(
         """INSERT INTO position
-             (name, code, department_id, description, permissions, is_active,
-              sort_order, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             (name, code, department_id, scope, description, permissions,
+              is_active, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
-            name, code, department_id,
+            name, code, department_id, scope,
             (payload.get("description") or "").strip() or None,
             serialize_rules(payload.get("permissions")),
             1 if payload.get("is_active", True) else 0,
@@ -122,7 +140,7 @@ def update_position(position_id):
             and caller["position_id"] == position_id):
         return fail("不能修改本人所属岗位，请联系管理员。", 403)
     payload = body()
-    errors, name, code, department_id = _validate(db, payload, position_id)
+    errors, name, code, department_id, scope = _validate(db, payload, position_id)
     if errors:
         return fail("提交的信息有误。", 422, errors)
     forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
@@ -130,7 +148,7 @@ def update_position(position_id):
         return fail(
             "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
         )
-    if department_id:
+    if scope == "department" and department_id:
         users = db.execute(
             "SELECT id, department_id FROM user WHERE position_id = ?",
             (position_id,),
@@ -151,11 +169,12 @@ def update_position(position_id):
                 422,
             )
     db.execute(
-        """UPDATE position SET name = ?, code = ?, department_id = ?, description = ?,
-                permissions = ?, is_active = ?, sort_order = ?, updated_at = ?
+        """UPDATE position SET name = ?, code = ?, department_id = ?, scope = ?,
+                description = ?, permissions = ?, is_active = ?, sort_order = ?,
+                updated_at = ?
             WHERE id = ?""",
         (
-            name, code, department_id,
+            name, code, department_id, scope,
             (payload.get("description") or "").strip() or None,
             serialize_rules(payload.get("permissions")),
             1 if payload.get("is_active", True) else 0,
@@ -214,8 +233,22 @@ def delete_position(position_id):
             f"岗位「{position['name']}」仍被 {count} 个用户使用，请先调整用户岗位再删除。",
             422,
         )
+    # Remove contract-level grants attached to this position so no orphan
+    # authorization rows remain (users of the position are already prevented
+    # above when still assigned).
+    grants = db.execute(
+        "SELECT COUNT(*) AS c FROM contract_manager WHERE position_id = ?",
+        (position_id,),
+    ).fetchone()["c"]
+    if grants:
+        db.execute(
+            "DELETE FROM contract_manager WHERE position_id = ?", (position_id,)
+        )
     db.execute("DELETE FROM position WHERE id = ?", (position_id,))
     db.commit()
     log_action("position", "delete", object_id=position_id,
-               detail=f"删除岗位 {position['name']}")
-    return ok({"message": f"岗位「{position['name']}」已删除。"})
+               detail=f"删除岗位 {position['name']}"
+                      + (f"，同时移除 {grants} 条合同授权" if grants else ""))
+    return ok({"removed_grants": grants},
+              message=f"岗位「{position['name']}」已删除"
+                      + (f"，并移除 {grants} 条合同授权" if grants else "") + "。")

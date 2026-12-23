@@ -7,10 +7,16 @@ Effective permissions for a user are resolved in four layers:
 2. Department rules cascade down the org tree: ancestor departments are
    applied first (root → … → the user's own department), so a child department
    may override what a parent granted or denied.
-3. Position (岗位) rules add or remove permissions for holders of that position.
-   A position owned by a department applies to that department and all its
-   descendant departments (``department_id IS NULL`` = shared position).
+3. Position (职位) rules add or remove permissions for holders of that
+   position. Positions have three organizational scopes (see ``authz.py``):
+   ``shared`` 部门通用, ``department`` 部门独有 (owning department + descendants),
+   and ``independent`` 独立于部门.
 4. Personal rules (``user.permissions``) are the final per-user exception.
+
+Contract-level access is layered on top through ``contract_manager`` grants,
+whose subjects are **user / department (own + descendants) / position** with
+per-grant ``view / edit / files / delete`` capabilities. See ``app/authz.py``
+for the shared subject model.
 
 Rules are stored as JSON arrays of permission keys; a ``!`` prefix denies the
 key (e.g. ``"!contract_create"``). There is no admin-only permission domain:

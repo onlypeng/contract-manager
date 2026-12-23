@@ -342,12 +342,30 @@ def delete_department(department_id):
             "UPDATE approval_flow_node SET department_id = ? WHERE department_id = ?",
             (target_id, department_id),
         )
-    # Positions tied to this department follow the migration target, or become
-    # shared (通用) positions when the department is removed without a target.
-    db.execute(
-        "UPDATE position SET department_id = ? WHERE department_id = ?",
-        (target_id, department_id),
-    )
+    # Department-owned positions follow the migration target (keep 部门独有),
+    # or become 部门通用 (shared) when the department is removed without one.
+    if target_id:
+        db.execute(
+            "UPDATE position SET department_id = ?, scope = 'department' "
+            "WHERE department_id = ?",
+            (target_id, department_id),
+        )
+        db.execute(
+            "UPDATE contract_manager SET department_id = ? WHERE department_id = ?",
+            (target_id, department_id),
+        )
+    else:
+        db.execute(
+            "UPDATE position SET department_id = NULL, scope = 'shared' "
+            "WHERE department_id = ?",
+            (department_id,),
+        )
+        # No target department: contract grants bound to it cannot cascade
+        # anywhere, so remove them together with the department.
+        db.execute(
+            "DELETE FROM contract_manager WHERE department_id = ?",
+            (department_id,),
+        )
     db.execute("DELETE FROM department WHERE id = ?", (department_id,))
     db.commit()
     log_action("department", "delete", object_id=department_id,

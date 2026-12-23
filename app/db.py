@@ -47,12 +47,13 @@ CREATE TABLE IF NOT EXISTS department (
 );
 CREATE INDEX IF NOT EXISTS idx_department_parent ON department(parent_id);
 
--- 岗位主数据（菜单与按钮权限可按岗位授予或禁止）
+-- 岗位/职位主数据（菜单与按钮权限可按岗位授予或禁止）
 CREATE TABLE IF NOT EXISTS position (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
   code TEXT UNIQUE,
-  department_id INTEGER,             -- NULL = 通用岗位（适用于所有部门）
+  department_id INTEGER,             -- 部门独有职位所属部门；部门通用/独立职位为空
+  scope TEXT NOT NULL DEFAULT 'shared',  -- shared 部门通用 / department 部门独有 / independent 独立于部门
   description TEXT,
   permissions TEXT NOT NULL DEFAULT '[]',  -- 岗位级权限规则（JSON：允许 key / 禁止 !key）
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -234,12 +235,13 @@ CREATE TABLE IF NOT EXISTS contract_tag (
 CREATE INDEX IF NOT EXISTS idx_contract_tag
   ON contract_tag(tag, contract_id);
 
--- 合同管理人（授权他人/部门管理非本人创建的合同；支持查看/修改/文件/删除细粒度权限）
+-- 合同管理人（授权用户 / 部门 / 职位管理非本人创建的合同；支持查看/修改/文件/删除细粒度权限）
 CREATE TABLE IF NOT EXISTS contract_manager (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   contract_id INTEGER NOT NULL,
-  user_id INTEGER,                     -- NULL 表示按部门授权
-  department_id INTEGER,               -- 非空表示该部门全体成员获得授权
+  user_id INTEGER,                     -- 指定用户授权
+  department_id INTEGER,               -- 整个部门（含下级部门）授权
+  position_id INTEGER,                 -- 职位授权（全体任职者）
   can_view INTEGER NOT NULL DEFAULT 1,
   can_edit INTEGER NOT NULL DEFAULT 1,
   can_manage_files INTEGER NOT NULL DEFAULT 1,
@@ -959,9 +961,9 @@ def _seed_system_admin_position(conn, now):
     if row is None:
         cursor = conn.execute(
             """INSERT INTO position
-                 (name, code, department_id, description, permissions,
+                 (name, code, department_id, scope, description, permissions,
                   is_active, sort_order, created_at, updated_at)
-               VALUES (?, ?, NULL, ?, ?, 1, 0, ?, ?)""",
+               VALUES (?, ?, NULL, 'independent', ?, ?, 1, 0, ?, ?)""",
             (
                 SYSTEM_ADMIN_POSITION_NAME,
                 SYSTEM_ADMIN_POSITION_CODE,
@@ -999,6 +1001,7 @@ def _migrate_contract_manager(conn, now):
                  contract_id INTEGER NOT NULL,
                  user_id INTEGER,
                  department_id INTEGER,
+                 position_id INTEGER,
                  can_view INTEGER NOT NULL DEFAULT 1,
                  can_edit INTEGER NOT NULL DEFAULT 1,
                  can_manage_files INTEGER NOT NULL DEFAULT 1,
@@ -1011,16 +1014,18 @@ def _migrate_contract_manager(conn, now):
                )"""
         )
         sel_dept = "department_id" if "department_id" in cols else "NULL"
+        sel_pos = "position_id" if "position_id" in cols else "NULL"
         if "can_view" in cols:
             sel_flags = "can_view, can_edit, can_manage_files, can_delete"
         else:
             sel_flags = "1, 1, 1, 0"
         conn.execute(
             f"""INSERT INTO contract_manager_new
-                  (id, contract_id, user_id, department_id, can_view, can_edit,
-                   can_manage_files, can_delete, granted_by, granted_at)
-                SELECT id, contract_id, user_id, {sel_dept}, {sel_flags},
-                       granted_by, granted_at
+                  (id, contract_id, user_id, department_id, position_id,
+                   can_view, can_edit, can_manage_files, can_delete,
+                   granted_by, granted_at)
+                SELECT id, contract_id, user_id, {sel_dept}, {sel_pos},
+                       {sel_flags}, granted_by, granted_at
                   FROM contract_manager"""
         )
         conn.execute("DROP TABLE contract_manager")
@@ -1028,6 +1033,7 @@ def _migrate_contract_manager(conn, now):
     else:
         for column, ddl in (
             ("department_id", "INTEGER"),
+            ("position_id", "INTEGER"),
             ("can_view", "INTEGER NOT NULL DEFAULT 1"),
             ("can_edit", "INTEGER NOT NULL DEFAULT 1"),
             ("can_manage_files", "INTEGER NOT NULL DEFAULT 1"),
@@ -1046,9 +1052,18 @@ def _migrate_contract_manager(conn, now):
         "ON contract_manager(department_id, contract_id)"
     )
     conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_manager_position "
+        "ON contract_manager(position_id, contract_id)"
+    )
+    conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_manager_contract_dept "
         "ON contract_manager(contract_id, department_id) "
         "WHERE department_id IS NOT NULL"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_manager_contract_position "
+        "ON contract_manager(contract_id, position_id) "
+        "WHERE position_id IS NOT NULL"
     )
 
 
@@ -1202,6 +1217,21 @@ def init_db(app=None):
         pos_cols = {row[1] for row in conn.execute("PRAGMA table_info(position)")}
         if "department_id" not in pos_cols:
             conn.execute("ALTER TABLE position ADD COLUMN department_id INTEGER")
+        if "scope" not in pos_cols:
+            # v2.28.0: 职位归属类型（部门通用 / 部门独有 / 独立于部门）。
+            # 旧数据：绑定部门的视为部门独有；系统管理员职位独立于部门；
+            # 其余空部门职位视为部门通用。
+            conn.execute(
+                "ALTER TABLE position ADD COLUMN scope TEXT NOT NULL DEFAULT 'shared'"
+            )
+            conn.execute(
+                "UPDATE position SET scope = 'department' "
+                "WHERE department_id IS NOT NULL"
+            )
+            conn.execute(
+                "UPDATE position SET scope = 'independent' WHERE code = ?",
+                (SYSTEM_ADMIN_POSITION_CODE,),
+            )
 
         # Attachments used to share the version chain with sealed scans; now
         # every attachment is independent, so restore them as current v1.

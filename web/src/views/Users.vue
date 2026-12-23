@@ -36,10 +36,8 @@ const form = reactive({
   email: "",
 });
 
-// Positions follow the selected department: positions owned by the department
-// itself, positions owned by any ancestor department, and shared positions.
-// A position owned by a department applies to that department and all its
-// descendant departments.
+// 职位归属类型：部门通用 / 独立于部门（任意部门可选）；部门独有仅所属
+// 部门及其下级部门可选。未返回 scope 的历史数据按是否绑定部门推断。
 function deptAncestorIds(deptId) {
   const ids = new Set();
   const guard = new Set();
@@ -53,13 +51,22 @@ function deptAncestorIds(deptId) {
   return ids;
 }
 
+function positionScope(p) {
+  return p.scope || (p.department_id ? "department" : "shared");
+}
+
 const filteredPositions = computed(() => {
   const chain = deptAncestorIds(form.department_id);
-  return positions.value.filter((p) => !p.department_id || chain.has(p.department_id));
+  return positions.value.filter((p) => {
+    if (positionScope(p) !== "department") return true;
+    return Boolean(p.department_id) && chain.has(p.department_id);
+  });
 });
 
 function positionLabel(p) {
-  if (!p.department_id) return `${p.name}（通用）`;
+  const scope = positionScope(p);
+  if (scope === "shared") return `${p.name}（通用）`;
+  if (scope === "independent") return `${p.name}（独立）`;
   if (p.department_id === form.department_id) return p.name;
   const owner = departments.value.find((d) => d.id === p.department_id);
   return `${p.name}（${owner?.name || p.department_name || "上级部门"}）`;
@@ -70,7 +77,8 @@ function onDepartmentChange() {
   const selected = positions.value.find((p) => p.id === form.position_id);
   if (!selected) return;
   const chain = deptAncestorIds(form.department_id);
-  if (selected.department_id && !chain.has(selected.department_id)) {
+  if (positionScope(selected) === "department"
+      && selected.department_id && !chain.has(selected.department_id)) {
     form.position_id = null;
     ElMessage.info("所选职位不适用于当前部门，已自动清空，请重新选择职位。");
   }
@@ -372,7 +380,7 @@ async function confirmReset() {
                   :value="p.id"
                 />
               </el-select>
-              <div class="tool-hint">可选本部门 / 上级部门 / 通用职位 <HintTip content="职位适用于其所属部门及下级部门，职位规则覆盖部门规则。" /></div>
+              <div class="tool-hint">可选本部门 / 上级部门独有职位 + 部门通用 / 独立于部门职位 <HintTip content="部门独有职位适用于其所属部门及下级部门；部门通用职位所有部门可担任；独立于部门职位（如系统管理员）不归属部门体系，任意部门用户可担任。职位规则覆盖部门规则。" /></div>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">

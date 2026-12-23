@@ -3,8 +3,11 @@ from functools import wraps
 
 from flask import abort, flash, g, redirect, request, session, url_for
 
+from .authz import (
+    flatten_grant_flags, matching_manager_grants, user_department_scope_ids,
+    user_position_id,
+)
 from .db import get_db
-from .org_hierarchy import department_id_by_name
 from .permission_catalog import has_permission
 
 
@@ -56,41 +59,12 @@ def role_required(*roles):
     return decorator
 
 
-def _user_department_id(db, user):
-    keys = user.keys() if hasattr(user, "keys") else []
-    dept_id = user["department_id"] if "department_id" in keys else None
-    if dept_id:
-        return dept_id
-    name = user["department"] if "department" in keys else None
-    return department_id_by_name(db, name) if name else None
-
-
-def _explicit_manager_flags(db, user, contract):
-    """Union of permission flags granted directly or through the department."""
-    flags = {"view": False, "edit": False, "files": False, "delete": False}
+def _explicit_manager_flags(user, contract):
+    """Union of permission flags granted via user / department / position."""
     if user is None or contract is None:
-        return flags
-    dept_id = _user_department_id(db, user)
-    rows = db.execute(
-        """SELECT can_view, can_edit, can_manage_files, can_delete
-             FROM contract_manager
-            WHERE contract_id = ?
-              AND (user_id = ? OR (? IS NOT NULL AND department_id = ?))""",
-        (contract["id"], user["id"], dept_id, dept_id),
-    ).fetchall()
-    for row in rows:
-        if row["can_view"]:
-            flags["view"] = True
-        if row["can_edit"]:
-            flags["edit"] = True
-        if row["can_manage_files"]:
-            flags["files"] = True
-        if row["can_delete"]:
-            flags["delete"] = True
-    # Any granted capability implies visibility of the contract.
-    if flags["edit"] or flags["files"] or flags["delete"]:
-        flags["view"] = True
-    return flags
+        return {"view": False, "edit": False, "files": False, "delete": False}
+    rows = matching_manager_grants(get_db(), user, contract["id"])
+    return flatten_grant_flags(rows)
 
 
 def contract_manager_flags(user, contract):
@@ -98,7 +72,8 @@ def contract_manager_flags(user, contract):
 
     Owner / admin / legal keep full view+edit+file rights (delete still needs
     an admin or an explicit delete grant); managers get the union of grants
-    matching them directly or through their department.
+    matching them directly, through their department (own + ancestors) or
+    through their position.
     """
     flags = {"view": False, "edit": False, "files": False, "delete": False}
     if user is None or contract is None:
@@ -109,15 +84,14 @@ def contract_manager_flags(user, contract):
     if user["role"] in ("admin", "legal") or contract["owner_id"] == user["id"]:
         flags.update(view=True, edit=True, files=True)
         return flags
-    return _explicit_manager_flags(get_db(), user, contract)
+    return _explicit_manager_flags(user, contract)
 
 
 def is_contract_manager(user, contract):
     """True when the user holds an explicit manager grant on the contract."""
     if user is None or contract is None:
         return False
-    flags = _explicit_manager_flags(get_db(), user, contract)
-    return any(flags.values())
+    return any(_explicit_manager_flags(user, contract).values())
 
 
 def can_manage_contract(user, contract):
@@ -164,7 +138,7 @@ def can_delete_contract(user, contract):
         return False
     if user["role"] == "admin":
         return has_permission(get_db(), user, "contract_delete")
-    return _explicit_manager_flags(get_db(), user, contract)["delete"]
+    return _explicit_manager_flags(user, contract)["delete"]
 
 
 def can_view_contract(user, contract):
@@ -258,23 +232,32 @@ def visible_contract_where(user):
     if user["role"] in ("admin", "legal"):
         return "c.deleted_at IS NULL", []
 
-    # Every non-privileged role can see contracts they were granted to manage,
-    # either directly or through their department.
+    # Every non-privileged role can see contracts granted to it directly,
+    # through its department (own + ancestors) or through its position.
     manage_scope = (
         "(can_view = 1 OR can_edit = 1 OR can_manage_files = 1 OR can_delete = 1)"
     )
+    db = get_db()
     conditions = [
         "c.id IN (SELECT contract_id FROM contract_manager "
         f"WHERE user_id = ? AND {manage_scope})"
     ]
     params = [user["id"]]
-    dept_id = _user_department_id(get_db(), user)
-    if dept_id:
+    dept_ids = user_department_scope_ids(db, user)
+    if dept_ids:
+        placeholders = ",".join("?" for _ in dept_ids)
         conditions.append(
             "c.id IN (SELECT contract_id FROM contract_manager "
-            f"WHERE department_id = ? AND {manage_scope})"
+            f"WHERE department_id IN ({placeholders}) AND {manage_scope})"
         )
-        params.append(dept_id)
+        params.extend(dept_ids)
+    position_id = user_position_id(user)
+    if position_id:
+        conditions.append(
+            "c.id IN (SELECT contract_id FROM contract_manager "
+            f"WHERE position_id = ? AND {manage_scope})"
+        )
+        params.append(position_id)
 
     if user["role"] == "approver":
         conditions.append(

@@ -14,9 +14,9 @@ from ..company import (
     save_company,
     save_company_seal_path,
 )
+from ..authz import position_applies_to_department
 from ..db import get_db
 from ..departments import department_choices
-from ..org_hierarchy import department_ancestor_ids
 from ..permission_catalog import (
     explain_user_permissions, has_permission, normalize_rules,
     permission_explanation, serialize_rules, user_permission_keys,
@@ -102,7 +102,8 @@ def list_users():
             for row, depth in department_choices(db, include_inactive=False)
         ],
         "positions": as_list(db.execute(
-            """SELECT p.id, p.name, p.department_id, d.name AS department_name
+            """SELECT p.id, p.name, p.department_id, p.scope,
+                      d.name AS department_name
                  FROM position p
                  LEFT JOIN department d ON d.id = p.department_id
                 WHERE p.is_active = 1
@@ -168,7 +169,8 @@ def _validate_user(db, payload, user=None):
 
     if position_id:
         position = db.execute(
-            """SELECT p.id, p.name, p.department_id, d.name AS department_name
+            """SELECT p.id, p.name, p.department_id, p.scope,
+                      d.name AS department_name
                  FROM position p
                  LEFT JOIN department d ON d.id = p.department_id
                 WHERE p.id = ?""",
@@ -176,18 +178,12 @@ def _validate_user(db, payload, user=None):
         ).fetchone()
         if position is None:
             errors.append("请选择有效的岗位。")
-        elif position["department_id"]:
-            # A department-owned position applies to its department and all
-            # descendant departments; shared positions (department_id NULL)
-            # apply everywhere.
-            allowed = (department_ancestor_ids(db, department_id)
-                       if department_id else [])
-            if position["department_id"] not in allowed:
-                owner = position["department_name"] or "所属部门"
-                errors.append(
-                    f"岗位「{position['name']}」属于「{owner}」，仅适用于该部门及其下级部门，"
-                    "与所选部门不一致，请重新选择岗位。"
-                )
+        elif not position_applies_to_department(db, position, department_id):
+            owner = position["department_name"] or "所属部门"
+            errors.append(
+                f"岗位「{position['name']}」属于「{owner}」，仅适用于该部门及其下级部门，"
+                "与所选部门不一致，请重新选择岗位。"
+            )
 
     gender = (payload.get("gender") or "").strip() or None
     if gender and gender not in {

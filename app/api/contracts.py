@@ -183,9 +183,9 @@ def _validate_pricing(db, form, errors, current=None, fee_items=None):
     and three receivable modes (``receivable_fixed`` 收款 /
     ``receivable_unit`` 收款按量 / ``receivable_mixed`` 收款+收款按量).
     Each direction follows the same three shapes:
-      * fixed: amount required and > 0; no fee rows needed;
+      * fixed: amount required (0 allowed); no fee rows needed;
       * unit-only: amount must be empty; fee rows required;
-      * mixed: amount required and > 0; fee rows required.
+      * mixed: amount required (0 allowed); fee rows required.
 
     Only ``amount`` is ever counted in ledger/dashboard/approval totals; fee
     rows are informational unit prices and never enter any money aggregate.
@@ -206,7 +206,9 @@ def _validate_pricing(db, form, errors, current=None, fee_items=None):
         raw_type = default if default in allowed else "fixed_total"
 
     rows = _parse_fee_items(fee_items, errors, db=db)
+    errors_before_amount = len(errors)
     amount = parse_amount(form.get("amount", ""), errors)
+    amount_invalid = amount is None and len(errors) > errors_before_amount
     direction = direction_label(raw_type)
 
     if is_unit_only(raw_type):
@@ -218,17 +220,17 @@ def _validate_pricing(db, form, errors, current=None, fee_items=None):
         if not rows:
             errors.append(f"{direction}按量模式至少需要填写一项处理费用。")
     elif is_mixed(raw_type):
-        if amount is None or amount <= 0:
+        if amount is None and not amount_invalid:
             errors.append(
-                f"{direction}+{direction}按量模式必须填写大于 0 的金额。"
+                f"{direction}+{direction}按量模式必须填写{direction}金额（可为 0）。"
             )
         if not rows:
             errors.append(
                 f"{direction}+{direction}按量模式至少需要填写一项处理费用。"
             )
     else:  # fixed_total / receivable_fixed
-        if amount is None or amount <= 0:
-            errors.append(f"{direction}模式必须填写大于 0 的合同金额。")
+        if amount is None and not amount_invalid:
+            errors.append(f"{direction}模式必须填写合同金额（可为 0）。")
         rows = []  # 固定金额模式忽略明细
 
     return raw_type, amount, rows
@@ -618,17 +620,19 @@ def contract_detail(contract_id):
         (contract_id,),
     ).fetchall()
     managers = db.execute(
-        """SELECT cm.id, cm.user_id, cm.department_id,
+        """SELECT cm.id, cm.user_id, cm.department_id, cm.position_id,
                   cm.can_view, cm.can_edit, cm.can_manage_files, cm.can_delete,
                   cm.granted_at, cm.granted_by,
                   u.display_name, u.username,
                   COALESCE(ud.name, u.department) AS department,
                   d.name AS department_name,
+                  p.name AS position_name,
                   gu.display_name AS granted_by_name
              FROM contract_manager cm
              LEFT JOIN user u ON u.id = cm.user_id
              LEFT JOIN department d ON d.id = cm.department_id
              LEFT JOIN department ud ON ud.id = u.department_id
+             LEFT JOIN position p ON p.id = cm.position_id
              LEFT JOIN user gu ON gu.id = cm.granted_by
             WHERE cm.contract_id = ?
             ORDER BY cm.id""",
@@ -637,6 +641,14 @@ def contract_detail(contract_id):
     departments = db.execute(
         "SELECT id, name, parent_id FROM department "
         "WHERE is_active = 1 ORDER BY sort_order, id"
+    ).fetchall()
+    positions = db.execute(
+        """SELECT p.id, p.name, p.department_id, p.scope,
+                  d.name AS department_name
+             FROM position p
+             LEFT JOIN department d ON d.id = p.department_id
+            WHERE p.is_active = 1
+            ORDER BY p.sort_order, p.name"""
     ).fetchall()
     owner = db.execute(
         "SELECT display_name FROM user WHERE id = ?", (contract["owner_id"],)
@@ -733,6 +745,17 @@ def contract_detail(contract_id):
         "departments": [
             {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"]}
             for row in departments
+        ],
+        "positions": [
+            {
+                "id": row["id"], "name": row["name"],
+                "department_id": row["department_id"],
+                "scope": row["scope"] or (
+                    "department" if row["department_id"] else "shared"
+                ),
+                "department_name": row["department_name"],
+            }
+            for row in positions
         ],
         "renewed_from": renewed_from,
         "renewals": renewal_items,
@@ -1719,6 +1742,11 @@ def _manager_row_label(db, row):
             "SELECT name FROM department WHERE id = ?", (row["department_id"],)
         ).fetchone()
         return f"部门「{dept['name']}」" if dept else f"部门 {row['department_id']}"
+    if "position_id" in row.keys() and row["position_id"]:
+        pos = db.execute(
+            "SELECT name FROM position WHERE id = ?", (row["position_id"],)
+        ).fetchone()
+        return f"职位「{pos['name']}」" if pos else f"职位 {row['position_id']}"
     return "管理人"
 
 
@@ -1768,9 +1796,10 @@ def add_manager(contract_id):
             return fail("该部门已在合同管理人中，可直接修改其权限。", 409)
         cursor = db.execute(
             """INSERT INTO contract_manager
-                 (contract_id, user_id, department_id, can_view, can_edit,
-                  can_manage_files, can_delete, granted_by, granted_at)
-               VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)""",
+                 (contract_id, user_id, department_id, position_id,
+                  can_view, can_edit, can_manage_files, can_delete,
+                  granted_by, granted_at)
+               VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)""",
             (contract_id, department_id, view, edit, files, delete,
              user["id"], now_str()),
         )
@@ -1778,10 +1807,52 @@ def add_manager(contract_id):
         label = f"部门「{dept['name']}」"
         log_action("contract", "grant_manager", object_id=contract_id,
                    contract_id=contract_id,
-                   detail=f"授权{label}管理该合同（{flags_text}）")
+                   detail=f"授权{label}（含下级部门）管理该合同（{flags_text}）")
         return ok(
             {"id": cursor.lastrowid, "department_id": department_id},
-            message=f"已授权{label}管理该合同（{flags_text}）。",
+            message=f"已授权{label}（含下级部门）管理该合同（{flags_text}）。",
+        )
+
+    raw_position = payload.get("position_id")
+    try:
+        position_id = (
+            int(raw_position)
+            if raw_position not in (None, "", "null") else None
+        )
+    except (TypeError, ValueError):
+        return fail("职位参数无效。", 422)
+
+    if position_id:
+        position = db.execute(
+            "SELECT * FROM position WHERE id = ? AND is_active = 1",
+            (position_id,),
+        ).fetchone()
+        if position is None:
+            return fail("未找到该职位，请检查职位列表。", 404)
+        existing = db.execute(
+            "SELECT id FROM contract_manager "
+            "WHERE contract_id = ? AND position_id = ?",
+            (contract_id, position_id),
+        ).fetchone()
+        if existing:
+            return fail("该职位已在合同管理人中，可直接修改其权限。", 409)
+        cursor = db.execute(
+            """INSERT INTO contract_manager
+                 (contract_id, user_id, department_id, position_id,
+                  can_view, can_edit, can_manage_files, can_delete,
+                  granted_by, granted_at)
+               VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)""",
+            (contract_id, position_id, view, edit, files, delete,
+             user["id"], now_str()),
+        )
+        db.commit()
+        label = f"职位「{position['name']}」"
+        log_action("contract", "grant_manager", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"授权{label}（全体任职者）管理该合同（{flags_text}）")
+        return ok(
+            {"id": cursor.lastrowid, "position_id": position_id},
+            message=f"已授权{label}（全体任职者）管理该合同（{flags_text}）。",
         )
 
     username = (payload.get("username") or "").strip()
@@ -1812,9 +1883,10 @@ def add_manager(contract_id):
 
     cursor = db.execute(
         """INSERT INTO contract_manager
-             (contract_id, user_id, department_id, can_view, can_edit,
-              can_manage_files, can_delete, granted_by, granted_at)
-           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)""",
+             (contract_id, user_id, department_id, position_id,
+              can_view, can_edit, can_manage_files, can_delete,
+              granted_by, granted_at)
+           VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)""",
         (contract_id, target["id"], view, edit, files, delete,
          user["id"], now_str()),
     )

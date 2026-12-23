@@ -9,7 +9,7 @@ import {
   isUnitOnlyMode, usesFeeItems, pricingAmountLabel, pricingModeHint,
 } from "../pricing";
 import { filterMasterItems } from "../masterFilter";
-import { isPositiveAmount, isNonNegativeAmount, firstFieldError } from "../validators";
+import { isNonNegativeAmount, firstFieldError } from "../validators";
 import { amountToChinese } from "../moneyText";
 import DataTable from "../components/DataTable.vue";
 
@@ -901,11 +901,11 @@ async function submit(mode = "draft") {
   const amountText = String(form.amount ?? "").trim();
   if (isUnitOnly.value) {
     if (amountText) {
-      ElMessage.warning("按量计费的合同金额应留空，只有付款金额才计入统计。");
+      ElMessage.warning("按量模式的合同金额应留空，实际收付款金额不计入统计。");
       return;
     }
-  } else if (!isPositiveAmount(form.amount)) {
-    ElMessage.warning("付款金额必须是大于 0 的数字（最多两位小数）。");
+  } else if (!amountText || !isNonNegativeAmount(form.amount)) {
+    ElMessage.warning(`${amountLabel.value}必须填写数字（可为 0，最多两位小数）。`);
     return;
   }
   if (feeItemsEnabled.value) {

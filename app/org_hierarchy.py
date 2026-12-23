@@ -5,9 +5,9 @@ downward-looking traversal rules:
 
 * permission rules cascade from a parent department to all descendants
   (applied top-down, so a child department can override its parent);
-* a position owned by a department is applicable to that department **and its
-  descendant departments** (shared positions with ``department_id IS NULL``
-  apply everywhere);
+* positions have three organizational scopes (see ``authz.py``): department
+  shared (any department), department-only (owning department + descendants)
+  and independent (no department affiliation);
 * a ``department_manager`` approval node uses the department's own manager,
   walking up the tree when the department has none.
 """

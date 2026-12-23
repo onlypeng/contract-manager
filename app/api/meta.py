@@ -208,11 +208,19 @@ def bootstrap():
         "unread_notifications": notify_count(db, user["id"]),
         "unread_todos": todo_unread_count(db, user["id"]),
         "positions": [
-            {"id": row["id"], "name": row["name"], "code": row["code"],
-             "department_id": row["department_id"]}
+            {
+                "id": row["id"], "name": row["name"], "code": row["code"],
+                "department_id": row["department_id"],
+                "scope": row["scope"] or (
+                    "department" if row["department_id"] else "shared"
+                ),
+                "department_name": row["department_name"],
+            }
             for row in db.execute(
-                "SELECT id, name, code, department_id FROM position "
-                "WHERE is_active = 1 ORDER BY sort_order, name"
+                "SELECT p.id, p.name, p.code, p.department_id, p.scope, "
+                "d.name AS department_name "
+                "FROM position p LEFT JOIN department d ON d.id = p.department_id "
+                "WHERE p.is_active = 1 ORDER BY p.sort_order, p.name"
             ).fetchall()
         ],
         "permission_catalog": PERMISSION_GROUPS,

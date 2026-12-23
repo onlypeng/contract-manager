@@ -51,10 +51,11 @@ const attachmentExtText = computed(() =>
 const managerForm = reactive({
   mode: "create",           // create | edit
   rowId: null,
-  targetType: "user",       // user | department
+  targetType: "user",       // user | department | position
   targetLabel: "",
   username: "",
   department_id: null,
+  position_id: null,
   view: true,
   edit: true,
   files: true,
@@ -700,11 +701,30 @@ async function doDelete() {
 }
 
 function managerLabel(row) {
+  if (row.position_id && !row.user_id && !row.department_id) {
+    return `职位「${row.position_name || row.position_id}」`;
+  }
   if (row.department_id && !row.user_id) {
     return `部门「${row.department_name || row.department_id}」`;
   }
   return row.display_name || row.username || "-";
 }
+
+const managerPositionGroups = computed(() => {
+  const list = detail.value?.positions || [];
+  const scopeOf = (p) => p.scope || (p.department_id ? "department" : "shared");
+  const groups = [
+    { key: "shared", label: "部门通用（所有部门）" },
+    { key: "department", label: "部门独有（含下级部门）" },
+    { key: "independent", label: "独立于部门" },
+  ];
+  return groups
+    .map((g) => ({
+      ...g,
+      items: list.filter((p) => scopeOf(p) === g.key),
+    }))
+    .filter((g) => g.items.length);
+});
 
 function managerFlagList(row) {
   const list = [];
@@ -732,6 +752,7 @@ function openAddManager() {
     targetLabel: "",
     username: "",
     department_id: null,
+    position_id: null,
     view: true,
     edit: true,
     files: true,
@@ -744,10 +765,13 @@ function openEditManager(row) {
   Object.assign(managerForm, {
     mode: "edit",
     rowId: row.id,
-    targetType: row.department_id && !row.user_id ? "department" : "user",
+    targetType: row.position_id && !row.user_id && !row.department_id
+      ? "position"
+      : row.department_id && !row.user_id ? "department" : "user",
     targetLabel: managerLabel(row),
     username: row.username || "",
     department_id: row.department_id || null,
+    position_id: row.position_id || null,
     view: Boolean(row.can_view),
     edit: Boolean(row.can_edit),
     files: Boolean(row.can_manage_files),
@@ -781,6 +805,12 @@ async function submitManager() {
       return;
     }
     payload = { department_id: managerForm.department_id, permissions };
+  } else if (managerForm.targetType === "position") {
+    if (!managerForm.position_id) {
+      ElMessage.warning("请选择职位");
+      return;
+    }
+    payload = { position_id: managerForm.position_id, permissions };
   } else {
     const fieldError = firstFieldError(
       { username: managerForm.username }, { username: "管理人名" }
@@ -1159,14 +1189,21 @@ useDataRefresh(() => {
                     <template #default="{ row }">
                       <strong>{{ managerLabel(row) }}</strong>
                       <div class="tool-hint">
-                        <template v-if="row.department_id && !row.user_id">部门授权 · 全体成员</template>
+                        <template v-if="row.position_id && !row.user_id && !row.department_id">
+                          职位授权 · 全体任职者
+                        </template>
+                        <template v-else-if="row.department_id && !row.user_id">
+                          部门授权 · 含下级部门
+                        </template>
                         <template v-else>{{ row.username }}</template>
                       </div>
                     </template>
                   </el-table-column>
                   <el-table-column label="部门" width="96">
                     <template #default="{ row }">
-                      {{ row.department_id && !row.user_id ? row.department_name || "-" : row.department || "-" }}
+                      {{ row.department_id
+                        ? row.department_name || "-"
+                        : row.position_id ? row.department_name || "—" : row.department || "-" }}
                     </template>
                   </el-table-column>
                   <el-table-column label="权限" min-width="150">
@@ -1193,7 +1230,7 @@ useDataRefresh(() => {
                   </el-table-column>
                 </DataTable>
                 <div class="tool-hint" style="margin-top: 8px">
-                  可授权给具体用户或整个部门，并按查看 / 修改 / 管理文件 / 删除单独控制权限。
+                  可授权给具体用户、整个部门（含下级部门）或职位（全体任职者），并按查看 / 修改 / 管理文件 / 删除单独控制权限。
                   发起人及 admin / legal 始终拥有管理权限。
                 </div>
               </el-col>
@@ -1670,7 +1707,8 @@ useDataRefresh(() => {
     <!-- 添加 / 调整合同管理人 -->
     <el-dialog v-model="managerOpen" :title="managerDialogTitle" width="520px">
       <p class="tool-hint" style="margin-top: 0">
-        被授权的用户或部门成员只能在本合同范围内行使勾选的权限；查看是其他权限的前提。
+        被授权的用户、部门成员或职位任职者只能在本合同范围内行使勾选的权限；查看是其他权限的前提。
+        部门授权同时覆盖其下级部门。
       </p>
       <el-form label-position="top">
         <template v-if="managerForm.mode === 'edit'">
@@ -1683,6 +1721,7 @@ useDataRefresh(() => {
             <el-radio-group v-model="managerForm.targetType">
               <el-radio value="user">指定用户</el-radio>
               <el-radio value="department">整个部门</el-radio>
+              <el-radio value="position">职位</el-radio>
             </el-radio-group>
           </el-form-item>
           <el-form-item v-if="managerForm.targetType === 'user'" label="选择用户">
@@ -1695,8 +1734,8 @@ useDataRefresh(() => {
               />
             </el-select>
           </el-form-item>
-          <el-form-item v-else label="选择部门">
-            <el-select v-model="managerForm.department_id" filterable placeholder="选择部门（该部门全体成员生效）" style="width: 100%">
+          <el-form-item v-else-if="managerForm.targetType === 'department'" label="选择部门">
+            <el-select v-model="managerForm.department_id" filterable placeholder="选择部门（该部门及下级部门成员生效）" style="width: 100%">
               <el-option
                 v-for="dept in detail?.departments || []"
                 :key="dept.id"
@@ -1704,6 +1743,23 @@ useDataRefresh(() => {
                 :value="dept.id"
               />
             </el-select>
+          </el-form-item>
+          <el-form-item v-else label="选择职位">
+            <el-select v-model="managerForm.position_id" filterable placeholder="选择职位（该职位全体任职者生效）" style="width: 100%">
+              <el-option-group
+                v-for="grp in managerPositionGroups"
+                :key="grp.key"
+                :label="grp.label"
+              >
+                <el-option
+                  v-for="pos in grp.items"
+                  :key="pos.id"
+                  :label="pos.department_name ? `${pos.name}（${pos.department_name}）` : pos.name"
+                  :value="pos.id"
+                />
+              </el-option-group>
+            </el-select>
+            <div class="tool-hint">授权给职位后，当前及今后担任该职位的用户都会获得对应权限。</div>
           </el-form-item>
         </template>
         <el-form-item label="权限设置">

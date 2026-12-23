@@ -20,12 +20,25 @@ const form = reactive({
   id: null,
   name: "",
   code: "",
+  scope: "shared",
   department_id: null,
   description: "",
   is_active: true,
   sort_order: 0,
   permissions: [],
 });
+
+const SCOPE_LABELS = {
+  shared: "部门通用",
+  department: "部门独有",
+  independent: "独立于部门",
+};
+function scopeOf(row) {
+  return row.scope || (row.department_id ? "department" : "shared");
+}
+function onScopeChange() {
+  if (form.scope !== "department") form.department_id = null;
+}
 
 const perms = computed(() => session.meta?.permissions || {});
 const canManage = computed(() => Boolean(perms.value.can_manage_positions));
@@ -37,10 +50,13 @@ const filterDepartment = ref(route.query.department_id ? String(route.query.depa
 const filteredRows = computed(() => {
   if (filterDepartment.value === "all") return rows.value;
   if (filterDepartment.value === "general") {
-    return rows.value.filter((row) => !row.department_id);
+    return rows.value.filter((row) => scopeOf(row) === "shared");
+  }
+  if (filterDepartment.value === "independent") {
+    return rows.value.filter((row) => scopeOf(row) === "independent");
   }
   const deptId = Number(filterDepartment.value);
-  return rows.value.filter((row) => row.department_id === deptId);
+  return rows.value.filter((row) => scopeOf(row) === "department" && row.department_id === deptId);
 });
 
 watch(filterDepartment, () => tableRef.value?.resetPage());
@@ -86,8 +102,8 @@ const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) 
 function openCreate() {
   dialogMode.value = "create";
   Object.assign(form, {
-    id: null, name: "", code: "", department_id: null, description: "",
-    is_active: true, sort_order: 0, permissions: [],
+    id: null, name: "", code: "", scope: "shared", department_id: null,
+    description: "", is_active: true, sort_order: 0, permissions: [],
   });
   dialogOpen.value = true;
 }
@@ -98,6 +114,7 @@ function openEdit(row) {
     id: row.id,
     name: row.name,
     code: row.code || "",
+    scope: scopeOf(row),
     department_id: row.department_id || null,
     description: row.description || "",
     is_active: Boolean(row.is_active),
@@ -114,12 +131,17 @@ async function save() {
     ElMessage.warning("请填写职位名称");
     return;
   }
+  if (form.scope === "department" && !form.department_id) {
+    ElMessage.warning("部门独有职位请选择所属部门");
+    return;
+  }
   busy.value = true;
   try {
     const payload = {
       name: form.name.trim(),
       code: form.code.trim(),
-      department_id: form.department_id || null,
+      scope: form.scope,
+      department_id: form.scope === "department" ? form.department_id : null,
       description: form.description,
       is_active: form.is_active,
       sort_order: Number(form.sort_order) || 0,
@@ -185,7 +207,7 @@ async function remove(row) {
       </div>
     </div>
 
-    <div class="inline-note">职位配置说明 <HintTip content="按公司职能配置职位：合同业务权限与系统维护权限（用户/部门/职位/流程/字典/公司/邮件/日志）均可按职位或部门授予，系统管理不再由角色独占；预置通用职位「系统管理员」默认绑定 admin 账号。职位归属某部门时，适用于该部门及其下级部门；留空为通用职位（全部部门）。职位规则覆盖部门规则，规则支持「允许」与「禁止」。" /></div>
+    <div class="inline-note">职位配置说明 <HintTip content="职位分三种归属：部门通用（所有部门都可担任）、部门独有（仅所属部门及其下级部门可担任）、独立于部门（不归属部门体系，任意部门用户可担任，如系统管理员）。合同管理与合同权限均可按用户 / 部门 / 职位授权；职位规则覆盖部门规则，规则支持「允许」与「禁止」。" /></div>
 
     <div class="panel">
       <div class="panel-head">
@@ -193,7 +215,8 @@ async function remove(row) {
         <div class="pos-toolbar">
           <el-select v-model="filterDepartment" size="small" style="width: 170px">
             <el-option label="全部职位" value="all" />
-            <el-option label="通用职位" value="general" />
+            <el-option label="部门通用" value="general" />
+            <el-option label="独立于部门" value="independent" />
             <el-option v-for="d in departments" :key="d.id" :label="d.label || d.name" :value="String(d.id)" />
           </el-select>
           <span class="tool-hint">共 {{ filteredRows.length }} / {{ rows.length }} 个职位</span>
@@ -206,13 +229,20 @@ async function remove(row) {
         <el-table-column label="职位编码" width="130">
           <template #default="{ row }"><span class="mono">{{ row.code || "-" }}</span></template>
         </el-table-column>
+        <el-table-column label="归属类型" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="scopeOf(row) === 'shared'" size="small" type="info" effect="plain">部门通用</el-tag>
+            <el-tag v-else-if="scopeOf(row) === 'independent'" size="small" type="warning" effect="plain">独立于部门</el-tag>
+            <el-tag v-else size="small" type="primary" effect="plain">部门独有</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="所属部门" width="170">
           <template #default="{ row }">
-            <el-tag v-if="!row.department_id" size="small" type="info" effect="plain">通用</el-tag>
-            <template v-else>
+            <template v-if="scopeOf(row) === 'department'">
               <span>{{ row.department_name || "-" }}</span>
               <el-tag size="small" type="info" effect="plain" style="margin-left: 6px">含下级</el-tag>
             </template>
+            <span v-else class="tool-hint">{{ scopeOf(row) === 'shared' ? "全部部门可用" : "不归属部门" }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="description" label="说明" min-width="200" show-overflow-tooltip>
@@ -260,11 +290,25 @@ async function remove(row) {
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
-            <el-form-item label="所属部门">
-              <el-select v-model="form.department_id" clearable filterable placeholder="通用职位（适用于所有部门）" style="width: 100%">
+            <el-form-item label="归属类型">
+              <el-radio-group v-model="form.scope" @change="onScopeChange">
+                <el-radio value="shared">部门通用</el-radio>
+                <el-radio value="department">部门独有</el-radio>
+                <el-radio value="independent">独立于部门</el-radio>
+              </el-radio-group>
+              <div class="tool-hint">{{ {
+                shared: "所有部门通用，任意部门用户都可担任该职位。",
+                department: "仅所属部门及其下级部门可担任该职位。",
+                independent: "不归属任何部门体系（如系统管理员），任意部门用户可担任。",
+              }[form.scope] }}</div>
+            </el-form-item>
+          </el-col>
+          <el-col v-if="form.scope === 'department'" :xs="24" :sm="12">
+            <el-form-item label="所属部门" required>
+              <el-select v-model="form.department_id" clearable filterable placeholder="选择部门独有职位的所属部门" style="width: 100%">
                 <el-option v-for="d in departments" :key="d.id" :label="d.label || d.name" :value="d.id" />
               </el-select>
-              <div class="tool-hint">部门适用范围 <HintTip content="留空为通用职位（全部部门可选）；指定部门后，适用于该部门及其下级部门的用户。" /></div>
+              <div class="tool-hint">适用于该部门及其下级部门的用户 <HintTip content="部门独有职位仅所属部门及其下级部门用户可担任；部门通用与独立于部门的职位不绑定部门，任意部门用户均可担任。" /></div>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12">
