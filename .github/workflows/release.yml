@@ -3,7 +3,9 @@ name: Release
 # Program-only upgrades do not need a Docker rebuild: this workflow compiles
 # the SPA, packs the application release zip (app/ + web/dist/ + wsgi.py ...)
 # and publishes it to GitHub Releases so 「系统升级」 can auto-detect/download
-# it. Docker images are built separately by docker.yml only when environment
+# it. Pushes to main/master auto-bump VERSION (or use a manually raised VERSION)
+# and create a new tag, so every code commit produces a strictly newer release.
+# Docker images are built separately by docker.yml only when environment
 # files (Dockerfile / requirements / package manifests / deploy) change.
 on:
   push:
@@ -33,6 +35,81 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Resolve release version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag || '' }}
+        run: |
+          set -e
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          def parse(value):
+              match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", (value or "").strip())
+              return tuple(int(part) for part in match.groups()) if match else None
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          with open("VERSION", encoding="utf-8") as fh:
+              current = parse(fh.read())
+          if not current:
+              sys.exit("VERSION must be MAJOR.MINOR.PATCH")
+
+          tags = []
+          for line in git("tag", "-l", "v[0-9]*.[0-9]*.[0-9]*").splitlines():
+              parsed = parse(line)
+              if parsed:
+                  tags.append(parsed)
+          latest_tag = max(tags) if tags else (0, 0, 0)
+
+          ref_type = os.environ["REF_TYPE"]
+          ref_name = os.environ["REF_NAME"]
+          input_tag = os.environ.get("INPUT_TAG", "")
+
+          # Explicit tag (tag push or manual dispatch input) takes the given
+          # version; branch pushes auto-bump so every commit ships an upgrade
+          # package with a strictly newer version for 「系统升级」.
+          if ref_type == "tag":
+              version = parse(ref_name)
+              bumped = False
+          elif input_tag:
+              version = parse(input_tag)
+              bumped = False
+          elif current > latest_tag:
+              version = current
+              bumped = True
+          else:
+              version = (latest_tag[0], latest_tag[1], latest_tag[2] + 1)
+              bumped = True
+
+          if not version:
+              sys.exit("Release tag must be vMAJOR.MINOR.PATCH")
+
+          text = ".".join(str(part) for part in version)
+          tag = "v" + text
+          if bumped and text != ".".join(str(part) for part in current):
+              with open("VERSION", "w", encoding="utf-8") as fh:
+                  fh.write(text + "\n")
+              git("config", "user.name", "github-actions[bot]")
+              git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+              git("add", "VERSION")
+              subprocess.check_call(
+                  ["git", "commit", "-m", f"chore: bump version to {text} [skip ci]"]
+              )
+              git("push", "origin", f"HEAD:{ref_name}")
+
+          print(f"Release version: {text} (tag {tag}), latest published tag: {'.'.join(map(str, latest_tag))}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={text}\n")
+              fh.write(f"tag={tag}\n")
+          PY
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -51,18 +128,6 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Read app version
-        id: version
-        run: |
-          set -e
-          VERSION="$(tr -d '[:space:]' < VERSION)"
-          if [ -z "$VERSION" ]; then
-            echo "VERSION is empty" >&2
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "App version: $VERSION"
-
       - name: Build release package and checksum
         run: |
           set -e
@@ -79,14 +144,7 @@ jobs:
         run: |
           set -e
           VERSION="${{ steps.version.outputs.version }}"
-          INPUT_TAG="${{ github.event.inputs.tag }}"
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${{ github.ref_name }}"
-          elif [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          else
-            TAG="v${VERSION}"
-          fi
+          TAG="${{ steps.version.outputs.tag }}"
           ZIP="dist/contract-manager-release-${VERSION}.zip"
           SUM="${ZIP}.sha256"
           ls -lh "$ZIP" "$SUM"
