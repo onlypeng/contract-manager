@@ -581,24 +581,6 @@ a { color: var(--app-primary); text-decoration: none; }
 .sub-tabs :deep(.el-tabs__item.is-active) { color: var(--app-primary); font-weight: 750; }
 .sub-tabs :deep(.el-tabs__active-bar) { height: 2px; }
 
-/* 工作台分组折叠块 */
-.dashboard-groups { margin-bottom: 16px; }
-.dashboard-groups .el-collapse-item__header {
-  height: 46px;
-  padding: 0 18px;
-  border-radius: 12px;
-  font-size: 13.5px;
-  font-weight: 750;
-  background: var(--app-surface);
-  border: 1px solid var(--app-line);
-  transition: background 0.15s ease;
-}
-.dashboard-groups .el-collapse-item__header:hover { background: #f8faff; }
-.dashboard-groups .el-collapse-item__wrap { border-bottom: 0; background: transparent; }
-.dashboard-groups .el-collapse-item__content { padding: 14px 0 0; }
-.dashboard-group-title { display: inline-flex; align-items: center; gap: 8px; }
-.dashboard-group-sub { font-size: 12px; font-weight: 500; color: var(--app-muted); margin-left: 6px; }
-
 /* ---------- 待办卡 ---------- */
 .todo-card {
   border: 1px solid var(--app-line);
