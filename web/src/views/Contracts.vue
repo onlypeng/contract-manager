@@ -376,12 +376,12 @@ function formatAmount(value) {
 
 function canSignedEdit(row) {
   return row.source === "signed" && row.status === "signed"
-    && can("contract_edit");
+    && can("contract:update");
 }
 
 function canSignedArchive(row) {
   return row.source === "signed" && row.status === "signed"
-    && can("contract_archive");
+    && can("contract:archive");
 }
 
 async function archiveContract(row) {
@@ -594,20 +594,24 @@ watch(
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">合同台账</div>
+        <div class="page-heading-sub">先按分组、标签与状态筛选，再对结果执行批量操作</div>
+      </div>
       <div class="page-actions">
-        <el-button v-if="can('contract_create')" type="primary" @click="router.push('/contracts/new')">
+        <el-button v-if="can('contract:create')" type="primary" @click="router.push('/contracts/new')">
           <el-icon><Plus /></el-icon> 新建内部合同
         </el-button>
-        <el-button v-if="can('contract_external')" @click="router.push('/contracts/external/new')">
+        <el-button v-if="can('contract:external')" @click="router.push('/contracts/external/new')">
           <el-icon><Download /></el-icon> 新建外部合同
         </el-button>
-        <el-button v-if="can('contract_signed_entry')" @click="router.push('/signed-contracts/new')">
+        <el-button v-if="can('contract:signed_entry')" @click="router.push('/signed-contracts/new')">
           <el-icon><DocumentChecked /></el-icon> 录入已签合同
         </el-button>
-        <el-button v-if="can('contract_import')" @click="openImport">
+        <el-button v-if="can('contract:import')" @click="openImport">
           <el-icon><Upload /></el-icon> 批量导入
         </el-button>
-        <el-button v-if="can('contract_export')" type="success" plain @click="exportExcel">
+        <el-button v-if="can('contract:export')" type="success" plain @click="exportExcel">
           <el-icon><Document /></el-icon> 批量导出
         </el-button>
       </div>
@@ -629,7 +633,7 @@ watch(
       <el-select v-model="filters.source" placeholder="全部来源" clearable class="filter-source" @change="onSourceChange">
         <el-option label="系统内创建" value="internal" />
         <el-option label="外部登记" value="external" />
-        <el-option v-if="can('menu_signed_contracts')" label="已签录入" value="signed" />
+        <el-option v-if="can('contract:read')" label="已签录入" value="signed" />
       </el-select>
 
       <el-select v-model="filters.status" placeholder="全部状态" clearable class="filter-status" @change="applyFilters">
@@ -690,7 +694,7 @@ watch(
     <div v-if="selectedRows.length" class="bulk-bar">
       <span class="bulk-count">已选 <strong>{{ selectedRows.length }}</strong> 项</span>
       <el-button
-        v-if="can('contract_archive')"
+        v-if="can('contract:archive')"
         size="small"
         type="success"
         plain
@@ -700,7 +704,7 @@ watch(
         <el-icon><CircleCheck /></el-icon>批量归档
       </el-button>
       <el-button
-        v-if="can('contract_edit')"
+        v-if="can('contract:update')"
         size="small"
         plain
         :loading="bulkBusy"
@@ -709,7 +713,7 @@ watch(
         <el-icon><FolderOpened /></el-icon>批量设置分组
       </el-button>
       <el-button
-        v-if="can('contract_edit')"
+        v-if="can('contract:update')"
         size="small"
         plain
         :loading="bulkBusy"
@@ -718,7 +722,7 @@ watch(
         <el-icon><PriceTag /></el-icon>添加标签
       </el-button>
       <el-button
-        v-if="can('contract_edit')"
+        v-if="can('contract:update')"
         size="small"
         plain
         :loading="bulkBusy"
@@ -727,7 +731,7 @@ watch(
         <el-icon><PriceTag /></el-icon>移除标签
       </el-button>
       <el-button
-        v-if="can('contract_export')"
+        v-if="can('contract:export')"
         size="small"
         type="success"
         plain
@@ -736,7 +740,7 @@ watch(
         <el-icon><Document /></el-icon>导出所选
       </el-button>
       <el-button
-        v-if="can('contract_delete')"
+        v-if="can('contract:delete')"
         size="small"
         type="danger"
         plain
@@ -1144,21 +1148,8 @@ watch(
 @media (max-width: 640px) {
   .signed-stat.is-wide { grid-column: span 1; }
 }
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  padding: 12px 14px;
-  background: #fff;
-  border: 1px solid var(--app-line);
-  border-radius: 14px;
-  box-shadow: var(--app-shadow);
-  margin-bottom: 12px;
-}
-.filter-search { flex: 1 1 280px; min-width: 200px; }
-.filter-status { width: 150px; }
-.chip-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.filter-search { flex: 1 1 280px !important; min-width: 200px; }
+.filter-status { width: 150px !important; }
 .table-foot {
   display: flex;
   flex-wrap: wrap;

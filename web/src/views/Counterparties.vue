@@ -59,7 +59,7 @@ const deleting = ref(null);
 const migrateTo = ref("");
 
 const { can } = usePermissions();
-const canManage = computed(() => can("counterparty_manage"));
+const canManage = computed(() => can("counterparty:manage"));
 const categoryOptions = computed(() => {
   const list = session.meta?.dicts?.counterparty_category || [];
   const active = list.filter((item) => item.is_active !== false && item.is_active !== 0);
@@ -187,6 +187,10 @@ async function confirmDelete() {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">相对方管理</div>
+        <div class="page-heading-sub">维护合作单位及其分组标签，录入合同时自动带出</div>
+      </div>
       <div class="page-actions">
         <el-input v-model="keyword" clearable placeholder="搜索名称 / 联系人 / 税号" style="width: 220px" @input="onKeywordInput" @keyup.enter="reloadNow" @clear="reloadNow" />
         <el-select v-model="filters.group_name" clearable placeholder="全部分组" style="width: 150px" @change="reloadNow">

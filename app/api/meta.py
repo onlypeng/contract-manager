@@ -2,6 +2,9 @@
 from ..company import company_has_seal, read_company
 from ..contracts import SORT_LABELS, STATUS_LABELS, unified_archive_location
 from ..counterparties import counterparty_choices
+from ..access_scopes import actor_assign_context
+from ..authz import normalize_position_scope
+from ..data_scope import SCOPE_LABELS, SCOPE_LEVELS
 from ..db import get_db
 from ..departments import department_choices
 from ..dictionaries import dict_options
@@ -12,20 +15,11 @@ from ..tags import tag_options
 from ..version import APP_VERSION
 from ..notifications import notify_count, todo_unread_count
 from ..permission_catalog import (
-    PERMISSION_GROUPS, permissions_payload, user_permission_keys,
+    IMPLIES, PERMISSION_GROUPS, permissions_payload, user_permission_keys,
 )
+from ..roles import ROLE_LABELS, role_labels_map, role_options, roles_for_user
 from ..system_config import table_page_size_config
-from ._helpers import (
-    api_bp, api_login_required, ok, public, resolve_user,
-)
-
-ROLE_LABELS = {
-    "admin": "管理员",
-    "legal": "法务",
-    "business": "业务发起人",
-    "approver": "审批人",
-    "viewer": "只读",
-}
+from ._helpers import api_bp, api_login_required, ok, public, resolve_user
 
 APPROVER_TYPE_LABELS = {
     "role": "按角色",
@@ -58,6 +52,23 @@ def bootstrap():
         }
         for row, depth in department_choices(db)
     ]
+    # Department ownership choices offered when creating / entering a contract.
+    # Mirrors `_validate_department`: holders of data_scope_all may assign any
+    # active department, ordinary authors are confined to their own department.
+    active_departments = [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "depth": depth,
+            "label": ("　" * depth) + row["name"],
+        }
+        for row, depth in department_choices(db, include_inactive=False)
+    ]
+    perm_keys = user_permission_keys(db, user)
+    allowed_dept_ids = actor_assign_context(db, user)["allowed_ids"]
+    assignable_departments = [
+        dept for dept in active_departments if dept["id"] in allowed_dept_ids
+    ]
 
     position_id = user["position_id"] if "position_id" in user.keys() else None
     position_name = None
@@ -67,18 +78,16 @@ def bootstrap():
         ).fetchone()
         position_name = row["name"] if row else None
 
-    perm_keys = user_permission_keys(db, user)
-
     # Least-privilege bootstrap: viewers/approvers get selection labels only,
     # not counterparty bank/tax contacts, full user directory or company bank
     # details. Contract authors keep the fields needed by the live auto-fill
     # panel in the editor.
     authoring = bool(perm_keys & {
-        "contract_create", "contract_edit", "contract_external",
-        "contract_signed_entry", "template_manage", "menu_templates",
+        "contract:create", "contract:update", "contract:external",
+        "contract:signed_entry", "template:manage", "template:read",
     })
     sensitive_counterparty = authoring or bool(perm_keys & {
-        "counterparty_manage", "menu_counterparties",
+        "counterparty:manage", "counterparty:read",
     })
     cp_rows = counterparty_choices(db, include_inactive=False)
     cp_tags = tag_map(db, "counterparty", [row["id"] for row in cp_rows])
@@ -104,7 +113,7 @@ def bootstrap():
         counterparty_rows.append(base)
 
     company_profile = read_company(db)
-    if not (authoring or perm_keys & {"company_manage", "menu_company"}):
+    if not (authoring or perm_keys & {"company:manage", "company:read"}):
         company_profile = {"company_name": company_profile.get("company_name", "")}
     company_payload = {**company_profile, "has_seal": company_has_seal(db)}
 
@@ -112,8 +121,8 @@ def bootstrap():
     # organisation data; business users don't need it (managers are picked in
     # the contract detail screen which has its own endpoint).
     directory_ok = bool(perm_keys & {
-        "user_manage", "menu_users", "department_manage", "menu_departments",
-        "position_manage", "menu_positions", "flow_manage", "menu_flows",
+        "user:manage", "user:read", "department:manage", "department:read",
+        "position:manage", "position:read", "flow:manage", "flow:read",
     })
     user_rows = []
     if directory_ok:
@@ -130,6 +139,9 @@ def bootstrap():
             ).fetchall()
         ]
 
+    role_labels = role_labels_map(db)
+    user_roles = roles_for_user(user)
+
     template_rows = db.execute(
         "SELECT id, name, contract_type, group_name FROM contract_template "
         "WHERE is_active = 1 ORDER BY id DESC"
@@ -143,7 +155,9 @@ def bootstrap():
             "username": user["username"],
             "display_name": user["display_name"],
             "role": user["role"],
-            "role_label": ROLE_LABELS.get(user["role"], user["role"]),
+            "roles": user_roles,
+            "role_label": role_labels.get(user["role"], ROLE_LABELS.get(user["role"], user["role"])),
+            "role_labels": [role_labels.get(code, ROLE_LABELS.get(code, code)) for code in user_roles],
             "department": user["department"],
             "department_id": user["department_id"],
             "position_id": user["position_id"] if "position_id" in user.keys() else None,
@@ -157,9 +171,8 @@ def bootstrap():
         "sorts": [
             {"value": key, "label": label} for key, label in SORT_LABELS.items()
         ],
-        "roles": [
-            {"value": key, "label": label} for key, label in ROLE_LABELS.items()
-        ],
+        "roles": [{"value": row["value"], "label": row["label"]}
+                  for row in role_options(db, include_inactive=False)],
         "approver_types": [
             {"value": key, "label": label}
             for key, label in APPROVER_TYPE_LABELS.items()
@@ -196,6 +209,7 @@ def bootstrap():
         # Our own company profile powers the fixed template variables.
         "company": company_payload,
         "departments": departments,
+        "assignable_departments": assignable_departments,
         "users": user_rows,
         "templates": [
             {
@@ -213,9 +227,7 @@ def bootstrap():
             {
                 "id": row["id"], "name": row["name"], "code": row["code"],
                 "department_id": row["department_id"],
-                "scope": row["scope"] or (
-                    "department" if row["department_id"] else "shared"
-                ),
+                "scope": normalize_position_scope(row),
                 "department_name": row["department_name"],
             }
             for row in db.execute(
@@ -226,5 +238,12 @@ def bootstrap():
             ).fetchall()
         ],
         "permission_catalog": PERMISSION_GROUPS,
+        "permission_implies": {
+            key: list(targets) for key, targets in IMPLIES.items()
+        },
+        "data_scope_options": [
+            {"value": level, "label": SCOPE_LABELS.get(level, level)}
+            for level in SCOPE_LEVELS
+        ],
         "permissions": permissions_payload(perm_keys, user),
     })

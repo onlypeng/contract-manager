@@ -274,7 +274,11 @@ a { color: var(--app-primary); text-decoration: none; }
 .header-crumb { font-size: 12px; color: var(--app-muted); }
 .header-right { display: flex; align-items: center; gap: 10px; }
 
-.app-main { padding: 22px 26px 40px; }
+.app-main {
+  --app-main-pad-x: 26px;
+  --app-main-pad-bottom: 40px;
+  padding: 22px var(--app-main-pad-x) var(--app-main-pad-bottom);
+}
 .page { max-width: 1480px; margin: 0 auto; }
 
 /* ---------- 多开页签导航 ---------- */
@@ -341,15 +345,87 @@ a { color: var(--app-primary); text-decoration: none; }
 .page-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
   justify-content: flex-end;
   margin-bottom: 16px;
   min-height: 32px;
 }
+.page-heading-main { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
+.page-heading-title { font-size: 16px; font-weight: 750; letter-spacing: -0.015em; line-height: 1.3; }
+.page-heading-sub { font-size: 12px; color: var(--app-muted); line-height: 1.5; }
 .page-title { font-size: 21px; font-weight: 760; letter-spacing: -0.025em; margin: 0; }
 .page-subtitle { color: var(--app-muted); font-size: 12.5px; margin-top: 4px; }
 .page-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* 统一页面节奏：条件区 → 主内容 → 固定操作栏 */
+.mb { margin-bottom: 14px; }
+.mb-sm { margin-bottom: 10px; }
+.mb-lg { margin-bottom: 18px; }
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 14px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-line);
+  border-radius: 14px;
+  box-shadow: var(--app-shadow);
+  margin-bottom: 12px;
+}
+.filter-bar .el-input,
+.filter-bar .el-select { flex: 0 1 auto; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.filter-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 32px;
+  padding-top: 28px;
+}
+.filter-hint { line-height: 1.5; }
+.template-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 32px;
+  padding-top: 28px;
+}
+.form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 calc(-1 * var(--app-main-pad-x)) calc(-1 * var(--app-main-pad-bottom));
+  padding: 12px var(--app-main-pad-x);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: saturate(180%) blur(12px);
+  border-top: 1px solid var(--app-line);
+  box-shadow: 0 -4px 18px rgba(16, 24, 40, 0.045);
+}
+.form-actions-spacer { flex: 1 1 auto; }
+.form-actions-hint { font-size: 12px; color: var(--app-muted); }
+
+/* 分区编号徽标：表单页 / 详情页共用 */
+.section-index {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
 
 .panel {
   background: #fff;
@@ -478,6 +554,51 @@ a { color: var(--app-primary); text-decoration: none; }
 .meta-chip.is-danger { background: #fee9ec; border-color: #fbd0d8; color: #be123c; }
 .meta-chip.is-warning { background: #fff3d6; border-color: #fbe3ac; color: #b45309; }
 
+/* 详情头下方的状态提示条：当前审批节点 / 缺失盖章件等 */
+.detail-alert-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 16px;
+  margin-top: -6px;
+  margin-bottom: 14px;
+  border: 1px solid var(--app-warn-line);
+  border-radius: 12px;
+  background: var(--app-warn-bg);
+  color: var(--app-warn-ink);
+  font-size: 12.5px;
+}
+.detail-alert-bar .el-icon { flex: none; }
+.detail-alert-bar strong { font-weight: 700; }
+.detail-alert-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* 合并 Tab 内的二级切换 */
+.sub-tabs { margin-bottom: 0; }
+.sub-tabs :deep(.el-tabs__header) { margin-bottom: 0; padding: 0 18px; border-bottom: 1px solid var(--app-line-soft); }
+.sub-tabs :deep(.el-tabs__nav-wrap::after) { display: none; }
+.sub-tabs :deep(.el-tabs__item) { height: 44px; font-size: 13px; color: var(--app-muted); }
+.sub-tabs :deep(.el-tabs__item.is-active) { color: var(--app-primary); font-weight: 750; }
+.sub-tabs :deep(.el-tabs__active-bar) { height: 2px; }
+
+/* 工作台分组折叠块 */
+.dashboard-groups { margin-bottom: 16px; }
+.dashboard-groups .el-collapse-item__header {
+  height: 46px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  font-weight: 750;
+  background: var(--app-surface);
+  border: 1px solid var(--app-line);
+  transition: background 0.15s ease;
+}
+.dashboard-groups .el-collapse-item__header:hover { background: #f8faff; }
+.dashboard-groups .el-collapse-item__wrap { border-bottom: 0; background: transparent; }
+.dashboard-groups .el-collapse-item__content { padding: 14px 0 0; }
+.dashboard-group-title { display: inline-flex; align-items: center; gap: 8px; }
+.dashboard-group-sub { font-size: 12px; font-weight: 500; color: var(--app-muted); margin-left: 6px; }
+
 /* ---------- 待办卡 ---------- */
 .todo-card {
   border: 1px solid var(--app-line);
@@ -535,7 +656,8 @@ a { color: var(--app-primary); text-decoration: none; }
 .el-empty__description { color: var(--app-muted); }
 
 @media (max-width: 900px) {
-  .app-main { padding: 16px 12px 32px; }
+  .app-main { --app-main-pad-x: 12px; --app-main-pad-bottom: 32px; padding: 16px var(--app-main-pad-x) var(--app-main-pad-bottom); }
+  .filter-meta, .template-meta { padding-top: 0; }
   .page-tabs { padding: 8px 12px; }
   .detail-hero { padding: 16px; }
   .app-header { padding: 0 12px; }
@@ -586,7 +708,8 @@ a { color: var(--app-primary); text-decoration: none; }
   .user-chip { padding: 2px 4px; gap: 5px; }
   .notice-bell { margin: 0; }
 
-  .app-main { padding: 12px 10px 28px; }
+  .app-main { --app-main-pad-x: 10px; --app-main-pad-bottom: 28px; padding: 12px var(--app-main-pad-x) var(--app-main-pad-bottom); }
+  .form-actions { padding-top: 10px; padding-bottom: 10px; }
   .panel-head { padding: 11px 14px; }
   .panel-body { padding: 14px; }
   .detail-hero { padding: 14px; }

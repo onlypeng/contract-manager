@@ -129,6 +129,12 @@ const routes = [
         meta: { title: "用户管理" },
       },
       {
+        path: "admin/roles",
+        name: "roles",
+        component: () => import("./views/Roles.vue"),
+        meta: { title: "角色管理" },
+      },
+      {
         path: "admin/departments",
         name: "departments",
         component: () => import("./views/Departments.vue"),

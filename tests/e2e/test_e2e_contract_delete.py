@@ -69,7 +69,7 @@ HB, HL = login("del_biz"), login("del_legal")
 
 boot = jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {}
 check("contract_delete permission exposed",
-      "contract_delete" in boot.get("permissions", {}).get("keys", []))
+      "contract:delete" in boot.get("permissions", {}).get("keys", []))
 
 today = date.today()
 payload = {

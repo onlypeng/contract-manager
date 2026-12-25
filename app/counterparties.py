@@ -41,16 +41,6 @@ def counterparty_choices(db, current=None, include_inactive=False):
     return rows
 
 
-def active_counterparty_names(db):
-    """Names offered when creating or editing a contract."""
-    return {
-        row["name"]
-        for row in db.execute(
-            "SELECT name FROM counterparty WHERE is_active = 1"
-        ).fetchall()
-    }
-
-
 def counterparty_references(db, name):
     """Counts of contract rows still using a counterparty name."""
     total = db.execute(

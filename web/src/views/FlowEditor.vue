@@ -12,7 +12,7 @@ const loading = ref(false);
 const saving = ref(false);
 const flowId = computed(() => Number(route.params.id));
 const { can } = usePermissions();
-const canManageFlows = computed(() => can("flow_manage"));
+const canManageFlows = computed(() => can("flow:manage"));
 
 const form = reactive({ name: "", contract_type: "", description: "", is_active: true });
 const flowSource = ref("internal");
@@ -36,13 +36,18 @@ const typeOptions = computed(() => {
   return list;
 });
 
-const roleLabels = {
+const FALLBACK_ROLE_LABELS = {
   admin: "管理员",
   legal: "法务",
   business: "业务发起人",
   approver: "审批人",
   viewer: "只读",
 };
+const roleLabels = computed(() => {
+  const map = { ...FALLBACK_ROLE_LABELS };
+  (options.roles || []).forEach((item) => { map[item.value] = item.label; });
+  return map;
+});
 
 async function load() {
   loading.value = true;
@@ -184,6 +189,10 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">流程设计</div>
+        <div class="page-heading-sub">配置审批节点、审批人与完成通知规则</div>
+      </div>
       <div class="page-actions">
         <el-button @click="router.push('/admin/flows')"><el-icon><Back /></el-icon>返回列表</el-button>
         <el-button :loading="previewLoading" @click="previewFlow"><el-icon><View /></el-icon>预览审批人</el-button>

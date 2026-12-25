@@ -6,12 +6,7 @@ queries and exports working. This module owns the master list of valid names.
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
 from .db import get_db
-from .permissions import (
-    current_user, login_required, role_required, visible_contract_where,
-)
 from .utils import log_action, now_str
-
-MANAGERS = ("admin", "legal")
 
 
 def group_choices(db, current=None, include_inactive=True):

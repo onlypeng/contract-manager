@@ -53,6 +53,10 @@ async function submit() {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">修改密码</div>
+        <div class="page-heading-sub">定期更新登录密码以保障账号安全</div>
+      </div>
       <div class="page-actions">
         <el-button @click="router.back()"><el-icon><Back /></el-icon>返回</el-button>
       </div>

@@ -1,12 +1,27 @@
 name: Release
 
+# Program-only upgrades do not need a Docker rebuild: this workflow compiles
+# the SPA, packs the application release zip (app/ + web/dist/ + wsgi.py ...)
+# and publishes it to GitHub Releases so 「系统升级」 can auto-detect/download
+# it. Docker images are built separately by docker.yml only when environment
+# files (Dockerfile / requirements / package manifests / deploy) change.
 on:
   push:
+    branches: [main, master]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (optional, defaults to v<VERSION>)"
+        required: false
+        type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -14,6 +29,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -35,12 +53,21 @@ jobs:
 
       - name: Read app version
         id: version
-        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -e
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          if [ -z "$VERSION" ]; then
+            echo "VERSION is empty" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "App version: $VERSION"
 
       - name: Build release package and checksum
         run: |
           set -e
           VERSION="${{ steps.version.outputs.version }}"
+          python -m compileall -q app
           python scripts/build_release.py
           cd dist
           sha256sum "contract-manager-release-${VERSION}.zip" > "contract-manager-release-${VERSION}.zip.sha256"
@@ -52,18 +79,33 @@ jobs:
         run: |
           set -e
           VERSION="${{ steps.version.outputs.version }}"
+          INPUT_TAG="${{ github.event.inputs.tag }}"
           if [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${{ github.ref_name }}"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="v${VERSION}"
           fi
           ZIP="dist/contract-manager-release-${VERSION}.zip"
           SUM="${ZIP}.sha256"
           ls -lh "$ZIP" "$SUM"
+          NOTES="自动构建的应用升级包（${ZIP}）与 SHA-256 校验文件（${SUM}）。普通程序升级无需重建 Docker 镜像：可在「系统设置 → 系统升级」一键检测更新并自动下载校验升级，或手动上传该 zip。"
           if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing release assets (same version re-release)."
             gh release upload "$TAG" "$ZIP" "$SUM" --clobber
+            gh release edit "$TAG" --notes "$NOTES"
           else
-            gh release create "$TAG" "$ZIP" "$SUM" \
-              --title "v${VERSION}" \
-              --notes "自动构建的应用升级包（${ZIP}）与 SHA-256 校验文件（${SUM}）。可在「系统设置 → 系统升级」一键检测更新并自动下载校验升级，无需重建 Docker 镜像。"
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag $TAG already exists; creating release on the existing tag."
+              gh release create "$TAG" "$ZIP" "$SUM" \
+                --title "v${VERSION}" \
+                --notes "$NOTES"
+            else
+              echo "Creating tag $TAG and release at ${GITHUB_SHA}."
+              gh release create "$TAG" "$ZIP" "$SUM" \
+                --target "$GITHUB_SHA" \
+                --title "v${VERSION}" \
+                --notes "$NOTES"
+            fi
           fi

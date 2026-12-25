@@ -37,9 +37,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-
 from flask import current_app, has_app_context
-
 from .utils import log_action, now_str
 from .version import APP_VERSION
 
@@ -1205,28 +1203,6 @@ def _stage_upload(file_storage):
         except OSError:
             pass
         raise
-
-
-def apply_release_zip(file_storage, force=False, username="", source="upload",
-                      defer_restart=False):
-    """Validate an uploaded release zip, deploy it and request a restart."""
-    if not upgrade_enabled():
-        raise UpgradeError(
-            "当前部署未开启在线升级。生产环境请使用 docker-compose.prod.yml 启动"
-            "（已启用 APP_UPGRADE_ENABLED=1 和内置 supervisor），或使用镜像内命令手动替换。",
-            503,
-        )
-    upload_path, _size = _stage_upload(file_storage)
-    try:
-        return _apply_package_file(
-            upload_path, force=force, username=username, source=source,
-            defer_restart=defer_restart,
-        )
-    finally:
-        try:
-            os.remove(upload_path)
-        except OSError:
-            pass
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 """Our own company profile, used as fixed template variables."""
-import os
 
+import os
 from .db import get_db
 
 SEAL_EXTENSIONS = ("png", "jpg", "jpeg")
@@ -50,11 +50,6 @@ def save_company(db, payload, user_id=None):
     )
     db.commit()
     return values
-
-
-def company_label(profile):
-    """Human label for the company, falling back to a neutral phrase."""
-    return profile.get("company_name") or "本公司（未配置）"
 
 
 # ---------------------------------------------------------------------------

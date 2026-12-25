@@ -12,9 +12,9 @@ font's real proportional metrics and CJK stays full width, matching Word. When
 no font or no PyMuPDF is available the caller falls back to the legacy writer,
 so the feature degrades gracefully instead of breaking.
 """
+
 import os
 import re
-
 from .docx_blocks import hex_color
 
 # Same geometry as the legacy writer so pagination/appearance stay consistent.
@@ -498,11 +498,6 @@ class EmbeddedBuilder:
                 )
             except Exception:
                 pass
-
-
-def _pymupdf_rect(x0, y0, x1, y1):
-    import pymupdf
-    return pymupdf.Rect(x0, y0, x1, y1)
 
 
 def _needs_title(blocks):

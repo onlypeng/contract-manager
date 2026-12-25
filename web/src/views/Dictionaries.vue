@@ -58,7 +58,7 @@ const { can } = usePermissions();
 const { isBusy, run: runRow } = useRowBusy();
 const tableRef = ref(null);
 const typeBusy = ref("");
-const canManageDicts = computed(() => can("dict_manage"));
+const canManageDicts = computed(() => can("dictionary:manage"));
 const types = ref([]);
 const grouped = ref({});
 const selectedCode = ref("");
@@ -290,6 +290,10 @@ async function deleteEntry(entry) {
 <template>
   <div ref="pageRootRef">
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">数据字典</div>
+        <div class="page-heading-sub">统一维护枚举选项、上传规则与表格分页配置</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManageDicts" type="primary" @click="openTypeCreate"><el-icon><Collection /></el-icon>新建类型</el-button>

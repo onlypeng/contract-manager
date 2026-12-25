@@ -13,9 +13,7 @@ import hmac
 import json
 import time
 from functools import wraps
-
 from flask import Blueprint, current_app, g, jsonify, request
-
 from ..db import get_db
 
 # The blueprint lives here so every route module can import it from one place
@@ -270,33 +268,16 @@ def allow_ticket(scope, resource_builder=None):
     return decorator
 
 
-def api_role_required(*roles):
-    def decorator(view):
-        @wraps(view)
-        @api_login_required
-        def wrapped(*args, **kwargs):
-            user = resolve_user()
-            if user["role"] != "admin" and user["role"] not in roles:
-                return fail("你没有权限执行该操作。", 403)
-            return view(*args, **kwargs)
-
-        wrapped._api_access = "role"
-        return wrapped
-
-    return decorator
-
-
 def api_permission_required(*keys):
-    """Require at least one of the fine-grained permission keys.
+    """Require at least one fine-grained permission key.
 
-    Permissions are resolved from role defaults plus department / position
-    rules (see ``app.permission_catalog``), so menu and button grants also
-    enforce the matching backend endpoints. Unknown keys fail fast at import
-    time so a typo can never silently disable a check.
+    Accepts catalog keys (``contract:read``) and legacy aliases
+    (``menu_contracts`` / ``contract_edit``). Functional permissions come from
+    roles only; data visibility is checked by the contract helpers.
     """
-    from ..permission_catalog import PERMISSIONS
+    from ..permission_catalog import is_known_key
 
-    unknown = [key for key in keys if key not in PERMISSIONS]
+    unknown = [key for key in keys if not is_known_key(key)]
     if not keys or unknown:
         raise ValueError(f"api_permission_required: invalid keys {unknown or keys}")
 
@@ -320,7 +301,7 @@ def api_permission_required(*keys):
 
 
 def load_contract(contract_id, action="view"):
-    """Fetch a contract and enforce the same scope rules as the Jinja app."""
+    """Fetch a contract and enforce the unified visibility / edit rules."""
     from ..permissions import can_edit_contract, can_view_contract
 
     user = resolve_user()

@@ -12,7 +12,7 @@ VALID_TYPES = {"approval_todo", "approval_completed"}
 
 
 @api_bp.get("/notifications")
-@api_permission_required("menu_notifications")
+@api_permission_required("notification:read")
 def list_notifications():
     db = get_db()
     user = resolve_user()
@@ -45,7 +45,7 @@ def list_notifications():
 
 
 @api_bp.get("/notifications/unread-count")
-@api_permission_required("menu_notifications")
+@api_permission_required("notification:read")
 def unread_count():
     db = get_db()
     user_id = resolve_user()["id"]
@@ -56,7 +56,7 @@ def unread_count():
 
 
 @api_bp.post("/notifications/<int:notification_id>/read")
-@api_permission_required("menu_notifications")
+@api_permission_required("notification:read")
 def mark_read(notification_id):
     db = get_db()
     user = resolve_user()
@@ -78,7 +78,7 @@ def mark_read(notification_id):
 
 
 @api_bp.post("/notifications/read-all")
-@api_permission_required("menu_notifications")
+@api_permission_required("notification:read")
 def mark_all_read():
     db = get_db()
     user = resolve_user()

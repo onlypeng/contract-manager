@@ -17,11 +17,13 @@ import sys  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # noqa: E402
 
 from app import create_app  # noqa: E402
+from _legacy_roles import seed_legacy_roles  # noqa: E402
 from app.db import get_db  # noqa: E402
 from app.utils import hash_password, now_str  # noqa: E402
 
 app = create_app()
 app.config["TESTING"] = True
+seed_legacy_roles(app)
 client = app.test_client()
 PASS, FAIL = [], []
 
@@ -72,8 +74,8 @@ HB, HV, HL = login("tag_biz"), login("tag_view"), login("tag_legal")
 boot = jr(client.get("/api/meta/bootstrap", headers=H)).get("data") or {}
 names = [t["value"] for t in boot.get("tags", [])]
 check("bootstrap has no built-in tags (user-managed)", not names)
-check("bootstrap tag menu/permission", boot["permissions"]["menus"].get("contract_tags") is True
-      and boot["permissions"].get("can_manage_tags") is True)
+check("bootstrap tag permission", "tag:read" in boot["permissions"]["keys"]
+      and "tag:manage" in boot["permissions"]["keys"])
 check("tags removed from data dictionary", "contract_tag" not in boot["dicts"]
       and "waste_type" not in boot["dicts"])
 check("no built-in tags on fresh database", not boot.get("tags", []))

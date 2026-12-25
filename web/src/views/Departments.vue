@@ -3,9 +3,8 @@ import { firstFieldError } from "../validators";
 import { computed, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api } from "../api";
+import { api, session } from "../api";
 import { usePermissions } from "../permissions";
-import PermissionPicker from "../components/PermissionPicker.vue";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 
@@ -21,11 +20,22 @@ const busy = ref(false);
 const form = reactive({
   id: null, name: "", code: "", parent_id: null, manager_id: null,
   description: "", is_active: true, sort_order: 0, sync_names: false,
-  permissions: [],
+  data_scope: "self",
 });
 
-const { can } = usePermissions();
-const canManage = computed(() => can("department_manage"));
+const { can, isAdmin, dataScope } = usePermissions();
+const canManage = computed(() => can("department:manage"));
+const SCOPE_RANK = { self: 0, department: 1, department_tree: 2, all: 3 };
+const scopeOptions = computed(() => {
+  const ownRank = SCOPE_RANK[dataScope.value] ?? 0;
+  return (session.meta?.data_scope_options || []).map((opt) => ({
+    ...opt,
+    disabled: !isAdmin.value && (SCOPE_RANK[opt.value] ?? 0) > ownRank,
+  }));
+});
+function scopeLabel(value) {
+  return scopeOptions.value.find((item) => item.value === value)?.label || value || "仅本人";
+}
 
 const deleteOpen = ref(false);
 const deleting = ref(null);
@@ -50,7 +60,7 @@ function openCreate() {
   Object.assign(form, {
     id: null, name: "", code: "", parent_id: null, manager_id: null,
     description: "", is_active: true, sort_order: 0, sync_names: false,
-    permissions: [],
+    data_scope: "self",
   });
   dialogOpen.value = true;
 }
@@ -67,7 +77,7 @@ function openEdit(row) {
     is_active: Boolean(row.is_active),
     sort_order: row.sort_order || 0,
     sync_names: false,
-    permissions: [...(row.permissions || [])],
+    data_scope: row.data_scope || "self",
   });
   dialogOpen.value = true;
 }
@@ -90,7 +100,7 @@ async function save() {
       is_active: form.is_active,
       sort_order: Number(form.sort_order) || 0,
       sync_names: form.sync_names,
-      permissions: form.permissions,
+      data_scope: form.data_scope,
     };
     const response = dialogMode.value === "create"
       ? await api.post("/departments", payload)
@@ -169,13 +179,17 @@ async function confirmDelete() {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">部门管理</div>
+        <div class="page-heading-sub">维护组织层级与部门数据范围，部门不再配置功能权限</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建部门</el-button>
       </div>
     </div>
 
-    <div class="inline-note">部门规则说明 <HintTip content="部门支持上下级、负责人与专属职位；上级部门的权限规则会自动向下级部门继承叠加，下级部门可再覆盖。归属本部门的职位适用于本部门及其下级部门。删除部门前必须把用户、合同、审批节点迁移到其他部门（部门下职位将随迁移目标调整或转为通用职位）；改名可选择同步已关联记录。" /></div>
+    <div class="inline-note">部门配置说明 <HintTip content="部门用于组织层级、负责人、专属职位与数据范围策略；功能权限统一由角色包授予，职位负责组织归属，部门与职位的数据范围策略按本部门/下级部门生效，命中多条时取最高。删除部门前必须把用户、合同、审批节点迁移到其他部门；改名可选择同步已关联记录。" /></div>
 
     <div class="panel">
       <div class="panel-head">
@@ -218,15 +232,9 @@ async function confirmDelete() {
         <el-table-column label="合同" width="80" align="right">
           <template #default="{ row }"><span class="num-strong">{{ row.contract_count }}</span></template>
         </el-table-column>
-        <el-table-column label="权限规则" width="150">
+        <el-table-column label="数据范围" width="180">
           <template #default="{ row }">
-            <el-tag v-if="(row.permissions || []).some((p) => !p.startsWith('!'))" size="small" type="success" effect="plain">
-              允许 {{ (row.permissions || []).filter((p) => !p.startsWith('!')).length }}
-            </el-tag>
-            <el-tag v-if="(row.permissions || []).some((p) => p.startsWith('!'))" size="small" type="danger" effect="plain" style="margin-left: 6px">
-              禁止 {{ (row.permissions || []).filter((p) => p.startsWith('!')).length }}
-            </el-tag>
-            <span v-if="!(row.permissions || []).length" class="tool-hint">继承默认</span>
+            <el-tag size="small" type="success" effect="plain">{{ scopeLabel(row.data_scope) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column v-if="canManage" label="操作" width="190" align="right">
@@ -286,12 +294,20 @@ async function confirmDelete() {
               <el-input v-model="form.description" type="textarea" :rows="2" placeholder="可选" />
             </el-form-item>
           </el-col>
-          <el-col :span="24">
-            <el-form-item label="部门权限规则（继承 / 允许 / 禁止）">
-              <div class="tool-hint" style="margin-bottom: 8px">
-                部门规则对本部门及全部下级部门成员生效：上级部门规则先继承，本部门可再覆盖；优先级高于角色默认、低于职位规则；「禁止」可收回角色或上级部门已授予的同一权限。
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="数据范围">
+              <el-select v-model="form.data_scope" style="width: 100%">
+                <el-option
+                  v-for="opt in scopeOptions"
+                  :key="opt.value"
+                  :label="opt.label"
+                  :value="opt.value"
+                  :disabled="opt.disabled"
+                />
+              </el-select>
+              <div class="tool-hint">
+                对本部门及全部下级部门成员生效；只决定可见合同范围，不授予功能权限。当前账号可设置的最高范围为「{{ scopeLabel(dataScope) }}」<template v-if="!isAdmin">，更高选项仅管理员可选</template>。
               </div>
-              <PermissionPicker v-model="form.permissions" />
             </el-form-item>
           </el-col>
         </el-row>

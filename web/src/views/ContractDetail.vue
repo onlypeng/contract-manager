@@ -10,6 +10,7 @@ import { useViewport } from "../viewport";
 import { isUnitOnlyMode, pricingDirection } from "../pricing";
 import { useRowBusy, useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
+import ContractOwnership from "../components/ContractOwnership.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -17,9 +18,15 @@ const { isMobile } = useViewport();
 const loading = ref(false);
 const detail = ref(null);
 const activeTab = ref("overview");
+const subFileTab = ref("files");
+const subPaymentTab = ref("payments");
+const subApprovalTab = ref("approval");
 
 const uploadOpen = ref(false);
 const managerOpen = ref(false);
+const scopeEditOpen = ref(false);
+const scopeSaving = ref(false);
+const scopeManagers = ref([]);
 const signOpen = ref(false);
 const terminateOpen = ref(false);
 const deleteOpen = ref(false);
@@ -186,6 +193,17 @@ const resultTag = { approved: "success", rejected: "danger", transferred: "info"
 const sealedCount = computed(() => files.value.filter((f) => f.file_category === "sealed_scan").length);
 
 const sealedFiles = computed(() => files.value.filter((f) => f.file_category === "sealed_scan"));
+
+const currentApprovalNode = computed(() => {
+  if (!instance.value || instance.value.status !== "pending") return null;
+  return nodes.value.find((n) => n.result === "pending") || null;
+});
+const missingSealedHint = computed(() =>
+  Boolean(detail.value && !detail.value.has_sealed && ["approving", "approved"].includes(contract.value.status))
+);
+const ownerSummary = computed(() =>
+  detail.value?.owner_name || (managers.value.length ? managers.value.map(managerLabel).join("、") : "")
+);
 
 // ---- 正文版本 ----
 const bodyVersions = ref([]);
@@ -700,12 +718,23 @@ async function doDelete() {
   }
 }
 
+function managerSubjectType(row) {
+  if (row.subject_type) return row.subject_type;
+  if (row.user_id) return "user";
+  if (row.position_id) return "position";
+  return "department";
+}
+
 function managerLabel(row) {
-  if (row.position_id && !row.user_id && !row.department_id) {
-    return `职位「${row.position_name || row.position_id}」`;
+  const type = managerSubjectType(row);
+  if (type === "position") {
+    const pos = `职位「${row.position_name || row.position_id}」`;
+    return row.department_id
+      ? `部门「${row.department_name || row.department_id}」 / ${pos}`
+      : pos;
   }
-  if (row.department_id && !row.user_id) {
-    return `部门「${row.department_name || row.department_id}」`;
+  if (type === "department") {
+    return `部门「${row.department_id ? (row.department_name || row.department_id) : "—"}」`;
   }
   return row.display_name || row.username || "-";
 }
@@ -765,9 +794,7 @@ function openEditManager(row) {
   Object.assign(managerForm, {
     mode: "edit",
     rowId: row.id,
-    targetType: row.position_id && !row.user_id && !row.department_id
-      ? "position"
-      : row.department_id && !row.user_id ? "department" : "user",
+    targetType: managerSubjectType(row),
     targetLabel: managerLabel(row),
     username: row.username || "",
     department_id: row.department_id || null,
@@ -850,6 +877,28 @@ async function removeManager(row) {
       ElMessage.error(error.message);
     }
   });
+}
+
+function openEditScopes() {
+  scopeManagers.value = JSON.parse(JSON.stringify(managers.value || []));
+  scopeEditOpen.value = true;
+}
+
+async function saveScopes() {
+  scopeSaving.value = true;
+  try {
+    const response = await api.put(
+      `/contracts/${contractId.value}/access-scopes`,
+      { access_scopes: scopeManagers.value }
+    );
+    ElMessage.success(response.message || "归属与授权范围已更新。");
+    scopeEditOpen.value = false;
+    await load({ silent: true });
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    scopeSaving.value = false;
+  }
 }
 
 function syncUploadFiles(_file, fileList) {
@@ -1005,6 +1054,8 @@ useDataRefresh(() => {
             {{ statusMap[contract.status] || contract.status }}
           </el-tag>
           <span class="meta-chip"><el-icon><OfficeBuilding /></el-icon>{{ contract.counterparty }}</span>
+          <span class="meta-chip"><el-icon><OfficeBuilding /></el-icon>归属：{{ contract.department || "未分配" }}</span>
+          <span v-if="ownerSummary" class="meta-chip"><el-icon><UserFilled /></el-icon>管理：{{ ownerSummary }}</span>
           <span class="meta-chip">
             <el-icon><Money /></el-icon>
              {{ pricingDir }}金额 {{ contract.amount != null ? Number(contract.amount).toFixed(2) + " " + contract.currency : (isUnitOnlyMode(contract.pricing_type) ? `（${pricingLabel}，无金额）` : "未填写") }}
@@ -1067,6 +1118,23 @@ useDataRefresh(() => {
             </el-dropdown-menu>
           </template>
         </el-dropdown>
+      </div>
+    </div>
+
+    <div v-if="detail && (currentApprovalNode || missingSealedHint)" class="detail-alert-bar">
+      <el-icon><WarningFilled /></el-icon>
+      <span v-if="currentApprovalNode">
+        当前审批节点：<strong>{{ currentApprovalNode.node_name }}</strong>
+        <template v-if="currentApprovalNode.approver_name"> · 审批人 {{ currentApprovalNode.approver_name }}</template>
+      </span>
+      <span v-if="missingSealedHint">缺少当前有效的已盖章扫描件，签署前请先上传。</span>
+      <div class="detail-alert-actions">
+        <el-button v-if="currentApprovalNode" link type="primary" @click="activeTab = 'approval'; subApprovalTab = 'approval'">
+          查看审批进度
+        </el-button>
+        <el-button v-if="missingSealedHint && permissions.can_write_files" link type="primary" @click="uploadOpen = true">
+          上传盖章件
+        </el-button>
       </div>
     </div>
 
@@ -1179,9 +1247,10 @@ useDataRefresh(() => {
 
               <el-col :xs="24" :lg="9">
                 <div class="section-title">
-                  合同管理人
-                  <el-button v-if="permissions.can_grant" link type="primary" @click="openAddManager">
-                    <el-icon><Plus /></el-icon>添加
+                  归属与授权范围
+                  <span class="tool-hint">归属部门：{{ detail?.contract?.department || "未分配" }}</span>
+                  <el-button v-if="permissions.can_grant" link type="primary" @click="openEditScopes">
+                    <el-icon><EditPen /></el-icon>编辑授权范围
                   </el-button>
                 </div>
                 <DataTable :auto-height="false" :paginated="false" :data="managers" size="small" empty-text="暂无其他管理人">
@@ -1189,10 +1258,10 @@ useDataRefresh(() => {
                     <template #default="{ row }">
                       <strong>{{ managerLabel(row) }}</strong>
                       <div class="tool-hint">
-                        <template v-if="row.position_id && !row.user_id && !row.department_id">
-                          职位授权 · 全体任职者
+                        <template v-if="managerSubjectType(row) === 'position'">
+                          职位授权 · {{ row.department_id ? "限定所选部门及下级" : "无部门限定（全体任职者）" }}
                         </template>
-                        <template v-else-if="row.department_id && !row.user_id">
+                        <template v-else-if="managerSubjectType(row) === 'department'">
                           部门授权 · 含下级部门
                         </template>
                         <template v-else>{{ row.username }}</template>
@@ -1201,9 +1270,9 @@ useDataRefresh(() => {
                   </el-table-column>
                   <el-table-column label="部门" width="96">
                     <template #default="{ row }">
-                      {{ row.department_id
-                        ? row.department_name || "-"
-                        : row.position_id ? row.department_name || "—" : row.department || "-" }}
+                      {{ managerSubjectType(row) === "user"
+                        ? (row.department || "-")
+                        : (row.department_name || "-") }}
                     </template>
                   </el-table-column>
                   <el-table-column label="权限" min-width="150">
@@ -1237,408 +1306,399 @@ useDataRefresh(() => {
             </el-row>
           </div>
         </el-tab-pane>
-
-        <el-tab-pane name="payments">
-          <template #label>
-            <span class="tab-label">
-              <el-icon><Money /></el-icon>收付款
-              <el-badge v-if="payments.length" :value="payments.length" type="info" class="tab-badge" />
-            </span>
-          </template>
-          <div class="panel-body">
-            <div class="pay-summary">
-              <div v-for="bucket in summaryBuckets" :key="bucket.direction" class="pay-sum-card">
-                <div class="pay-sum-head">
-                  <span class="pay-sum-label">
-                    {{ bucket.direction === "receivable" ? "应收" : "应付" }}
-                    <span class="tool-hint">{{ bucket.direction === "receivable" ? "相对方欠我方" : "我方需支付" }}</span>
-                  </span>
-                  <el-tag v-if="bucket.overdue > 0" type="danger" size="small" effect="light">
-                    逾期 {{ moneyText(bucket.overdue) }}
-                  </el-tag>
-                </div>
-                <div class="pay-sum-value">{{ moneyText(bucket.outstanding) }}</div>
-                <div class="pay-sum-sub">
-                  计划 {{ moneyText(bucket.plan) }} · 已{{ bucket.direction === "receivable" ? "收" : "付" }}
-                  {{ moneyText(bucket.paid) }} · {{ bucket.count }} 期
-                </div>
-              </div>
-            </div>
-
-            <div class="pay-toolbar">
-              <span class="tool-hint">
-                {{ paymentPermission ? "按合同金额分期登记；登记收付后自动计算未收付与逾期。" : "合同已归档或终止，收付款记录为只读。" }}
-              </span>
-              <div class="page-actions">
-                <el-button v-if="paymentPermission" size="small" type="primary" plain @click="openPaymentCreate('receivable')">
-                  <el-icon><Plus /></el-icon>添加应收
-                </el-button>
-                <el-button v-if="paymentPermission" size="small" @click="openPaymentCreate('payable')">
-                  <el-icon><Plus /></el-icon>添加应付
-                </el-button>
-              </div>
-            </div>
-
-            <DataTable :auto-height="false" :paginated="false" :data="payments" size="small" empty-text="还没有登记收付款计划">
-              <el-table-column label="方向" width="76">
-                <template #default="{ row }">
-                  <el-tag size="small" effect="plain" :type="row.direction === 'receivable' ? 'success' : 'warning'">
-                    {{ directionLabel[row.direction] || row.direction }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="期次" min-width="130">
-                <template #default="{ row }">
-                  <strong>{{ row.stage || "未命名期次" }}</strong>
-                  <div v-if="row.method" class="tool-hint">{{ row.method }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="计划日期" width="120">
-                <template #default="{ row }">
-                  <span>{{ row.due_date || "-" }}</span>
-                  <div
-                    v-if="row.status === 'overdue' && row.days_left != null"
-                    class="tool-hint pay-overdue"
-                  >逾期 {{ -row.days_left }} 天</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="计划金额" width="130" align="right">
-                <template #default="{ row }"><span class="num-strong">{{ moneyText(row.amount) }}</span></template>
-              </el-table-column>
-              <el-table-column label="已收付" width="150">
-                <template #default="{ row }">
-                  <span class="num-strong">{{ moneyText(row.paid_amount) }}</span>
-                  <div v-if="row.paid_date" class="tool-hint">{{ row.paid_date }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="未收付" width="130" align="right">
-                <template #default="{ row }">{{ moneyText(row.outstanding) }}</template>
-              </el-table-column>
-              <el-table-column label="状态" width="100">
-                <template #default="{ row }">
-                  <el-tag size="small" :type="paymentStatusTag[row.status] || 'info'">{{ row.status_label }}</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="190" align="right">
-                <template #default="{ row }">
-                  <template v-if="paymentPermission">
-                    <el-button v-if="row.outstanding > 0" link type="primary" @click="openSettle(row)">登记</el-button>
-                    <el-button v-if="row.paid_amount > 0" link :loading="isBusy(row, 'reset')" :disabled="isBusy(row)" @click="resetPayment(row)">清除</el-button>
-                    <el-button link type="primary" :disabled="isBusy(row)" @click="openPaymentEdit(row)">编辑</el-button>
-                    <el-button link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row)" @click="deletePayment(row)">删除</el-button>
-                  </template>
-                  <span v-else class="tool-hint">-</span>
-                </template>
-              </el-table-column>
-            </DataTable>
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane name="supplements">
-          <template #label>
-            <span class="tab-label">
-              <el-icon><Tickets /></el-icon>补充协议
-              <el-badge v-if="supplements.length" :value="supplements.length" type="info" class="tab-badge" />
-            </span>
-          </template>
-          <div class="panel-body">
-            <div class="supp-summary">
-              <div class="supp-sum-card">
-                <div class="supp-sum-label">合同当前金额</div>
-                <div class="supp-sum-value">{{ supplementMoney(supplementSummary?.current_amount) }}</div>
-                <div class="supp-sum-sub">到期日 {{ supplementSummary?.current_end_date || "未设定" }}</div>
-              </div>
-              <div class="supp-sum-card">
-                <div class="supp-sum-label">待应用变更 / 预计金额</div>
-                <div class="supp-sum-value" :class="supplementDeltaClass(supplementSummary?.pending_delta)">
-                  {{ (Number(supplementSummary?.pending_delta) || 0) >= 0 ? "+" : "" }}{{ supplementMoney(supplementSummary?.pending_delta) }}
-                </div>
-                <div class="supp-sum-sub">全部应用后约 {{ supplementMoney(supplementSummary?.adjusted_amount) }}</div>
-              </div>
-              <div class="supp-sum-card">
-                <div class="supp-sum-label">已生效 / 已应用</div>
-                <div class="supp-sum-value">{{ supplementSummary?.effective_count || 0 }} <span class="supp-sum-unit">份</span></div>
-                <div class="supp-sum-sub">其中 {{ supplementSummary?.applied_count || 0 }} 份已应用至主合同</div>
-              </div>
-            </div>
-
-            <div class="pay-toolbar">
-              <span class="tool-hint">
-                {{ supplementPermission
-                  ? "记录签约后的金额与期限变更；应用后金额/到期日将写入主合同，按最新生效日期展示变更后到期日。"
-                  : "合同已归档或终止，补充协议为只读。" }}
-              </span>
-              <el-button v-if="supplementPermission" size="small" type="primary" plain @click="openSupplementCreate">
-                <el-icon><Plus /></el-icon>添加补充协议
-              </el-button>
-            </div>
-
-            <DataTable :auto-height="false" :paginated="false" :data="supplements" size="small" empty-text="还没有登记补充协议">
-              <el-table-column label="编号 / 名称" min-width="180">
-                <template #default="{ row }">
-                  <strong>{{ row.title }}</strong>
-                  <div class="tool-hint mono">{{ row.supplement_no }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="类型" width="100">
-                <template #default="{ row }">
-                  <el-tag size="small" effect="plain" :type="supplementTypeTag[row.supp_type] || 'info'">
-                    {{ supplementTypeLabel[row.supp_type] || row.type_label }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="签署 / 生效" width="130">
-                <template #default="{ row }">
-                  <span>{{ row.signed_date || "-" }}</span>
-                  <div v-if="row.effective_date" class="tool-hint">生效 {{ row.effective_date }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="金额变动" width="130" align="right">
-                <template #default="{ row }">
-                  <span :class="supplementDeltaClass(row.amount_delta)">{{ row.delta_text }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="变更后到期日" width="120">
-                <template #default="{ row }">{{ row.new_end_date || "-" }}</template>
-              </el-table-column>
-              <el-table-column label="状态" width="110">
-                <template #default="{ row }">
-                  <el-tag size="small" :type="supplementStatusTag[row.status] || 'info'" effect="light">
-                    {{ row.status_label }}
-                  </el-tag>
-                  <div v-if="row.is_applied" class="tool-hint supp-applied">已应用</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="盖章件" width="180">
-                <template #default="{ row }">
-                  <template v-if="row.attachment">
-                    <el-button v-if="canPreviewName(row.attachment.original_name)" link type="primary" @click="viewSupplementFile(row)">查看</el-button>
-                    <el-button link type="primary" @click="downloadSupplementFile(row)">下载</el-button>
-                  </template>
-                  <el-button v-else-if="supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">上传</el-button>
-                  <span v-else class="tool-hint">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="200" align="right">
-                <template #default="{ row }">
-                  <template v-if="supplementPermission">
-                    <el-button v-if="!row.is_applied && row.status === 'effective'" link type="primary" :loading="isBusy(row, 'apply')" :disabled="isBusy(row)" @click="applySupplement(row)">应用</el-button>
-                    <el-button v-if="row.attachment && supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">替换</el-button>
-                    <el-button v-if="!row.is_applied" link type="primary" :disabled="isBusy(row)" @click="openSupplementEdit(row)">编辑</el-button>
-                    <el-button v-if="!row.is_applied" link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row)" @click="deleteSupplement(row)">删除</el-button>
-                    <span v-if="row.is_applied" class="tool-hint">已锁定</span>
-                  </template>
-                  <span v-else class="tool-hint">-</span>
-                </template>
-              </el-table-column>
-            </DataTable>
-            <input
-              ref="supplementFileInput"
-              type="file"
-              accept=".pdf,.jpg,.jpeg,.png"
-              style="display: none"
-              @change="onSupplementFilePicked"
-            />
-            <div v-if="supplementUploadPercent > 0" class="upload-progress">
-              <div class="upload-progress-label">补充协议附件上传中 {{ supplementUploadPercent }}%</div>
-              <el-progress :percentage="supplementUploadPercent" :stroke-width="16" :text-inside="true" />
-            </div>
-          </div>
-        </el-tab-pane>
-
         <el-tab-pane name="files">
-          <template #label>
-            <span class="tab-label"><el-icon><Paperclip /></el-icon>文件<el-badge :value="files.length" type="info" class="tab-badge" /></span>
-          </template>
-          <div class="panel-head">
-            <span class="panel-title">
-              <el-icon><Paperclip /></el-icon>合同文件与盖章件
-              <span class="tool-hint">{{ files.length }} 个文件 · 盖章件 {{ sealedCount }}</span>
-            </span>
-            <el-button v-if="permissions.can_write_files" type="primary" size="small" @click="uploadOpen = true">
-              <el-icon><Upload /></el-icon>上传文件
-            </el-button>
-            <span v-else class="tool-hint">合同已归档或终止，文件为只读</span>
-          </div>
-          <DataTable :auto-height="false" :paginated="false" :data="files" size="small" empty-text="还没有上传任何文件">
-            <el-table-column label="文件名" min-width="200">
-              <template #default="{ row }">
-                <strong>{{ row.original_name }}</strong>
-                <div v-if="row.remark" class="tool-hint">{{ row.remark }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="分类" width="120">
-              <template #default="{ row }">
-                <el-tag size="small" effect="plain" type="info">{{ categoryLabel[row.file_category] || row.file_category }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="类型" width="100">
-              <template #default="{ row }">{{ fileTypeLabel(row.file_type) }}</template>
-            </el-table-column>
-            <el-table-column label="版本" width="92">
-              <template #default="{ row }">
-                <template v-if="row.file_category === 'attachment'">
-                  <span class="tool-hint">-</span>
-                </template>
-                <template v-else>
-                  <span class="num-strong">v{{ row.version_no }}</span>
-                  <div v-if="row.frozen_at" class="tool-hint">{{ row.frozen_at }}</div>
-                </template>
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="96">
-              <template #default="{ row }">
-                <el-tag v-if="row.file_category === 'attachment'" type="success" size="small">有效</el-tag>
-                <el-tag v-else-if="row.frozen_at" type="warning" size="small" effect="dark">已定版</el-tag>
-                <el-tag v-else-if="row.is_current" type="success" size="small">当前</el-tag>
-                <span v-else class="tool-hint">历史</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="uploader_name" label="上传人" width="100" />
-            <el-table-column prop="uploaded_at" label="上传时间" width="160" />
-            <el-table-column label="操作" width="230" align="right">
-              <template #default="{ row }">
-                <el-button v-if="canPreviewName(row.original_name)" link type="primary" @click="viewFile(row)">查看</el-button>
-                <el-button link type="primary" @click="downloadFile(row)">下载</el-button>
-                <el-button
-                  v-if="row.file_category === 'sealed_scan' && !row.is_current && permissions.editable"
-                  link
-                  type="primary"
-                  :loading="isBusy(row, 'current')"
-                  :disabled="isBusy(row)"
-                  @click="setCurrent(row)"
-                >设为当前</el-button>
-                <el-button
-                  v-if="permissions.editable && (permissions.privileged || row.uploaded_by === session.user.id)"
-                  link
-                  type="danger"
-                  :loading="isBusy(row, 'remove')"
-                  :disabled="isBusy(row)"
-                  @click="deleteFile(row)"
-                >删除</el-button>
-              </template>
-            </el-table-column>
-          </DataTable>
+          <template #label><span class="tab-label"><el-icon><Paperclip /></el-icon>文件与正文<el-badge v-if="files.length" :value="files.length" type="info" class="tab-badge" /></span></template>
+          <el-tabs v-model="subFileTab" class="sub-tabs">
+            <el-tab-pane name="files">
+              <template #label><span class="tab-label"><el-icon><Paperclip /></el-icon>合同文件与盖章件</span></template>
+              <div class="panel-head">
+                <span class="panel-title">
+                  <el-icon><Paperclip /></el-icon>合同文件与盖章件
+                  <span class="tool-hint">{{ files.length }} 个文件 · 盖章件 {{ sealedCount }}</span>
+                </span>
+                <el-button v-if="permissions.can_write_files" type="primary" size="small" @click="uploadOpen = true">
+                  <el-icon><Upload /></el-icon>上传文件
+                </el-button>
+                <span v-else class="tool-hint">合同已归档或终止，文件为只读</span>
+              </div>
+              <DataTable :auto-height="false" :paginated="false" :data="files" size="small" empty-text="还没有上传任何文件">
+                <el-table-column label="文件名" min-width="200">
+                  <template #default="{ row }">
+                    <strong>{{ row.original_name }}</strong>
+                    <div v-if="row.remark" class="tool-hint">{{ row.remark }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="分类" width="120">
+                  <template #default="{ row }">
+                    <el-tag size="small" effect="plain" type="info">{{ categoryLabel[row.file_category] || row.file_category }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="类型" width="100">
+                  <template #default="{ row }">{{ fileTypeLabel(row.file_type) }}</template>
+                </el-table-column>
+                <el-table-column label="版本" width="92">
+                  <template #default="{ row }">
+                    <template v-if="row.file_category === 'attachment'">
+                      <span class="tool-hint">-</span>
+                    </template>
+                    <template v-else>
+                      <span class="num-strong">v{{ row.version_no }}</span>
+                      <div v-if="row.frozen_at" class="tool-hint">{{ row.frozen_at }}</div>
+                    </template>
+                  </template>
+                </el-table-column>
+                <el-table-column label="状态" width="96">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.file_category === 'attachment'" type="success" size="small">有效</el-tag>
+                    <el-tag v-else-if="row.frozen_at" type="warning" size="small" effect="dark">已定版</el-tag>
+                    <el-tag v-else-if="row.is_current" type="success" size="small">当前</el-tag>
+                    <span v-else class="tool-hint">历史</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="uploader_name" label="上传人" width="100" />
+                <el-table-column prop="uploaded_at" label="上传时间" width="160" />
+                <el-table-column label="操作" width="230" align="right">
+                  <template #default="{ row }">
+                    <el-button v-if="canPreviewName(row.original_name)" link type="primary" @click="viewFile(row)">查看</el-button>
+                    <el-button link type="primary" @click="downloadFile(row)">下载</el-button>
+                    <el-button
+                      v-if="row.file_category === 'sealed_scan' && !row.is_current && permissions.editable"
+                      link
+                      type="primary"
+                      :loading="isBusy(row, 'current')"
+                      :disabled="isBusy(row)"
+                      @click="setCurrent(row)"
+                    >设为当前</el-button>
+                    <el-button
+                      v-if="permissions.editable && (permissions.can_write_files || row.uploaded_by === session.user.id)"
+                      link
+                      type="danger"
+                      :loading="isBusy(row, 'remove')"
+                      :disabled="isBusy(row)"
+                      @click="deleteFile(row)"
+                    >删除</el-button>
+                  </template>
+                </el-table-column>
+              </DataTable>
+            </el-tab-pane>
+            <el-tab-pane name="body-versions">
+              <template #label><span class="tab-label"><el-icon><Files /></el-icon>正文版本</span></template>
+              <div class="panel-head">
+                <span class="panel-title">
+                  <el-icon><Files /></el-icon>合同正文版本
+                  <span class="tool-hint">草稿与定版 <HintTip content="保存合同生成草稿；审批通过的版本为已定版，之后重新生成会产生新版本。" /></span>
+                </span>
+              </div>
+              <DataTable :auto-height="false" :paginated="false" :data="bodyVersions" size="small" empty-text="还没有归档的正文版本">
+                <el-table-column label="版本" width="90">
+                  <template #default="{ row }"><span class="num-strong">v{{ row.version_no }}</span></template>
+                </el-table-column>
+                <el-table-column prop="original_name" label="文件名" min-width="200" />
+                <el-table-column label="状态" width="110">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.frozen" type="warning" size="small" effect="dark">已定版</el-tag>
+                    <el-tag v-else-if="row.current" type="success" size="small">当前草稿</el-tag>
+                    <span v-else class="tool-hint">历史</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="uploaded_at" label="生成时间" width="160" />
+                <el-table-column prop="uploader_name" label="生成人" width="110" />
+                <el-table-column prop="file_size" label="大小" width="100">
+                  <template #default="{ row }">{{ row.file_size ? `${Math.round(row.file_size / 1024)} KB` : "-" }}</template>
+                </el-table-column>
+                <el-table-column label="操作" width="180" fixed="right">
+                  <template #default="{ row }">
+                    <el-button link type="primary" size="small" @click="viewBodyVersion(row.id)">查看</el-button>
+                    <el-button link size="small" @click="downloadBodyVersion(row)">下载</el-button>
+                  </template>
+                </el-table-column>
+              </DataTable>
+              <div v-if="bodyFrozenId" class="tool-hint" style="margin-top: 10px">
+                <el-icon><InfoFilled /></el-icon> 已定版版本为审批通过后锁定的正文，以该版本为准。
+              </div>
+            </el-tab-pane>
+          </el-tabs>
         </el-tab-pane>
-
-        <el-tab-pane name="body-versions">
-          <template #label>
-            <span class="tab-label"><el-icon><Files /></el-icon>正文版本<el-badge :value="bodyVersions.length" type="info" class="tab-badge" /></span>
-          </template>
-          <div class="panel-head">
-            <span class="panel-title">
-              <el-icon><Files /></el-icon>合同正文版本
-              <span class="tool-hint">草稿与定版 <HintTip content="保存合同生成草稿；审批通过的版本为已定版，之后重新生成会产生新版本。" /></span>
-            </span>
-          </div>
-          <DataTable :auto-height="false" :paginated="false" :data="bodyVersions" size="small" empty-text="还没有归档的正文版本">
-            <el-table-column label="版本" width="90">
-              <template #default="{ row }"><span class="num-strong">v{{ row.version_no }}</span></template>
-            </el-table-column>
-            <el-table-column prop="original_name" label="文件名" min-width="200" />
-            <el-table-column label="状态" width="110">
-              <template #default="{ row }">
-                <el-tag v-if="row.frozen" type="warning" size="small" effect="dark">已定版</el-tag>
-                <el-tag v-else-if="row.current" type="success" size="small">当前草稿</el-tag>
-                <span v-else class="tool-hint">历史</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="uploaded_at" label="生成时间" width="160" />
-            <el-table-column prop="uploader_name" label="生成人" width="110" />
-            <el-table-column prop="file_size" label="大小" width="100">
-              <template #default="{ row }">{{ row.file_size ? `${Math.round(row.file_size / 1024)} KB` : "-" }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="180" fixed="right">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="viewBodyVersion(row.id)">查看</el-button>
-                <el-button link size="small" @click="downloadBodyVersion(row)">下载</el-button>
-              </template>
-            </el-table-column>
-          </DataTable>
-          <div v-if="bodyFrozenId" class="tool-hint" style="margin-top: 10px">
-            <el-icon><InfoFilled /></el-icon> 已定版版本为审批通过后锁定的正文，以该版本为准。
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane name="approval">
-          <template #label>
-            <span class="tab-label"><el-icon><Stamp /></el-icon>审批<el-badge :value="nodes.length" type="info" class="tab-badge" /></span>
-          </template>
-          <div class="panel-body">
-            <el-row :gutter="18">
-              <el-col :xs="24" :lg="10">
-                <div class="section-title">
-                  流程进度
-                  <el-tag v-if="instance" size="small" :type="instance.status === 'pending' ? 'warning' : instance.status === 'approved' ? 'success' : 'danger'">
-                    {{ instance.status === "pending" ? `进行中 · 第 ${instance.current_node_order} 节点` : instance.status === "approved" ? "全部通过" : "已退回" }}
-                  </el-tag>
-                </div>
-                <el-timeline v-if="nodes.length">
-                  <el-timeline-item
-                    v-for="node in nodes"
-                    :key="node.id"
-                    :type="nodeState(node).type"
-                    :hollow="nodeState(node).label === '待处理'"
-                    :timestamp="node.acted_at || ''"
-                  >
-                    <div class="node-name">
-                      {{ node.node_name }}
-                      <el-tag size="small" effect="plain" :type="nodeState(node).type">{{ nodeState(node).label }}</el-tag>
+        <el-tab-pane name="payments">
+          <template #label><span class="tab-label"><el-icon><Money /></el-icon>收付款与补充协议<el-badge v-if="payments.length + supplements.length" :value="payments.length + supplements.length" type="info" class="tab-badge" /></span></template>
+          <el-tabs v-model="subPaymentTab" class="sub-tabs">
+            <el-tab-pane name="payments">
+              <template #label><span class="tab-label"><el-icon><Money /></el-icon>收付款</span></template>
+              <div class="panel-body">
+                <div class="pay-summary">
+                  <div v-for="bucket in summaryBuckets" :key="bucket.direction" class="pay-sum-card">
+                    <div class="pay-sum-head">
+                      <span class="pay-sum-label">
+                        {{ bucket.direction === "receivable" ? "应收" : "应付" }}
+                        <span class="tool-hint">{{ bucket.direction === "receivable" ? "相对方欠我方" : "我方需支付" }}</span>
+                      </span>
+                      <el-tag v-if="bucket.overdue > 0" type="danger" size="small" effect="light">
+                        逾期 {{ moneyText(bucket.overdue) }}
+                      </el-tag>
                     </div>
-                    <div class="tool-hint">审批人：{{ node.approver_name || "-" }}</div>
-                    <div v-if="node.comment" class="node-comment">{{ node.comment }}</div>
-                  </el-timeline-item>
-                </el-timeline>
-                <el-empty v-else description="尚未提交审批，暂无流程进度" :image-size="80" />
-                <div v-if="instance && instance.status === 'approved'" class="notify-summary">
-                  <div class="section-title">审批完成通知</div>
-                  <div v-if="notifyRecipients.length" class="notify-chips">
-                    <el-tag v-for="person in notifyRecipients" :key="person.id" size="small" effect="plain" type="primary">
-                      <el-icon><Bell /></el-icon>{{ person.display_name }}
-                    </el-tag>
+                    <div class="pay-sum-value">{{ moneyText(bucket.outstanding) }}</div>
+                    <div class="pay-sum-sub">
+                      计划 {{ moneyText(bucket.plan) }} · 已{{ bucket.direction === "receivable" ? "收" : "付" }}
+                      {{ moneyText(bucket.paid) }} · {{ bucket.count }} 期
+                    </div>
                   </div>
-                  <div v-else class="tool-hint">未指定站内通知人员</div>
-                  <div v-if="instance.notify_emails" class="tool-hint">外部邮箱：{{ instance.notify_emails }}</div>
-                  <div v-if="instance.notify_message" class="node-comment">附言：{{ instance.notify_message }}</div>
                 </div>
-              </el-col>
-              <el-col :xs="24" :lg="14">
-                <div class="section-title">审批记录</div>
-                <DataTable :auto-height="false" :paginated="false" :data="nodes" size="small" empty-text="尚未提交审批">
-                  <el-table-column prop="node_order" label="#" width="50" />
-                  <el-table-column prop="node_name" label="节点" min-width="110" />
-                  <el-table-column prop="approver_name" label="审批人" width="100" />
-                  <el-table-column label="结果" width="90">
+
+                <div class="pay-toolbar">
+                  <span class="tool-hint">
+                    {{ paymentPermission ? "按合同金额分期登记；登记收付后自动计算未收付与逾期。" : "合同已归档或终止，收付款记录为只读。" }}
+                  </span>
+                  <div class="page-actions">
+                    <el-button v-if="paymentPermission" size="small" type="primary" plain @click="openPaymentCreate('receivable')">
+                      <el-icon><Plus /></el-icon>添加应收
+                    </el-button>
+                    <el-button v-if="paymentPermission" size="small" @click="openPaymentCreate('payable')">
+                      <el-icon><Plus /></el-icon>添加应付
+                    </el-button>
+                  </div>
+                </div>
+
+                <DataTable :auto-height="false" :paginated="false" :data="payments" size="small" empty-text="还没有登记收付款计划">
+                  <el-table-column label="方向" width="76">
                     <template #default="{ row }">
-                      <el-tag size="small" :type="resultTag[row.result] || 'info'">{{ resultLabel[row.result] || row.result }}</el-tag>
+                      <el-tag size="small" effect="plain" :type="row.direction === 'receivable' ? 'success' : 'warning'">
+                        {{ directionLabel[row.direction] || row.direction }}
+                      </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column prop="comment" label="意见" min-width="120" show-overflow-tooltip>
-                    <template #default="{ row }">{{ row.comment || "-" }}</template>
+                  <el-table-column label="期次" min-width="130">
+                    <template #default="{ row }">
+                      <strong>{{ row.stage || "未命名期次" }}</strong>
+                      <div v-if="row.method" class="tool-hint">{{ row.method }}</div>
+                    </template>
                   </el-table-column>
-                  <el-table-column prop="acted_at" label="时间" width="150">
-                    <template #default="{ row }">{{ row.acted_at || "-" }}</template>
+                  <el-table-column label="计划日期" width="120">
+                    <template #default="{ row }">
+                      <span>{{ row.due_date || "-" }}</span>
+                      <div
+                        v-if="row.status === 'overdue' && row.days_left != null"
+                        class="tool-hint pay-overdue"
+                      >逾期 {{ -row.days_left }} 天</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="计划金额" width="130" align="right">
+                    <template #default="{ row }"><span class="num-strong">{{ moneyText(row.amount) }}</span></template>
+                  </el-table-column>
+                  <el-table-column label="已收付" width="150">
+                    <template #default="{ row }">
+                      <span class="num-strong">{{ moneyText(row.paid_amount) }}</span>
+                      <div v-if="row.paid_date" class="tool-hint">{{ row.paid_date }}</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="未收付" width="130" align="right">
+                    <template #default="{ row }">{{ moneyText(row.outstanding) }}</template>
+                  </el-table-column>
+                  <el-table-column label="状态" width="100">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="paymentStatusTag[row.status] || 'info'">{{ row.status_label }}</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="190" align="right">
+                    <template #default="{ row }">
+                      <template v-if="paymentPermission">
+                        <el-button v-if="row.outstanding > 0" link type="primary" @click="openSettle(row)">登记</el-button>
+                        <el-button v-if="row.paid_amount > 0" link :loading="isBusy(row, 'reset')" :disabled="isBusy(row)" @click="resetPayment(row)">清除</el-button>
+                        <el-button link type="primary" :disabled="isBusy(row)" @click="openPaymentEdit(row)">编辑</el-button>
+                        <el-button link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row)" @click="deletePayment(row)">删除</el-button>
+                      </template>
+                      <span v-else class="tool-hint">-</span>
+                    </template>
                   </el-table-column>
                 </DataTable>
-              </el-col>
-            </el-row>
-          </div>
-        </el-tab-pane>
+              </div>
+            </el-tab-pane>
+            <el-tab-pane name="supplements">
+              <template #label><span class="tab-label"><el-icon><Tickets /></el-icon>补充协议</span></template>
+              <div class="panel-body">
+                <div class="supp-summary">
+                  <div class="supp-sum-card">
+                    <div class="supp-sum-label">合同当前金额</div>
+                    <div class="supp-sum-value">{{ supplementMoney(supplementSummary?.current_amount) }}</div>
+                    <div class="supp-sum-sub">到期日 {{ supplementSummary?.current_end_date || "未设定" }}</div>
+                  </div>
+                  <div class="supp-sum-card">
+                    <div class="supp-sum-label">待应用变更 / 预计金额</div>
+                    <div class="supp-sum-value" :class="supplementDeltaClass(supplementSummary?.pending_delta)">
+                      {{ (Number(supplementSummary?.pending_delta) || 0) >= 0 ? "+" : "" }}{{ supplementMoney(supplementSummary?.pending_delta) }}
+                    </div>
+                    <div class="supp-sum-sub">全部应用后约 {{ supplementMoney(supplementSummary?.adjusted_amount) }}</div>
+                  </div>
+                  <div class="supp-sum-card">
+                    <div class="supp-sum-label">已生效 / 已应用</div>
+                    <div class="supp-sum-value">{{ supplementSummary?.effective_count || 0 }} <span class="supp-sum-unit">份</span></div>
+                    <div class="supp-sum-sub">其中 {{ supplementSummary?.applied_count || 0 }} 份已应用至主合同</div>
+                  </div>
+                </div>
 
-        <el-tab-pane name="logs">
-          <template #label>
-            <span class="tab-label"><el-icon><Clock /></el-icon>日志<el-badge :value="logs.length" type="info" class="tab-badge" /></span>
-          </template>
-          <DataTable :auto-height="false" :paginated="false" :data="logs" size="small" empty-text="暂无日志">
-            <el-table-column prop="created_at" label="时间" width="170" />
-            <el-table-column prop="operator_name" label="操作人" width="110">
-              <template #default="{ row }">{{ row.operator_name || "系统" }}</template>
-            </el-table-column>
-            <el-table-column label="动作" width="120">
-              <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.action }}</el-tag></template>
-            </el-table-column>
-            <el-table-column prop="detail" label="详情" min-width="260" />
-          </DataTable>
+                <div class="pay-toolbar">
+                  <span class="tool-hint">
+                    {{ supplementPermission
+                      ? "记录签约后的金额与期限变更；应用后金额/到期日将写入主合同，按最新生效日期展示变更后到期日。"
+                      : "合同已归档或终止，补充协议为只读。" }}
+                  </span>
+                  <el-button v-if="supplementPermission" size="small" type="primary" plain @click="openSupplementCreate">
+                    <el-icon><Plus /></el-icon>添加补充协议
+                  </el-button>
+                </div>
+
+                <DataTable :auto-height="false" :paginated="false" :data="supplements" size="small" empty-text="还没有登记补充协议">
+                  <el-table-column label="编号 / 名称" min-width="180">
+                    <template #default="{ row }">
+                      <strong>{{ row.title }}</strong>
+                      <div class="tool-hint mono">{{ row.supplement_no }}</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="类型" width="100">
+                    <template #default="{ row }">
+                      <el-tag size="small" effect="plain" :type="supplementTypeTag[row.supp_type] || 'info'">
+                        {{ supplementTypeLabel[row.supp_type] || row.type_label }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="签署 / 生效" width="130">
+                    <template #default="{ row }">
+                      <span>{{ row.signed_date || "-" }}</span>
+                      <div v-if="row.effective_date" class="tool-hint">生效 {{ row.effective_date }}</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="金额变动" width="130" align="right">
+                    <template #default="{ row }">
+                      <span :class="supplementDeltaClass(row.amount_delta)">{{ row.delta_text }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="变更后到期日" width="120">
+                    <template #default="{ row }">{{ row.new_end_date || "-" }}</template>
+                  </el-table-column>
+                  <el-table-column label="状态" width="110">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="supplementStatusTag[row.status] || 'info'" effect="light">
+                        {{ row.status_label }}
+                      </el-tag>
+                      <div v-if="row.is_applied" class="tool-hint supp-applied">已应用</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="盖章件" width="180">
+                    <template #default="{ row }">
+                      <template v-if="row.attachment">
+                        <el-button v-if="canPreviewName(row.attachment.original_name)" link type="primary" @click="viewSupplementFile(row)">查看</el-button>
+                        <el-button link type="primary" @click="downloadSupplementFile(row)">下载</el-button>
+                      </template>
+                      <el-button v-else-if="supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">上传</el-button>
+                      <span v-else class="tool-hint">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="200" align="right">
+                    <template #default="{ row }">
+                      <template v-if="supplementPermission">
+                        <el-button v-if="!row.is_applied && row.status === 'effective'" link type="primary" :loading="isBusy(row, 'apply')" :disabled="isBusy(row)" @click="applySupplement(row)">应用</el-button>
+                        <el-button v-if="row.attachment && supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">替换</el-button>
+                        <el-button v-if="!row.is_applied" link type="primary" :disabled="isBusy(row)" @click="openSupplementEdit(row)">编辑</el-button>
+                        <el-button v-if="!row.is_applied" link type="danger" :loading="isBusy(row, 'remove')" :disabled="isBusy(row)" @click="deleteSupplement(row)">删除</el-button>
+                        <span v-if="row.is_applied" class="tool-hint">已锁定</span>
+                      </template>
+                      <span v-else class="tool-hint">-</span>
+                    </template>
+                  </el-table-column>
+                </DataTable>
+                <input
+                  ref="supplementFileInput"
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  style="display: none"
+                  @change="onSupplementFilePicked"
+                />
+                <div v-if="supplementUploadPercent > 0" class="upload-progress">
+                  <div class="upload-progress-label">补充协议附件上传中 {{ supplementUploadPercent }}%</div>
+                  <el-progress :percentage="supplementUploadPercent" :stroke-width="16" :text-inside="true" />
+                </div>
+              </div>
+            </el-tab-pane>
+          </el-tabs>
+        </el-tab-pane>
+        <el-tab-pane name="approval">
+          <template #label><span class="tab-label"><el-icon><Stamp /></el-icon>审批与日志<el-badge v-if="nodes.length" :value="nodes.length" type="info" class="tab-badge" /></span></template>
+          <el-tabs v-model="subApprovalTab" class="sub-tabs">
+            <el-tab-pane name="approval">
+              <template #label><span class="tab-label"><el-icon><Stamp /></el-icon>审批流程</span></template>
+              <div class="panel-body">
+                <el-row :gutter="18">
+                  <el-col :xs="24" :lg="10">
+                    <div class="section-title">
+                      流程进度
+                      <el-tag v-if="instance" size="small" :type="instance.status === 'pending' ? 'warning' : instance.status === 'approved' ? 'success' : 'danger'">
+                        {{ instance.status === "pending" ? `进行中 · 第 ${instance.current_node_order} 节点` : instance.status === "approved" ? "全部通过" : "已退回" }}
+                      </el-tag>
+                    </div>
+                    <el-timeline v-if="nodes.length">
+                      <el-timeline-item
+                        v-for="node in nodes"
+                        :key="node.id"
+                        :type="nodeState(node).type"
+                        :hollow="nodeState(node).label === '待处理'"
+                        :timestamp="node.acted_at || ''"
+                      >
+                        <div class="node-name">
+                          {{ node.node_name }}
+                          <el-tag size="small" effect="plain" :type="nodeState(node).type">{{ nodeState(node).label }}</el-tag>
+                        </div>
+                        <div class="tool-hint">审批人：{{ node.approver_name || "-" }}</div>
+                        <div v-if="node.comment" class="node-comment">{{ node.comment }}</div>
+                      </el-timeline-item>
+                    </el-timeline>
+                    <el-empty v-else description="尚未提交审批，暂无流程进度" :image-size="80" />
+                    <div v-if="instance && instance.status === 'approved'" class="notify-summary">
+                      <div class="section-title">审批完成通知</div>
+                      <div v-if="notifyRecipients.length" class="notify-chips">
+                        <el-tag v-for="person in notifyRecipients" :key="person.id" size="small" effect="plain" type="primary">
+                          <el-icon><Bell /></el-icon>{{ person.display_name }}
+                        </el-tag>
+                      </div>
+                      <div v-else class="tool-hint">未指定站内通知人员</div>
+                      <div v-if="instance.notify_emails" class="tool-hint">外部邮箱：{{ instance.notify_emails }}</div>
+                      <div v-if="instance.notify_message" class="node-comment">附言：{{ instance.notify_message }}</div>
+                    </div>
+                  </el-col>
+                  <el-col :xs="24" :lg="14">
+                    <div class="section-title">审批记录</div>
+                    <DataTable :auto-height="false" :paginated="false" :data="nodes" size="small" empty-text="尚未提交审批">
+                      <el-table-column prop="node_order" label="#" width="50" />
+                      <el-table-column prop="node_name" label="节点" min-width="110" />
+                      <el-table-column prop="approver_name" label="审批人" width="100" />
+                      <el-table-column label="结果" width="90">
+                        <template #default="{ row }">
+                          <el-tag size="small" :type="resultTag[row.result] || 'info'">{{ resultLabel[row.result] || row.result }}</el-tag>
+                        </template>
+                      </el-table-column>
+                      <el-table-column prop="comment" label="意见" min-width="120" show-overflow-tooltip>
+                        <template #default="{ row }">{{ row.comment || "-" }}</template>
+                      </el-table-column>
+                      <el-table-column prop="acted_at" label="时间" width="150">
+                        <template #default="{ row }">{{ row.acted_at || "-" }}</template>
+                      </el-table-column>
+                    </DataTable>
+                  </el-col>
+                </el-row>
+              </div>
+            </el-tab-pane>
+            <el-tab-pane name="logs">
+              <template #label><span class="tab-label"><el-icon><Clock /></el-icon>操作日志</span></template>
+              <DataTable :auto-height="false" :paginated="false" :data="logs" size="small" empty-text="暂无日志">
+                <el-table-column prop="created_at" label="时间" width="170" />
+                <el-table-column prop="operator_name" label="操作人" width="110">
+                  <template #default="{ row }">{{ row.operator_name || "系统" }}</template>
+                </el-table-column>
+                <el-table-column label="动作" width="120">
+                  <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.action }}</el-tag></template>
+                </el-table-column>
+                <el-table-column prop="detail" label="详情" min-width="260" />
+              </DataTable>
+            </el-tab-pane>
+          </el-tabs>
         </el-tab-pane>
       </el-tabs>
     </div>
@@ -2023,6 +2083,23 @@ useDataRefresh(() => {
         <img v-if="imagePreview.url" :src="imagePreview.url" :alt="imagePreview.title" />
         <div v-else class="tool-hint">图片加载中…</div>
       </div>
+    </el-dialog>
+
+    <el-dialog v-model="scopeEditOpen" title="编辑归属与授权范围" width="780px" destroy-on-close>
+      <div class="tool-hint" style="margin-bottom: 10px">
+        归属部门：{{ detail?.contract?.department || "未分配" }}（如需调整请在编辑合同页修改）。按 部门 → 职位 → 人员 勾选授权对象，每个对象可单独设置查看 / 修改 / 管理文件 / 删除权限。
+      </div>
+      <ContractOwnership
+        v-model:managers="scopeManagers"
+        :contract-id="contractId"
+        :department-id="detail?.contract?.department_id || ''"
+        :department="detail?.contract?.department || ''"
+        :department-editable="false"
+      />
+      <template #footer>
+        <el-button @click="scopeEditOpen = false">取消</el-button>
+        <el-button type="primary" :loading="scopeSaving" @click="saveScopes">保存授权范围</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>

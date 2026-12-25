@@ -11,8 +11,8 @@ images with a resolvable relationship and a ``wp:extent`` are returned.
 import io
 import xml.etree.ElementTree as ET
 import zipfile
-
 from .template_fields import W
+
 
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
@@ -94,12 +94,3 @@ def extract_images(docx_bytes):
     return result
 
 
-def image_id_for_block(paragraph):
-    """Return the relationship id of an inline image in ``paragraph``, or None."""
-    for drawing in paragraph.iter(W + "drawing"):
-        blip = drawing.find(".//" + A + "blip")
-        if blip is not None:
-            rid = blip.get(R + "embed")
-            if rid:
-                return rid
-    return None

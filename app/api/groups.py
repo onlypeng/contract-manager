@@ -1,6 +1,6 @@
 """Contract groups (project / business line / customer group)."""
 from ..db import get_db
-from ..groups import MANAGERS, active_group_names, group_choices
+from ..groups import active_group_names, group_choices
 from ..permission_catalog import GROUP_READ_PERMS, user_permission_keys
 from ..permissions import visible_contract_where
 from ..utils import log_action, now_str
@@ -46,12 +46,12 @@ def list_groups():
         "all_groups": as_list(db.execute(
             "SELECT id, name FROM contract_group ORDER BY sort_order, name"
         ).fetchall()),
-        "can_manage": "group_manage" in user_permission_keys(db, user),
+        "can_manage": "group:manage" in user_permission_keys(db, user),
     })
 
 
 @api_bp.post("/groups")
-@api_permission_required("group_manage")
+@api_permission_required("group:manage")
 def create_group():
     db = get_db()
     payload = body()
@@ -86,7 +86,7 @@ def create_group():
 
 
 @api_bp.put("/groups/<int:group_id>")
-@api_permission_required("group_manage")
+@api_permission_required("group:manage")
 def update_group(group_id):
     db = get_db()
     group = db.execute(
@@ -210,7 +210,7 @@ def update_group(group_id):
 
 
 @api_bp.get("/groups/<int:group_id>")
-@api_permission_required("group_manage")
+@api_permission_required("group:manage")
 def group_detail(group_id):
     db = get_db()
     group = db.execute(
@@ -277,7 +277,7 @@ def group_detail(group_id):
 
 
 @api_bp.post("/groups/<int:group_id>/toggle")
-@api_permission_required("group_manage")
+@api_permission_required("group:manage")
 def toggle_group(group_id):
     db = get_db()
     group = db.execute(
@@ -298,7 +298,7 @@ def toggle_group(group_id):
 
 
 @api_bp.delete("/groups/<int:group_id>")
-@api_permission_required("group_manage")
+@api_permission_required("group:manage")
 def delete_group(group_id):
     db = get_db()
     group = db.execute(

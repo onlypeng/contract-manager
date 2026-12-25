@@ -8,7 +8,6 @@ import json
 import os
 import sqlite3
 from datetime import datetime
-
 from flask import current_app, g
 
 SCHEMA = """
@@ -18,7 +17,8 @@ CREATE TABLE IF NOT EXISTS user (
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
-  role TEXT NOT NULL,                -- admin / legal / business / approver / viewer
+  role TEXT NOT NULL,                -- primary role code (legacy single-role field)
+  roles TEXT NOT NULL DEFAULT '[]',  -- all role codes (JSON array, multi-role)
   department TEXT,                   -- legacy free text, kept for compatibility
   department_id INTEGER,             -- FK to department.id (logical, no constraint)
   position_id INTEGER,               -- FK to position.id (岗位, optional)
@@ -29,6 +29,19 @@ CREATE TABLE IF NOT EXISTS user (
   is_active INTEGER NOT NULL DEFAULT 1,
   token_version INTEGER NOT NULL DEFAULT 0,  -- bumped to revoke outstanding tokens
   created_at TEXT NOT NULL
+);
+
+-- 角色权限包（数据驱动；用户可挂多个角色，正向授权并集；仅 admin 代码兜底全量）
+CREATE TABLE IF NOT EXISTS role_permission (
+  role TEXT PRIMARY KEY,                       -- 角色标识（小写字母/数字/下划线）
+  name TEXT NOT NULL DEFAULT '',               -- 角色名称（界面显示）
+  description TEXT,                            -- 用途说明
+  permissions TEXT NOT NULL DEFAULT '[]',      -- 角色权限包（仅正向 key，JSON 数组）
+  is_builtin INTEGER NOT NULL DEFAULT 0,       -- 内置角色不可删除、不可改标识
+  is_active INTEGER NOT NULL DEFAULT 1,        -- 停用后该角色包不再生效
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT,
+  updated_at TEXT
 );
 
 -- 部门主数据（支持上级部门与部门负责人）
@@ -210,6 +223,26 @@ CREATE TABLE IF NOT EXISTS contract_file (
 CREATE INDEX IF NOT EXISTS idx_file_contract_category
   ON contract_file(contract_id, file_category, is_current);
 
+-- 独立上传暂存区：文件选择后即可上传并展示进度，表单保存时再按 token 绑定到合同。
+-- 仅保存于 UPLOAD_FOLDER/_staging 下，绑定后或过期即清理，不进入合同文件列表。
+CREATE TABLE IF NOT EXISTS staged_upload (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  token_version INTEGER NOT NULL DEFAULT 0,
+  file_category TEXT NOT NULL,    -- sealed_scan / attachment
+  original_name TEXT NOT NULL,
+  stored_path TEXT NOT NULL,
+  file_size INTEGER,
+  mime_type TEXT,
+  file_hash TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_staged_upload_owner
+  ON staged_upload(user_id, consumed_at, expires_at);
+
 -- 标签主数据（独立管理：名称、描述、排序、启停、引用统计）
 CREATE TABLE IF NOT EXISTS contract_tag_master (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -239,9 +272,10 @@ CREATE INDEX IF NOT EXISTS idx_contract_tag
 CREATE TABLE IF NOT EXISTS contract_manager (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   contract_id INTEGER NOT NULL,
+  subject_type TEXT NOT NULL DEFAULT '', -- department / position / user（兼容旧数据空值）
   user_id INTEGER,                     -- 指定用户授权
-  department_id INTEGER,               -- 整个部门（含下级部门）授权
-  position_id INTEGER,                 -- 职位授权（全体任职者）
+  department_id INTEGER,               -- 部门授权或部门锚点（职位授权可空）
+  position_id INTEGER,                 -- 职位授权（按锚点部门限定任职者）
   can_view INTEGER NOT NULL DEFAULT 1,
   can_edit INTEGER NOT NULL DEFAULT 1,
   can_manage_files INTEGER NOT NULL DEFAULT 1,
@@ -796,15 +830,19 @@ def ensure_default_users(conn):
     # Lazy import: app.utils imports get_db from this module.
     from .utils import hash_password, now_str
 
+    import json
+
     admin_password = os.environ.get("ADMIN_PASSWORD", "").strip() or "Admin@123"
     users = [("admin", admin_password, "系统管理员", "admin", "管理层")]
     created_at = now_str()
     for username, password, display_name, role, department in users:
         conn.execute(
             """INSERT INTO user
-                 (username, password_hash, display_name, role, department, is_active, created_at)
-               VALUES (?, ?, ?, ?, ?, 1, ?)""",
-            (username, hash_password(password), display_name, role, department, created_at),
+                 (username, password_hash, display_name, role, roles,
+                  department, is_active, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
+            (username, hash_password(password), display_name, role,
+             json.dumps([role]), department, created_at),
         )
     return True
 
@@ -934,25 +972,15 @@ def _seed_external_flow(conn, now):
 
 SYSTEM_ADMIN_POSITION_CODE = "SYS_ADMIN"
 SYSTEM_ADMIN_POSITION_NAME = "系统管理员"
-# 系统构建与维护职能的权限包：系统管理菜单 + 对应维护按钮 + 工作台/通知入口。
-SYSTEM_ADMIN_POSITION_KEYS = (
-    "menu_dashboard", "menu_notifications",
-    "menu_users", "menu_departments", "menu_positions", "menu_flows",
-    "menu_dictionaries", "menu_company", "menu_email", "menu_logs",
-    "menu_contract_tags", "tag_manage", "menu_system_upgrade", "system_upgrade",
-    "user_manage", "department_manage", "position_manage", "flow_manage",
-    "dict_manage", "company_manage", "email_manage", "logs_view",
-)
 
 
 def _seed_system_admin_position(conn, now):
     """Seed the standalone 「系统管理员」 position and bind admin accounts.
 
-    System-maintenance permissions (用户/部门/岗位/流程/字典/公司/邮件/日志)
-    are ordinary position & department permissions — no longer reserved to a
-    role. The built-in admin account expresses its system function through
-    this 岗位; the ``admin`` role baseline remains only as a super-admin
-    safety net so misconfiguration can never lock the system out.
+    In the v2 permission model a position is a pure organizational attribute;
+    system-maintenance capabilities live in the built-in ``system_admin`` role
+    pack, not in the position.  The position row is kept so existing accounts
+    keep their organizational assignment.
     """
     row = conn.execute(
         "SELECT id FROM position WHERE code = ? OR name = ?",
@@ -963,18 +991,20 @@ def _seed_system_admin_position(conn, now):
             """INSERT INTO position
                  (name, code, department_id, scope, description, permissions,
                   is_active, sort_order, created_at, updated_at)
-               VALUES (?, ?, NULL, 'independent', ?, ?, 1, 0, ?, ?)""",
+               VALUES (?, ?, NULL, 'independent', ?, '[]', 1, 0, ?, ?)""",
             (
                 SYSTEM_ADMIN_POSITION_NAME,
                 SYSTEM_ADMIN_POSITION_CODE,
-                "系统构建与维护职能：用户、部门、岗位、审批流程、数据字典、公司信息、邮件设置、操作日志",
-                json.dumps(list(SYSTEM_ADMIN_POSITION_KEYS), ensure_ascii=False),
+                "系统构建与维护岗位（独立于部门）；功能权限由 system_admin 角色承载",
                 now, now,
             ),
         )
         position_id = cursor.lastrowid
     else:
         position_id = row["id"]
+        conn.execute(
+            "UPDATE position SET permissions = '[]' WHERE id = ?", (position_id,)
+        )
     conn.execute(
         "UPDATE user SET position_id = ? WHERE role = 'admin' AND position_id IS NULL",
         (position_id,),
@@ -999,6 +1029,7 @@ def _migrate_contract_manager(conn, now):
             """CREATE TABLE contract_manager_new (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  contract_id INTEGER NOT NULL,
+                 subject_type TEXT NOT NULL DEFAULT '',
                  user_id INTEGER,
                  department_id INTEGER,
                  position_id INTEGER,
@@ -1021,10 +1052,14 @@ def _migrate_contract_manager(conn, now):
             sel_flags = "1, 1, 1, 0"
         conn.execute(
             f"""INSERT INTO contract_manager_new
-                  (id, contract_id, user_id, department_id, position_id,
+                  (id, contract_id, subject_type, user_id, department_id, position_id,
                    can_view, can_edit, can_manage_files, can_delete,
                    granted_by, granted_at)
-                SELECT id, contract_id, user_id, {sel_dept}, {sel_pos},
+                SELECT id, contract_id,
+                       CASE WHEN user_id IS NOT NULL THEN 'user'
+                            WHEN position_id IS NOT NULL THEN 'position'
+                            ELSE 'department' END,
+                       user_id, {sel_dept}, {sel_pos},
                        {sel_flags}, granted_by, granted_at
                   FROM contract_manager"""
         )
@@ -1038,11 +1073,18 @@ def _migrate_contract_manager(conn, now):
             ("can_edit", "INTEGER NOT NULL DEFAULT 1"),
             ("can_manage_files", "INTEGER NOT NULL DEFAULT 1"),
             ("can_delete", "INTEGER NOT NULL DEFAULT 0"),
+            ("subject_type", "TEXT NOT NULL DEFAULT ''"),
         ):
             if column not in cols:
                 conn.execute(
                     f"ALTER TABLE contract_manager ADD COLUMN {column} {ddl}"
                 )
+    conn.execute(
+        "UPDATE contract_manager SET subject_type = CASE "
+        "WHEN user_id IS NOT NULL THEN 'user' "
+        "WHEN position_id IS NOT NULL THEN 'position' ELSE 'department' END "
+        "WHERE subject_type IS NULL OR subject_type = ''"
+    )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_manager_user "
         "ON contract_manager(user_id, contract_id)"
@@ -1055,15 +1097,12 @@ def _migrate_contract_manager(conn, now):
         "CREATE INDEX IF NOT EXISTS idx_manager_position "
         "ON contract_manager(position_id, contract_id)"
     )
+    conn.execute("DROP INDEX IF EXISTS idx_manager_contract_dept")
+    conn.execute("DROP INDEX IF EXISTS idx_manager_contract_position")
     conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_manager_contract_dept "
-        "ON contract_manager(contract_id, department_id) "
-        "WHERE department_id IS NOT NULL"
-    )
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_manager_contract_position "
-        "ON contract_manager(contract_id, position_id) "
-        "WHERE position_id IS NOT NULL"
+        "CREATE INDEX IF NOT EXISTS idx_manager_subject "
+        "ON contract_manager(contract_id, subject_type, department_id, "
+        "position_id, user_id)"
     )
 
 
@@ -1358,6 +1397,10 @@ def init_db(app=None):
             "CREATE INDEX IF NOT EXISTS idx_contract_group ON contract(group_name)"
         )
 
+        # v2.32.0: 角色权限包（多角色 + 内置角色元数据）与 user.roles 回填。
+        from .roles import migrate_roles
+        migrate_roles(conn, imported_at)
+
         # Full-text index (optional). Rebuild only on first creation so we do
         # not pay the cost on every boot; triggers keep it in sync afterwards.
         from .search import ensure_schema, rebuild
@@ -1393,6 +1436,9 @@ def init_db(app=None):
         _seed_dictionaries(conn, imported_at)
         _migrate_system_config(conn, imported_at)
         _seed_system_admin_position(conn, imported_at)
+        # v2 permission model: one-time data-scope / role-pack migration.
+        from .permission_migration import migrate_permission_model
+        migrate_permission_model(conn, imported_at)
         conn.commit()
     finally:
         conn.close()

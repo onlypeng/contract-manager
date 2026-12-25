@@ -27,9 +27,5 @@ def is_mixed(value):
     return value in MIXED_MODES
 
 
-def uses_fee_items(value):
-    return value in FEE_ITEM_MODES
-
-
 def direction_label(value):
     return "收款" if is_receivable(value) else "付款"

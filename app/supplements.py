@@ -4,7 +4,6 @@
 （new_end_date）可"应用"回主合同，applied_at 作为幂等标记，避免重复累加。
 盖章扫描件复用 contract_file 表（file_category='supplement'）。
 """
-from .authz import is_privileged
 from .permissions import can_operate_contract
 from .permission_catalog import has_permission
 from .db import get_db
@@ -24,14 +23,14 @@ STATUS_LABELS = {
 
 
 def can_manage_supplements(user, contract):
-    """签后维护权限，与收付款一致：未归档/终止 + 负责人或管理员。"""
+    """签后维护权限，与收付款一致：未归档/终止 + 负责人或具备合同管理能力。"""
     if user is None or contract is None:
         return False
     if contract["status"] in ("archived", "terminated"):
         return False
-    if not has_permission(get_db(), user, "supplement_manage"):
+    if not has_permission(get_db(), user, "supplement:manage"):
         return False
-    return is_privileged(user) or can_operate_contract(user, contract)
+    return can_operate_contract(user, contract)
 
 
 def _num(value):

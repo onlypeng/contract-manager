@@ -81,14 +81,25 @@ function authHeaders(extra = {}) {
   return headers;
 }
 
-function handleUnauthorized(response, path) {
-  if (response.status === 401 && !path.startsWith("/auth/login")) {
+function handleUnauthorizedStatus(status, path) {
+  if (status === 401 && !path.startsWith("/auth/login")) {
     logout(false);
     if (!window.location.pathname.startsWith("/login")) {
       window.location.assign("/login");
     }
     throw new Error("登录状态已失效，请重新登录。");
   }
+}
+
+function handleUnauthorized(response, path) {
+  handleUnauthorizedStatus(response.status, path);
+}
+
+function apiError(data, status) {
+  const error = new Error(data?.error || `请求失败（${status}）`);
+  error.errors = data?.errors || [];
+  error.status = status;
+  return error;
 }
 
 // 写操作后除了刷新当前表格，还同步刷新会影响到其他页面的关联元数据
@@ -104,8 +115,7 @@ function scheduleBootstrapRefresh() {
 
 export async function request(path, options = {}) {
   const { method = "GET", body, form, raw = false } = options;
-  const headers = {};
-  if (session.token) headers.Authorization = `Bearer ${session.token}`;
+  const headers = authHeaders();
 
   let payload;
   if (form) {
@@ -135,10 +145,7 @@ export async function request(path, options = {}) {
     : null;
 
   if (!response.ok) {
-    const error = new Error(data?.error || `请求失败（${response.status}）`);
-    error.errors = data?.errors || [];
-    error.status = response.status;
-    throw error;
+    throw apiError(data, response.status);
   }
   // 任何写操作成功后通知全局：各页面及关联表格自动刷新（缓存中的页面在激活时刷新）。
   if (method !== "GET") {
@@ -163,15 +170,20 @@ export const api = {
 /** XHR-based multipart upload so we can report real upload progress.
  *  fetch() cannot observe upload progress, so uploads that want a progress bar
  *  go through this helper. Auth still uses the Bearer header (never the URL). */
-export function uploadWithProgress(path, form, onProgress, method = "POST") {
+export function uploadWithProgress(path, form, onProgress, method = "POST", options = {}) {
+  const { absolute = false, notify = true, reportBytes = false } = options;
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open(method, `/api${path}`, true);
-    if (session.token) xhr.setRequestHeader("Authorization", `Bearer ${session.token}`);
+    xhr.open(method, absolute ? path : `/api${path}`, true);
+    const headers = authHeaders();
+    Object.entries(headers).forEach(([key, value]) => xhr.setRequestHeader(key, value));
     xhr.upload.onprogress = (event) => {
       if (!event.lengthComputable) return;
       const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
-      if (typeof onProgress === "function") onProgress(percent);
+      if (typeof onProgress === "function") {
+        if (reportBytes) onProgress(percent, event.loaded, event.total);
+        else onProgress(percent);
+      }
     };
     xhr.onload = () => {
       let data = null;
@@ -181,16 +193,21 @@ export function uploadWithProgress(path, form, onProgress, method = "POST") {
       } catch (e) {
         // leave data as null; error path below handles non-JSON failures
       }
+      try {
+        handleUnauthorizedStatus(xhr.status, path);
+      } catch (error) {
+        reject(error);
+        return;
+      }
       if (xhr.status >= 200 && xhr.status < 300) {
-        notifyDataChanged();
-        if (!path.startsWith("/auth/")) scheduleBootstrapRefresh();
+        if (notify) {
+          notifyDataChanged();
+          if (!path.startsWith("/auth/")) scheduleBootstrapRefresh();
+        }
         resolve(data);
         return;
       }
-      const error = new Error(data?.error || `请求失败（${xhr.status}）`);
-      error.errors = data?.errors || [];
-      error.status = xhr.status;
-      reject(error);
+      reject(apiError(data, xhr.status));
     };
     xhr.onerror = () => reject(new Error("网络错误，上传失败。"));
     xhr.onabort = () => reject(new Error("上传已取消。"));
@@ -229,14 +246,9 @@ export async function fetchBlobGet(path) {
   });
   handleUnauthorized(response, path);
   if (!response.ok) {
-    let message = `请求失败（${response.status}）`;
-    try {
-      const data = await response.json();
-      message = data.error || message;
-    } catch (e) {
-      // keep the generic message
-    }
-    throw new Error(message);
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* non-JSON error */ }
+    throw apiError(data, response.status);
   }
   return response.blob();
 }
@@ -298,14 +310,9 @@ export async function fetchBlob(path, payload) {
   });
   handleUnauthorized(response, path);
   if (!response.ok) {
-    let message = `请求失败（${response.status}）`;
-    try {
-      const data = await response.json();
-      message = data.error || message;
-    } catch (e) {
-      // keep the generic message
-    }
-    throw new Error(message);
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* non-JSON error */ }
+    throw apiError(data, response.status);
   }
   return response.blob();
 }

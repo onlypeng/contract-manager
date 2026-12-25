@@ -131,11 +131,3 @@ def normalize_file(data, ext):
     return data, 0, False
 
 
-def legacy_names_in_text(text):
-    """List legacy variable names present in raw text (for PDF/DOC warnings)."""
-    found = []
-    for match in PLACEHOLDER_RE.finditer(text or ""):
-        name = match.group(1).strip()
-        if name in LEGACY_MAP and name not in found:
-            found.append(name)
-    return found

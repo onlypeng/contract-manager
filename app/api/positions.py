@@ -1,16 +1,28 @@
-"""Position (岗位) master data with menu / button permission rules."""
-from ..authz import POSITION_SCOPE_LABELS, normalize_position_scope
+"""Position (岗位) master data: organizational attribute + data-scope policy."""
+from ..authz import (
+    DATA_SCOPE_LEVELS, POSITION_SCOPE_LABELS, is_admin,
+    normalize_position_scope,
+)
+from ..data_scope import SCOPE_LEVELS, policy_for_subject, set_policy
 from ..db import get_db
 from ..org_hierarchy import department_ancestor_ids
 from ..permission_catalog import (
-    ORG_READ_PERMS, forbidden_rule_keys, invalidate_permission_cache,
-    normalize_rules, rule_validation_errors, serialize_rules,
+    ORG_READ_PERMS, invalidate_permission_cache, user_permission_context,
 )
 from ..utils import log_action, now_str
 from ._helpers import (
     api_bp, api_login_required, api_permission_required, as_list, body, fail,
     ok, resolve_user,
 )
+
+
+def _scope_ceiling_error(db, caller, data_scope):
+    if not data_scope or is_admin(caller):
+        return None
+    caller_scope = user_permission_context(db, caller).data_scope
+    if DATA_SCOPE_LEVELS.get(data_scope, 0) > DATA_SCOPE_LEVELS.get(caller_scope, 0):
+        return "不能设置超出自身范围的数据范围。"
+    return None
 
 
 def _validate(db, payload, position_id=None):
@@ -39,7 +51,9 @@ def _validate(db, payload, position_id=None):
     if raw_scope and raw_scope not in POSITION_SCOPE_LABELS:
         errors.append("职位归属类型无效，请选择部门通用 / 部门独有 / 独立于部门。")
         raw_scope = ""
-    scope = raw_scope or ("department" if department_id else "shared")
+    scope = normalize_position_scope(
+        {"scope": raw_scope, "department_id": department_id}
+    )
     if scope == "department":
         if not department_id:
             errors.append("部门独有职位必须选择所属部门。")
@@ -62,8 +76,17 @@ def _validate(db, payload, position_id=None):
         "SELECT 1 FROM position WHERE code = ? AND id IS NOT ?", (code, position_id)
     ).fetchone():
         errors.append("岗位编码已存在，请换一个编码。")
-    errors.extend(rule_validation_errors(payload.get("permissions")))
-    return errors, name, code, department_id, scope
+    if payload.get("permissions"):
+        errors.append("职位不再配置功能权限，请通过角色包授予；数据范围请使用 data_scope。")
+    raw_data_scope = payload.get("data_scope")
+    data_scope = None
+    if raw_data_scope not in (None, ""):
+        raw_data_scope = str(raw_data_scope).strip()
+        if raw_data_scope not in SCOPE_LEVELS:
+            errors.append("数据范围参数无效。")
+        else:
+            data_scope = raw_data_scope
+    return errors, name, code, department_id, scope, data_scope
 
 
 @api_bp.get("/positions")
@@ -81,15 +104,16 @@ def list_positions():
     items = []
     for row in rows:
         item = dict(row)
-        item["permissions"] = normalize_rules(item.get("permissions"))
+        item["permissions"] = []
+        item["data_scope"] = policy_for_subject(db, "position", row["id"])
         item["scope"] = normalize_position_scope(item)
         item["scope_label"] = POSITION_SCOPE_LABELS[item["scope"]]
         item["is_active"] = bool(item["is_active"])
         items.append(item)
     from ..permission_catalog import user_permission_keys
     perm_keys = user_permission_keys(db, user)
-    can_manage = "position_manage" in perm_keys
-    can_view_rules = can_manage or "menu_positions" in perm_keys
+    can_manage = "position:manage" in perm_keys
+    can_view_rules = can_manage or "position:read" in perm_keys
     return ok({"items": items, "can_manage": can_manage}) if can_view_rules else ok({
         "items": [{k: v for k, v in item.items() if k != "permissions"} for item in items],
         "can_manage": can_manage,
@@ -97,33 +121,32 @@ def list_positions():
 
 
 @api_bp.post("/positions")
-@api_permission_required("position_manage")
+@api_permission_required("position:manage")
 def create_position():
     db = get_db()
     caller = resolve_user()
     payload = body()
-    errors, name, code, department_id, scope = _validate(db, payload)
+    errors, name, code, department_id, scope, data_scope = _validate(db, payload)
     if errors:
         return fail("提交的信息有误。", 422, errors)
-    forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
-    if forbidden:
-        return fail(
-            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
-        )
+    scope_error = _scope_ceiling_error(db, caller, data_scope)
+    if scope_error:
+        return fail(scope_error, 403)
     now = now_str()
     cursor = db.execute(
         """INSERT INTO position
              (name, code, department_id, scope, description, permissions,
               is_active, sort_order, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)""",
         (
             name, code, department_id, scope,
             (payload.get("description") or "").strip() or None,
-            serialize_rules(payload.get("permissions")),
             1 if payload.get("is_active", True) else 0,
             int(payload.get("sort_order") or 0), now, now,
         ),
     )
+    if data_scope:
+        set_policy(db, "position", cursor.lastrowid, data_scope)
     db.commit()
     invalidate_permission_cache()
     log_action("position", "create", object_id=cursor.lastrowid,
@@ -132,7 +155,7 @@ def create_position():
 
 
 @api_bp.put("/positions/<int:position_id>")
-@api_permission_required("position_manage")
+@api_permission_required("position:manage")
 def update_position(position_id):
     db = get_db()
     caller = resolve_user()
@@ -141,18 +164,18 @@ def update_position(position_id):
     ).fetchone()
     if position is None:
         return fail("岗位不存在。", 404)
-    if (caller["role"] != "admin"
+    if (not is_admin(caller)
             and caller["position_id"] == position_id):
         return fail("不能修改本人所属岗位，请联系管理员。", 403)
     payload = body()
-    errors, name, code, department_id, scope = _validate(db, payload, position_id)
+    errors, name, code, department_id, scope, data_scope = _validate(
+        db, payload, position_id
+    )
     if errors:
         return fail("提交的信息有误。", 422, errors)
-    forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
-    if forbidden:
-        return fail(
-            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
-        )
+    scope_error = _scope_ceiling_error(db, caller, data_scope)
+    if scope_error:
+        return fail(scope_error, 403)
     if scope == "department" and department_id:
         users = db.execute(
             "SELECT id, department_id FROM user WHERE position_id = ?",
@@ -175,17 +198,18 @@ def update_position(position_id):
             )
     db.execute(
         """UPDATE position SET name = ?, code = ?, department_id = ?, scope = ?,
-                description = ?, permissions = ?, is_active = ?, sort_order = ?,
+                description = ?, permissions = '[]', is_active = ?, sort_order = ?,
                 updated_at = ?
             WHERE id = ?""",
         (
             name, code, department_id, scope,
             (payload.get("description") or "").strip() or None,
-            serialize_rules(payload.get("permissions")),
             1 if payload.get("is_active", True) else 0,
             int(payload.get("sort_order") or 0), now_str(), position_id,
         ),
     )
+    if data_scope is not None:
+        set_policy(db, "position", position_id, data_scope)
     db.commit()
     invalidate_permission_cache()
     log_action("position", "update", object_id=position_id,
@@ -194,7 +218,7 @@ def update_position(position_id):
 
 
 @api_bp.post("/positions/<int:position_id>/toggle")
-@api_permission_required("position_manage")
+@api_permission_required("position:manage")
 def toggle_position(position_id):
     db = get_db()
     caller = resolve_user()
@@ -203,7 +227,7 @@ def toggle_position(position_id):
     ).fetchone()
     if position is None:
         return fail("岗位不存在。", 404)
-    if (caller["role"] != "admin"
+    if (not is_admin(caller)
             and caller["position_id"] == position_id):
         return fail("不能停用或启用本人所属岗位，请联系管理员。", 403)
     new_value = 0 if position["is_active"] else 1
@@ -220,7 +244,7 @@ def toggle_position(position_id):
 
 
 @api_bp.delete("/positions/<int:position_id>")
-@api_permission_required("position_manage")
+@api_permission_required("position:manage")
 def delete_position(position_id):
     db = get_db()
     caller = resolve_user()
@@ -229,7 +253,7 @@ def delete_position(position_id):
     ).fetchone()
     if position is None:
         return fail("岗位不存在。", 404)
-    if (caller["role"] != "admin"
+    if (not is_admin(caller)
             and caller["position_id"] == position_id):
         return fail("不能删除本人所属岗位，请联系管理员。", 403)
     count = db.execute(
@@ -251,6 +275,10 @@ def delete_position(position_id):
         db.execute(
             "DELETE FROM contract_manager WHERE position_id = ?", (position_id,)
         )
+    db.execute(
+        "DELETE FROM data_scope_policy WHERE subject_type = 'position' AND subject_id = ?",
+        (position_id,),
+    )
     db.execute("DELETE FROM position WHERE id = ?", (position_id,))
     db.commit()
     invalidate_permission_cache()

@@ -8,7 +8,7 @@ from ._helpers import (
 
 
 @api_bp.get("/dictionaries")
-@api_permission_required("menu_dictionaries", "dict_manage")
+@api_permission_required("dictionary:read", "dictionary:manage")
 def list_dictionaries():
     db = get_db()
     types = db.execute(
@@ -33,7 +33,7 @@ def list_dictionaries():
 
 
 @api_bp.post("/dictionaries/types")
-@api_permission_required("dict_manage")
+@api_permission_required("dictionary:manage")
 def create_type():
     db = get_db()
     payload = body()
@@ -69,7 +69,7 @@ def create_type():
 
 
 @api_bp.put("/dictionaries/types/<code>")
-@api_permission_required("dict_manage")
+@api_permission_required("dictionary:manage")
 def update_type(code):
     db = get_db()
     type_row = db.execute(
@@ -94,7 +94,7 @@ def update_type(code):
 
 
 @api_bp.delete("/dictionaries/types/<code>")
-@api_permission_required("dict_manage")
+@api_permission_required("dictionary:manage")
 def delete_type(code):
     db = get_db()
     type_row = db.execute(
@@ -117,7 +117,7 @@ def delete_type(code):
 
 
 @api_bp.post("/dictionaries/entries")
-@api_permission_required("dict_manage")
+@api_permission_required("dictionary:manage")
 def create_entry():
     db = get_db()
     payload = body()
@@ -156,7 +156,7 @@ def create_entry():
 
 
 @api_bp.put("/dictionaries/entries/<int:entry_id>")
-@api_permission_required("dict_manage")
+@api_permission_required("dictionary:manage")
 def update_entry(entry_id):
     db = get_db()
     entry = db.execute(
@@ -188,7 +188,7 @@ def update_entry(entry_id):
 
 
 @api_bp.post("/dictionaries/entries/<int:entry_id>/toggle")
-@api_permission_required("dict_manage")
+@api_permission_required("dictionary:manage")
 def toggle_entry(entry_id):
     db = get_db()
     entry = db.execute(
@@ -209,7 +209,7 @@ def toggle_entry(entry_id):
 
 
 @api_bp.delete("/dictionaries/entries/<int:entry_id>")
-@api_permission_required("dict_manage")
+@api_permission_required("dictionary:manage")
 def delete_entry(entry_id):
     db = get_db()
     entry = db.execute(

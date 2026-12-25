@@ -10,7 +10,7 @@ const saving = ref(false);
 const fields = ref([]);
 const form = reactive({});
 const { can } = usePermissions();
-const canManage = computed(() => can("company_manage"));
+const canManage = computed(() => can("company:manage"));
 const hasSeal = ref(false);
 const sealUploading = ref(false);
 const sealUrl = ref("");
@@ -141,6 +141,10 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">公司信息</div>
+        <div class="page-heading-sub">维护公司主体信息、电子签章与开票资料</div>
+      </div>
       <div class="page-actions">
         <el-button v-if="canManage" type="primary" :loading="saving" @click="save">
           保存

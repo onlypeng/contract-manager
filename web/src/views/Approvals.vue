@@ -159,6 +159,10 @@ async function submit() {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">待办审批</div>
+        <div class="page-heading-sub">按流程节点处理待审批合同，已审批记录可随时回看</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-tag v-if="todos.length" type="warning" effect="dark">{{ todoBadge(todos.length) }}</el-tag>
@@ -174,7 +178,7 @@ async function submit() {
         >
           全选（已选 {{ selectedIds.length }} / {{ todos.length }}）
         </el-checkbox>
-        <el-button v-if="can('contract_approve')" type="success" size="small" :disabled="!selectedIds.length" @click="openBatch">
+        <el-button v-if="can('approval:act')" type="success" size="small" :disabled="!selectedIds.length" @click="openBatch">
           <el-icon><Select /></el-icon> 批量通过
         </el-button>
       </div>
@@ -206,7 +210,7 @@ async function submit() {
             <el-button @click="router.push(`/contracts/${node.contract_id}`)">
               <el-icon><View /></el-icon>查看合同
             </el-button>
-            <template v-if="can('contract_approve')">
+            <template v-if="can('approval:act')">
               <el-button type="success" @click="open(node, 'approve')">
                 <el-icon><Check /></el-icon>通过
               </el-button>

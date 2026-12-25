@@ -4,6 +4,7 @@ import time
 from flask import request
 
 from ..db import get_db
+from ..roles import roles_for_user
 from ..utils import hash_password, log_action, verify_password
 from ._helpers import (
     api_bp, api_login_required, body, create_ticket, create_token, fail, ok,
@@ -34,6 +35,7 @@ def _user_payload(user):
         "username": user["username"],
         "display_name": user["display_name"],
         "role": user["role"],
+        "roles": roles_for_user(user),
         "department": user["department"],
         "department_id": user["department_id"],
         "gender": user["gender"],

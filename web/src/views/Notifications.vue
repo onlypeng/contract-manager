@@ -91,6 +91,10 @@ watch(() => [query.type, query.unreadOnly], reload);
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">通知中心</div>
+        <div class="page-heading-sub">站内审批提醒与合同到期通知</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="busy" :disabled="!unreadCount" @click="markAll">
           <el-icon><CircleCheck /></el-icon>全部标为已读

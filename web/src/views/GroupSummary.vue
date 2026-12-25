@@ -44,7 +44,7 @@ function sameQuery(a, b) {
 }
 const filters = reactive(filtersFromQuery(route.query || {}));
 const { can } = usePermissions();
-const canTagSummary = computed(() => can("menu_contracts") || can("menu_contract_tags"));
+const canTagSummary = computed(() => can("contract:read") || can("tag:read"));
 const hasFilters = computed(() =>
   Boolean(filters.keyword.trim() || filters.status || filters.hasContracts)
 );
@@ -131,6 +131,10 @@ function openGroup(item) {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">分组汇总</div>
+        <div class="page-heading-sub">按分组查看合同金额、状态与到期分布</div>
+      </div>
       <div class="page-actions">
         <el-button @click="router.push('/')"><el-icon><Back /></el-icon>工作台</el-button>
         <el-button v-if="canTagSummary" @click="openTagSummary">

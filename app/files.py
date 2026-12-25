@@ -1,22 +1,11 @@
 """Contract files: upload, authenticated download, versioning and soft delete."""
 import mimetypes
 import os
-
-from flask import (
-    Blueprint, abort, current_app, flash, redirect, request, send_file, url_for,
-)
-
 from .db import get_db
-from .dictionaries import active_dict_values, dict_default, dict_options
+from .dictionaries import active_dict_values, dict_options
 from .system_config import get_int_config
-from .permissions import (
-    can_manage_contract, can_view_contract, contract_access_required,
-    current_user, login_required,
-)
-from .utils import (
-    allowed_file, file_sha256, log_action, make_stored_path, now_str,
-    safe_upload_path,
-)
+from .permissions import current_user
+from .utils import allowed_file, file_sha256, log_action, make_stored_path, now_str, safe_upload_path
 
 
 MIME_BY_EXT = {
@@ -73,14 +62,6 @@ CONTRACT_MAX_SIZE_MB_FALLBACK = 500
 # Non-attachment uploads (sealed scans, supplements, template bodies) keep a
 # fixed per-file cap even though Flask's body ceiling is higher for batches.
 STRICT_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
-
-
-def _positive_int(raw, fallback):
-    try:
-        value = int(str(raw).strip())
-    except (TypeError, ValueError):
-        return fallback
-    return value if value > 0 else fallback
 
 
 def attachment_extensions(db):

@@ -18,7 +18,7 @@ const form = reactive({ name: "", contract_type: "", description: "" });
 
 const types = computed(() => options.value.contract_types || []);
 const { can } = usePermissions();
-const canManageFlows = computed(() => can("flow_manage"));
+const canManageFlows = computed(() => can("flow:manage"));
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const response = await api.get("/flows");
@@ -95,6 +95,10 @@ async function remove(row) {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">审批流程</div>
+        <div class="page-heading-sub">按合同类型匹配审批流程，停用后回退默认流程</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManageFlows" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建流程</el-button>

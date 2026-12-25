@@ -1,10 +1,11 @@
 """User administration, audit log and e-mail settings."""
+import json
 import os
 import uuid
 
 from flask import current_app, request, send_file
 
-from ..admin import VALID_ROLES, _save_settings, _settings_from_form
+from ..admin import _save_settings, _settings_from_form
 from ..company import (
     SEAL_EXTENSIONS,
     company_has_seal,
@@ -14,13 +15,25 @@ from ..company import (
     save_company,
     save_company_seal_path,
 )
-from ..authz import position_applies_to_department
+from ..access_scopes import actor_assign_context
+from ..authz import (
+    DATA_SCOPE_LEVELS, is_admin, normalize_position_scope,
+    position_applies_to_department,
+)
+from ..data_scope import (
+    SCOPE_LEVELS, SUBJECT_LABELS, list_policies, policy_for_subject,
+    preview_scope, scope_for_user, set_policy,
+)
 from ..db import get_db
 from ..departments import department_choices
 from ..permission_catalog import (
-    explain_user_permissions, has_permission, invalidate_permission_cache,
-    normalize_rules, permission_explanation, rule_validation_errors,
-    serialize_rules, user_permission_keys,
+    explain_user_permissions, forbidden_entries, has_permission,
+    invalidate_permission_cache, normalize_rules, permission_explanation,
+    rule_validation_errors, serialize_rules, user_permission_context,
+    user_permission_keys,
+)
+from ..roles import (
+    role_options, role_row, roles_for_user,
 )
 from ..template_vars import company_field_labels
 from ..dictionaries import dict_options
@@ -40,31 +53,51 @@ PER_PAGE = 50
 # ---------------------------------------------------------------------------
 def _target_manage_error(db, caller, target):
     """Return an error message when ``caller`` must not manage ``target``."""
-    if caller["role"] == "admin" or target["id"] == caller["id"]:
+    if is_admin(caller) or target["id"] == caller["id"]:
         return None
-    if target["role"] == "admin":
+    if is_admin(target):
         return "只有管理员可以操作管理员账号。"
     caller_keys = user_permission_keys(db, caller)
     target_keys = user_permission_keys(db, target)
     if not target_keys.issubset(caller_keys):
         return "不能操作权限高于自己的账号。"
+    caller_scope = user_permission_context(db, caller).data_scope
+    target_scope = user_permission_context(db, target).data_scope
+    if DATA_SCOPE_LEVELS.get(target_scope, 0) > DATA_SCOPE_LEVELS.get(caller_scope, 0):
+        return "不能操作数据范围高于自己的账号。"
     return None
 
 
-def _assignment_escalation_error(db, caller, role, department_id, position_id,
-                                 rules):
+def _assignment_escalation_error(db, caller, roles, department_id, position_id,
+                                 rules, data_scope=None, target_user_id=None):
     """Return an error message when the new assignment exceeds caller rights."""
-    if caller["role"] == "admin":
+    if is_admin(caller):
         return None
-    if role == "admin":
+    role_codes = roles_for_user({"roles": roles, "role": ""})
+    if is_admin({"roles": roles, "role": ""}):
         return "只有管理员可以设置管理员角色。"
     caller_keys = user_permission_keys(db, caller)
-    for entry in normalize_rules(rules):
-        if not entry.startswith("!") and entry not in caller_keys:
-            return "不能分配超出自身权限范围的权限。"
+    if forbidden_entries(caller_keys, normalize_rules(rules)):
+        return "不能分配超出自身权限范围的权限。"
+    caller_scope = user_permission_context(db, caller).data_scope
+    # The target's effective scope is the max of the explicit user policy,
+    # existing user policy (on edit) and any department/position policy the
+    # new org placement would pick up.  All of it must stay within the caller.
+    explicit = data_scope
+    if explicit is None and target_user_id is not None:
+        explicit = policy_for_subject(db, "user", target_user_id)
+    inherited, _ = preview_scope(
+        db, department_id=department_id, position_id=position_id,
+        roles=role_codes,
+    )
+    effective_scope = explicit or "self"
+    if DATA_SCOPE_LEVELS.get(inherited, 0) > DATA_SCOPE_LEVELS.get(effective_scope, 0):
+        effective_scope = inherited
+    if DATA_SCOPE_LEVELS.get(effective_scope, 0) > DATA_SCOPE_LEVELS.get(caller_scope, 0):
+        return "不能分配超出自身范围的数据范围。"
     explanation = permission_explanation(
-        db, role, department_id=department_id, position_id=position_id,
-        user_rules=rules,
+        db, roles=role_codes, department_id=department_id,
+        position_id=position_id,
     )
     over = [key for key in explanation["effective_keys"] if key not in caller_keys]
     if over:
@@ -76,11 +109,11 @@ def _assignment_escalation_error(db, caller, role, department_id, position_id,
 # Users
 # ---------------------------------------------------------------------------
 @api_bp.get("/admin/users")
-@api_permission_required("menu_users", "user_manage")
+@api_permission_required("user:read", "user:manage")
 def list_users():
     db = get_db()
     rows = db.execute(
-        """SELECT u.id, u.username, u.display_name, u.role, u.department,
+        """SELECT u.id, u.username, u.display_name, u.role, u.roles, u.department,
                   u.department_id, u.position_id, u.permissions, u.gender,
                   u.original_location, u.email, u.is_active, u.created_at,
                   d.name AS dept_name, p.name AS position_name
@@ -92,11 +125,16 @@ def list_users():
     items = []
     for row in rows:
         item = dict(row)
-        item["permissions"] = normalize_rules(item.get("permissions"))
+        item["permissions"] = []
+        item["roles"] = roles_for_user(row)
+        item["data_scope"] = policy_for_subject(db, "user", row["id"])
+        effective_scope, scope_source = scope_for_user(db, row)
+        item["effective_data_scope"] = effective_scope
+        item["data_scope_source"] = scope_source
         items.append(item)
     return ok({
         "items": items,
-        "roles": [{"value": role, "label": role} for role in VALID_ROLES],
+        "roles": role_options(db, include_inactive=True),
         "departments": [
             {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"],
              "depth": depth, "label": ("　" * depth) + row["name"]}
@@ -115,7 +153,7 @@ def list_users():
 
 
 @api_bp.get("/admin/users/<int:user_id>")
-@api_permission_required("menu_users", "user_manage")
+@api_permission_required("user:read", "user:manage")
 def user_detail(user_id):
     db = get_db()
     user = db.execute("SELECT * FROM user WHERE id = ?", (user_id,)).fetchone()
@@ -123,14 +161,21 @@ def user_detail(user_id):
         return fail("用户不存在。", 404)
     payload = dict(user)
     payload.pop("password_hash", None)
-    payload["permissions"] = normalize_rules(payload.get("permissions"))
+    payload["permissions"] = []
+    payload["roles"] = roles_for_user(user)
+    payload["data_scope"] = policy_for_subject(db, "user", user["id"])
     return ok({"user": payload})
 
 
 def _validate_user(db, payload, user=None):
     errors = []
     display_name = (payload.get("display_name") or "").strip()
-    role = (payload.get("role") or "").strip()
+    raw_roles = payload.get("roles")
+    if raw_roles is None:
+        legacy_role = (payload.get("role") or "").strip()
+        roles = [legacy_role] if legacy_role else []
+    else:
+        roles = roles_for_user({"roles": raw_roles, "role": ""})
     password = payload.get("password") or ""
     username = (payload.get("username") or "").strip()
     department_id = payload.get("department_id")
@@ -154,8 +199,16 @@ def _validate_user(db, payload, user=None):
             errors.append("姓名不能为空。")
         if password and len(password) < 6:
             errors.append("密码至少 6 位，留空表示不修改。")
-    if role not in VALID_ROLES:
-        errors.append("请选择有效的角色。")
+    if not roles:
+        errors.append("请至少选择一个角色。")
+    else:
+        existing_roles = set(roles_for_user(user)) if user is not None else set()
+        for code in roles:
+            row = role_row(db, code)
+            if row is None:
+                errors.append(f"角色「{code}」不存在。")
+            elif not row["is_active"] and code not in existing_roles:
+                errors.append(f"角色「{row['name'] or code}」已停用，不能分配给用户。")
 
     department = None
     if department_id:
@@ -201,11 +254,22 @@ def _validate_user(db, payload, user=None):
         labels={"email": "邮箱", "username": "用户名"},
     )
     errors.extend(rule_validation_errors(payload.get("permissions")))
+    if payload.get("permissions"):
+        errors.append("个人权限规则已取消，请通过角色、数据范围或合同授权配置。")
+    raw_scope = payload.get("data_scope")
+    data_scope = None
+    if raw_scope not in (None, ""):
+        raw_scope = str(raw_scope).strip()
+        if raw_scope not in SCOPE_LEVELS:
+            errors.append("数据范围参数无效。")
+        else:
+            data_scope = raw_scope
 
     return errors, {
         "username": username,
         "display_name": display_name,
-        "role": role,
+        "role": roles[0] if roles else "",
+        "roles": roles,
         "password": password,
         "department": department,
         "department_id": department_id,
@@ -213,12 +277,13 @@ def _validate_user(db, payload, user=None):
         "gender": gender,
         "original_location": (payload.get("original_location") or "").strip() or None,
         "email": email,
-        "permissions": serialize_rules(payload.get("permissions")),
+        "data_scope": data_scope,
+        "permissions": "[]",
     }
 
 
 @api_bp.post("/admin/users")
-@api_permission_required("user_manage")
+@api_permission_required("user:manage")
 def create_user():
     db = get_db()
     payload = body()
@@ -227,33 +292,36 @@ def create_user():
     if errors:
         return fail("提交的信息有误。", 422, errors)
     escalation = _assignment_escalation_error(
-        db, caller, values["role"], values["department_id"],
-        values["position_id"], values["permissions"],
+        db, caller, values["roles"], values["department_id"],
+        values["position_id"], values["permissions"], values.get("data_scope"),
     )
     if escalation:
         return fail(escalation, 403)
 
-    db.execute(
+    cursor = db.execute(
         """INSERT INTO user
-             (username, password_hash, display_name, role, department,
+             (username, password_hash, display_name, role, roles, department,
               department_id, position_id, permissions, gender, original_location,
               email, is_active, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
         (values["username"], hash_password(values["password"]),
-         values["display_name"], values["role"], values["department"],
+         values["display_name"], values["role"],
+         json.dumps(values["roles"], ensure_ascii=False), values["department"],
          values["department_id"], values["position_id"], values["permissions"],
          values["gender"], values["original_location"], values["email"], now_str()),
     )
+    if values.get("data_scope"):
+        set_policy(db, "user", cursor.lastrowid, values["data_scope"])
     db.commit()
     invalidate_permission_cache()
     log_action("user", "create",
-               detail=f"创建用户 {values['username']}（{values['role']}）")
+               detail=f"创建用户 {values['username']}（{'/'.join(values['roles'])}）")
     return ok({"username": values["username"]},
               message=f"用户 {values['username']} 已创建。")
 
 
 @api_bp.put("/admin/users/<int:user_id>")
-@api_permission_required("user_manage")
+@api_permission_required("user:manage")
 def update_user(user_id):
     db = get_db()
     caller = resolve_user()
@@ -272,51 +340,59 @@ def update_user(user_id):
     # Non-admins may not change their own role / personal permission rules;
     # combined with the assignment guard below this closes the self-escalation
     # path (including moving oneself into a more permissive department).
-    if caller["id"] == user["id"] and caller["role"] != "admin":
-        role_changed = values["role"] != user["role"]
-        old_rules = set(normalize_rules(user["permissions"]))
-        new_rules = set(normalize_rules(values["permissions"]))
-        if role_changed or old_rules != new_rules:
-            return fail("不能修改自己的角色或权限。", 403)
+    if caller["id"] == user["id"] and not is_admin(caller):
+        role_changed = set(values["roles"]) != set(roles_for_user(user))
+        scope_changed = (
+            values.get("data_scope") is not None
+            and values["data_scope"] != policy_for_subject(db, "user", user["id"])
+        )
+        if role_changed or scope_changed:
+            return fail("不能修改自己的角色或数据范围。", 403)
     escalation = _assignment_escalation_error(
-        db, caller, values["role"], values["department_id"],
-        values["position_id"], values["permissions"],
+        db, caller, values["roles"], values["department_id"],
+        values["position_id"], values["permissions"], values.get("data_scope"),
+        target_user_id=user_id,
     )
     if escalation:
         return fail(escalation, 403)
 
     if values["password"]:
         db.execute(
-            """UPDATE user SET display_name = ?, role = ?, password_hash = ?,
-                    department = ?, department_id = ?, position_id = ?,
-                    permissions = ?, gender = ?, original_location = ?, email = ?
+            """UPDATE user SET display_name = ?, role = ?, roles = ?,
+                    password_hash = ?, department = ?, department_id = ?,
+                    position_id = ?, permissions = ?, gender = ?,
+                    original_location = ?, email = ?
                   WHERE id = ?""",
             (values["display_name"], values["role"],
+             json.dumps(values["roles"], ensure_ascii=False),
              hash_password(values["password"]), values["department"],
              values["department_id"], values["position_id"], values["permissions"],
              values["gender"], values["original_location"], values["email"], user_id),
         )
     else:
         db.execute(
-            """UPDATE user SET display_name = ?, role = ?,
+            """UPDATE user SET display_name = ?, role = ?, roles = ?,
                     department = ?, department_id = ?, position_id = ?,
                     permissions = ?, gender = ?, original_location = ?, email = ?
                   WHERE id = ?""",
-            (values["display_name"], values["role"], values["department"],
+            (values["display_name"], values["role"],
+             json.dumps(values["roles"], ensure_ascii=False), values["department"],
              values["department_id"], values["position_id"], values["permissions"],
              values["gender"], values["original_location"], values["email"], user_id),
         )
+    if values.get("data_scope") is not None:
+        set_policy(db, "user", user_id, values["data_scope"])
     db.commit()
     if values["password"]:
         revoke_tokens(user_id)
     invalidate_permission_cache(user_id)
     log_action("user", "update", object_id=user_id,
-               detail=f"编辑用户 {user['username']}（{values['role']}）")
+               detail=f"编辑用户 {user['username']}（{'/'.join(values['roles'])}）")
     return ok({"id": user_id}, message=f"用户 {user['username']} 已更新。")
 
 
 @api_bp.post("/admin/users/<int:user_id>/toggle")
-@api_permission_required("user_manage")
+@api_permission_required("user:manage")
 def toggle_user(user_id):
     db = get_db()
     caller = resolve_user()
@@ -340,7 +416,7 @@ def toggle_user(user_id):
 
 
 @api_bp.post("/admin/users/<int:user_id>/reset-password")
-@api_permission_required("user_manage")
+@api_permission_required("user:manage")
 def reset_password(user_id):
     db = get_db()
     caller = resolve_user()
@@ -365,7 +441,7 @@ def reset_password(user_id):
 
 
 @api_bp.get("/admin/users/<int:user_id>/permissions")
-@api_permission_required("user_manage")
+@api_permission_required("user:manage")
 def user_permissions(user_id):
     """Explain the effective permissions of one user with per-layer sources."""
     db = get_db()
@@ -379,6 +455,7 @@ def user_permissions(user_id):
             "username": user["username"],
             "display_name": user["display_name"],
             "role": user["role"],
+            "roles": roles_for_user(user),
             "department": user["department"],
         },
         **explanation,
@@ -386,7 +463,7 @@ def user_permissions(user_id):
 
 
 @api_bp.post("/admin/permissions/preview")
-@api_permission_required("user_manage")
+@api_permission_required("user:manage")
 def preview_permissions():
     """Resolve permissions for a hypothetical role / department / position.
 
@@ -395,16 +472,9 @@ def preview_permissions():
     """
     db = get_db()
     payload = body() or {}
-
-    for field_name, label in (
-        ("permissions", "个人权限"),
-        ("department_permissions", "部门规则"),
-        ("position_permissions", "岗位规则"),
-    ):
-        if field_name in payload:
-            rule_errors = rule_validation_errors(payload.get(field_name))
-            if rule_errors:
-                return fail(f"{label}有误。", 422, rule_errors)
+    for field_name in ("permissions", "department_permissions", "position_permissions"):
+        if payload.get(field_name):
+            return fail("旧规则字段已取消，请使用 roles 与 data_scope。", 422)
 
     def opt_int(value):
         try:
@@ -412,25 +482,134 @@ def preview_permissions():
         except (TypeError, ValueError):
             return None
 
+    preview_roles = payload.get("roles")
+    if preview_roles is None:
+        preview_roles = [((payload.get("role") or "business").strip())]
+    preview_scope = payload.get("data_scope")
+    if preview_scope not in (None, "") and preview_scope not in SCOPE_LEVELS:
+        return fail("数据范围参数无效。", 422)
     explanation = permission_explanation(
         db,
-        (payload.get("role") or "business").strip(),
+        roles=roles_for_user({"roles": preview_roles, "role": ""}),
         department_id=opt_int(payload.get("department_id")),
         position_id=opt_int(payload.get("position_id")),
-        user_rules=payload.get("permissions") if "permissions" in payload else None,
-        department_rules=(payload.get("department_permissions")
-                          if "department_permissions" in payload else None),
-        position_rules=(payload.get("position_permissions")
-                        if "position_permissions" in payload else None),
+        data_scope=preview_scope or None,
     )
     return ok(explanation)
+
+
+def _scope_subject_allowed(db, caller, subject_type, subject_id, target):
+    """Whether a non-admin may configure the scope policy of one subject."""
+    ctx = actor_assign_context(db, caller)
+    if subject_type == "department":
+        return subject_id in ctx["allowed_ids"]
+    if subject_type == "user":
+        if subject_id == caller["id"]:
+            return True
+        if ctx["scope"] == "self":
+            return False
+        if ctx["scope"] == "all":
+            return True
+        dept_id = target["department_id"] if "department_id" in target.keys() else None
+        if dept_id is not None:
+            return dept_id in ctx["allowed_ids"]
+        return (target["department"] or "").strip() in ctx["allowed_names"]
+    # positions: department-scoped positions inside the caller tree only;
+    # shared / independent positions affect every holder and stay admin-only.
+    pscope = normalize_position_scope(target)
+    if pscope == "department":
+        return target["department_id"] in ctx["allowed_ids"]
+    return ctx["scope"] == "all"
+
+
+@api_bp.get("/admin/scope-policies")
+@api_permission_required("user:manage")
+def get_scope_policies():
+    """List configured contract data-scope policies."""
+    db = get_db()
+    rows = list_policies(db)
+    items = []
+    for row in rows:
+        label = ""
+        if row["subject_type"] == "department":
+            target = db.execute(
+                "SELECT name FROM department WHERE id = ?", (row["subject_id"],)
+            ).fetchone()
+        elif row["subject_type"] == "position":
+            target = db.execute(
+                "SELECT name FROM position WHERE id = ?", (row["subject_id"],)
+            ).fetchone()
+        else:
+            target = db.execute(
+                "SELECT display_name AS name FROM user WHERE id = ?",
+                (row["subject_id"],),
+            ).fetchone()
+        label = target["name"] if target else ""
+        items.append({
+            **dict(row),
+            "subject_label": SUBJECT_LABELS.get(row["subject_type"], row["subject_type"]),
+            "target_name": label,
+        })
+    return ok({
+        "items": items,
+        "options": [
+            {"value": level, "label": label}
+            for level, label in (
+                ("self", "仅本人经办及被授权合同"),
+                ("department", "本部门合同"),
+                ("department_tree", "本部门及下级部门合同"),
+                ("all", "全部部门合同"),
+            )
+        ],
+    })
+
+
+@api_bp.put("/admin/scope-policies")
+@api_permission_required("user:manage")
+def set_scope_policy():
+    """Set or clear the data-scope policy of one department / position / user."""
+    db = get_db()
+    caller = resolve_user()
+    payload = body() or {}
+    subject_type = (payload.get("subject_type") or "").strip()
+    level = (payload.get("scope_level") or payload.get("data_scope") or "self").strip()
+    try:
+        subject_id = int(payload.get("subject_id"))
+    except (TypeError, ValueError):
+        return fail("请选择有效的对象。", 422)
+    if subject_type not in ("department", "position", "user"):
+        return fail("授权对象类型无效。", 422)
+    if level not in SCOPE_LEVELS:
+        return fail("数据范围无效。", 422)
+    table = {"department": "department", "position": "position", "user": "user"}[subject_type]
+    target = db.execute(
+        f"SELECT * FROM {table} WHERE id = ?", (subject_id,)
+    ).fetchone()
+    if target is None:
+        return fail("授权对象不存在。", 404)
+    target_name = (
+        target["display_name"] if subject_type == "user" else target["name"]
+    )
+    if not is_admin(caller):
+        caller_scope = user_permission_context(db, caller).data_scope
+        if DATA_SCOPE_LEVELS.get(level, 0) > DATA_SCOPE_LEVELS.get(caller_scope, 0):
+            return fail("不能设置超出自身范围的数据范围。", 403)
+        if not _scope_subject_allowed(db, caller, subject_type, subject_id, target):
+            return fail("不能修改超出自身管理范围对象的数据范围。", 403)
+    set_policy(db, subject_type, subject_id, level)
+    db.commit()
+    invalidate_permission_cache()
+    log_action("permission", "set_scope", object_id=subject_id,
+               detail=f"设置 {SUBJECT_LABELS.get(subject_type, subject_type)}「{target_name}」数据范围为 {level}")
+    return ok({"subject_type": subject_type, "subject_id": subject_id,
+               "scope_level": level}, message="数据范围已更新。")
 
 
 # ---------------------------------------------------------------------------
 # Audit log
 # ---------------------------------------------------------------------------
 @api_bp.get("/admin/logs")
-@api_permission_required("logs_view")
+@api_permission_required("logs:read")
 def logs():
     db = get_db()
     page = max(1, arg_int("page", 1) or 1)
@@ -492,7 +671,7 @@ def logs():
 # PDF conversion diagnostics
 # ---------------------------------------------------------------------------
 @api_bp.get("/admin/pdf-engine")
-@api_permission_required("menu_company", "company_manage")
+@api_permission_required("company:read", "company:manage")
 def pdf_engine_status():
     """Report which layout engine converts Word bodies to PDF right now."""
     from ..docx_to_pdf import describe
@@ -516,11 +695,11 @@ def get_company_profile():
     db = get_db()
     user = resolve_user()
     perm_keys = user_permission_keys(db, user)
-    can_manage = "company_manage" in perm_keys
+    can_manage = "company:manage" in perm_keys
     authoring = bool(perm_keys & {
-        "contract_create", "contract_edit", "contract_external",
-        "contract_signed_entry", "template_manage", "menu_templates",
-        "menu_company",
+        "contract:create", "contract:update", "contract:external",
+        "contract:signed_entry", "template:manage", "template:read",
+        "company:read",
     })
     profile = read_company(db)
     if not (can_manage or authoring):
@@ -534,7 +713,7 @@ def get_company_profile():
 
 
 @api_bp.put("/settings/company")
-@api_permission_required("company_manage")
+@api_permission_required("company:manage")
 def save_company_profile():
     from ..validators import validate_profile_fields
     db = get_db()
@@ -553,7 +732,7 @@ def save_company_profile():
 # ---------------------------------------------------------------------------
 @api_bp.get("/settings/company/seal")
 @allow_ticket("preview", lambda: "s:seal")
-@api_permission_required("company_manage")
+@api_permission_required("company:manage")
 def download_company_seal():
     """Return the uploaded company seal image (company managers only)."""
     absolute = company_seal_file()
@@ -566,7 +745,7 @@ def download_company_seal():
 
 
 @api_bp.post("/settings/company/seal")
-@api_permission_required("company_manage")
+@api_permission_required("company:manage")
 def upload_company_seal():
     """Upload or replace our company's electronic seal image (PNG/JPG)."""
     db = get_db()
@@ -613,7 +792,7 @@ def upload_company_seal():
 
 
 @api_bp.delete("/settings/company/seal")
-@api_permission_required("company_manage")
+@api_permission_required("company:manage")
 def delete_company_seal():
     db = get_db()
     user = resolve_user()
@@ -634,7 +813,7 @@ def delete_company_seal():
 # E-mail settings
 # ---------------------------------------------------------------------------
 @api_bp.get("/admin/email-settings")
-@api_permission_required("email_manage")
+@api_permission_required("email:manage")
 def get_email_settings():
     from ..reminders import get_email_settings as read_settings
 
@@ -659,7 +838,7 @@ def _validate_email_settings(payload):
 
 
 @api_bp.put("/admin/email-settings")
-@api_permission_required("email_manage")
+@api_permission_required("email:manage")
 def save_email_settings():
     from ..reminders import get_email_settings as read_settings
 
@@ -675,7 +854,7 @@ def save_email_settings():
 
 
 @api_bp.post("/admin/email-settings/test")
-@api_permission_required("email_manage")
+@api_permission_required("email:manage")
 def test_email_settings():
     from ..reminders import get_email_settings as read_settings, parse_recipients, send_email
 

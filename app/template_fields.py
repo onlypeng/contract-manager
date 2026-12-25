@@ -16,7 +16,6 @@ Uses pypdf/olefile for the legacy formats and the standard library otherwise.
 import html as html_lib
 import io
 import re
-import struct
 import xml.etree.ElementTree as ET
 import zipfile
 from xml.sax.saxutils import escape as xml_escape, unescape as xml_unescape
@@ -357,14 +356,6 @@ def extract_fields_from_paragraphs(paragraphs):
     return fields
 
 
-def extract_fields(docx_bytes):
-    """Backward-compatible helper: discover fields directly from DOCX bytes."""
-    xml = read_document_xml(docx_bytes)
-    if not xml:
-        return []
-    return extract_fields_from_paragraphs(parse_docx_paragraphs(xml))
-
-
 def _replacement(match, values):
     """Replace one marker with its value; keep the marker if value is absent."""
     name = match.group(1).strip()
@@ -426,14 +417,6 @@ def build_preview_html(paragraphs, values, title="合同"):
         title=html_lib.escape(title or "合同"),
         body="\n".join(output),
     )
-
-
-def render_preview_html(docx_bytes, values, title="合同"):
-    """Backward-compatible helper: print-ready HTML from DOCX bytes."""
-    xml = read_document_xml(docx_bytes)
-    if xml is None:
-        raise ValueError("无法读取模板文件内容。")
-    return build_preview_html(parse_docx_paragraphs(xml), values, title)
 
 
 def build_filled_docx(paragraphs, values):

@@ -7,7 +7,7 @@ import { usePermissions } from "../permissions";
 
 const loading = ref(false);
 const { can } = usePermissions();
-const canManage = computed(() => can("email_manage"));
+const canManage = computed(() => can("email:manage"));
 const saving = ref(false);
 const testing = ref(false);
 const testRecipient = ref("");
@@ -85,6 +85,10 @@ onMounted(load);
 <template>
   <div v-loading="loading">
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">邮件设置</div>
+        <div class="page-heading-sub">配置审批通知与到期提醒的邮件发送参数</div>
+      </div>
       <div class="page-actions">
         <el-button v-if="canManage" :loading="testing" @click="sendTest"><el-icon><Promotion /></el-icon>发送测试邮件</el-button>
         <el-button v-if="canManage" type="primary" :loading="saving" @click="save"><el-icon><Check /></el-icon>保存</el-button>

@@ -2,7 +2,7 @@
 import { firstFieldError } from "../validators";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { api, logout } from "../api";
+import { api, uploadWithProgress } from "../api";
 import { usePermissions } from "../permissions";
 import { useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
@@ -57,7 +57,7 @@ const STAGE_LABELS = {
 };
 
 const { can } = usePermissions();
-const canManage = computed(() => can("system_upgrade"));
+const canManage = computed(() => can("system:upgrade"));
 const enabled = computed(() => Boolean(status.value?.enabled));
 const history = computed(() => status.value?.history || []);
 
@@ -284,42 +284,6 @@ async function autoUpgrade() {
   }
 }
 
-// ---- Manual upload with XHR upload progress -------------------------------
-function uploadWithProgress(url, form, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
-    if (session.token) xhr.setRequestHeader("Authorization", `Bearer ${session.token}`);
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress(event.loaded, event.total);
-    };
-    xhr.onload = () => {
-      let data = null;
-      try {
-        data = JSON.parse(xhr.responseText || "{}");
-      } catch (error) {
-        data = null;
-      }
-      if (xhr.status === 401) {
-        logout();
-        reject(new Error("登录状态已失效，请重新登录。"));
-        return;
-      }
-      if (xhr.status < 200 || xhr.status >= 300) {
-        const error = new Error(data?.error || `上传失败（${xhr.status}）`);
-        error.errors = data?.errors || [];
-        error.status = xhr.status;
-        reject(error);
-        return;
-      }
-      resolve(data || {});
-    };
-    xhr.onerror = () => reject(new Error("上传失败：网络连接中断"));
-    xhr.onabort = () => reject(new Error("上传已取消"));
-    xhr.send(form);
-  });
-}
-
 function onPick(_file, files) {
   fileList.value = (files || []).slice(-1);
 }
@@ -360,12 +324,16 @@ async function startUpgrade() {
   form.append("package", file);
   if (force.value) form.append("force", "1");
   try {
-    const response = await uploadWithProgress("/api/system/upgrade", form, (loaded, total) => {
-      if (!total) return;
-      const mb = (value) => (value / 1024 / 1024).toFixed(2);
-      progress.percent = Math.max(1, Math.min(16, Math.round((loaded / total) * 16)));
-      progress.message = `正在上传升级包… ${mb(loaded)} / ${mb(total)} MB`;
-    });
+    const response = await uploadWithProgress(
+      "/api/system/upgrade", form, (_percent, loaded, total) => {
+        if (!total) return;
+        const mb = (value) => (value / 1024 / 1024).toFixed(2);
+        progress.percent = Math.max(1, Math.min(16, Math.round((loaded / total) * 16)));
+        progress.message = `正在上传升级包… ${mb(loaded)} / ${mb(total)} MB`;
+      },
+      "POST",
+      { absolute: true, notify: false, reportBytes: true }
+    );
     const job = response?.data?.job;
     if (!job?.id) throw new Error(response?.error || "服务端未返回升级任务。");
     clearSelection();
@@ -451,6 +419,10 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 <template>
   <div v-loading="loading">
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">系统升级</div>
+        <div class="page-heading-sub">检查版本、上传升级包或按需还原历史版本</div>
+      </div>
       <div class="page-actions">
         <el-button @click="load"><el-icon><Refresh /></el-icon>刷新</el-button>
       </div>

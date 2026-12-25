@@ -55,7 +55,7 @@ function reloadNow() {
 
 const types = computed(() => session.meta?.dicts?.contract_type || []);
 const { can } = usePermissions();
-const canManage = computed(() => can("template_manage"));
+const canManage = computed(() => can("template:manage"));
 const typeLabel = (value) => types.value.find((t) => t.value === value)?.label || value;
 
 const fieldDialog = ref(false);
@@ -295,9 +295,13 @@ function downloadPreviewPdf() {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">模板管理</div>
+        <div class="page-heading-sub">维护合同正文模板并关联分组与标签</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
-        <el-button v-if="can('menu_template_guide')" @click="$router.push('/templates/guide')"><el-icon><QuestionFilled /></el-icon>模板制作说明</el-button>
+        <el-button v-if="can('template:read')" @click="$router.push('/templates/guide')"><el-icon><QuestionFilled /></el-icon>模板制作说明</el-button>
         <el-button v-if="canManage" type="primary" @click="openUpload"><el-icon><UploadFilled /></el-icon>上传模板</el-button>
       </div>
     </div>
@@ -352,7 +356,7 @@ function downloadPreviewPdf() {
         <el-table-column label="操作" width="450" align="right">
           <template #default="{ row }">
             <el-button
-              v-if="can('contract_create')"
+              v-if="can('contract:create')"
               link
               type="primary"
               :disabled="!row.is_active"
@@ -473,7 +477,7 @@ function downloadPreviewPdf() {
       </div>
       <template #footer>
         <el-button @click="fieldDialog = false">关闭</el-button>
-        <el-button v-if="fieldRows.length && can('contract_create')" @click="useTemplate">用此模板新建合同</el-button>
+        <el-button v-if="fieldRows.length && can('contract:create')" @click="useTemplate">用此模板新建合同</el-button>
         <el-button
           v-if="fieldRows.length && canManage"
           type="primary"

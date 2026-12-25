@@ -12,8 +12,8 @@ const source = ref(null);
 const mode = ref("standard");
 
 const { can } = usePermissions();
-const canExternal = computed(() => can("contract_external"));
-const canSigned = computed(() => can("contract_signed_entry"));
+const canExternal = computed(() => can("contract:external"));
+const canSigned = computed(() => can("contract:signed_entry"));
 
 const modes = computed(() => [
   {

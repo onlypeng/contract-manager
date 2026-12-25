@@ -86,12 +86,12 @@ def list_tags():
             )
         ],
         "group_options": tag_group_options(db, include_inactive=True),
-        "can_manage": "tag_manage" in user_permission_keys(db, user),
+        "can_manage": "tag:manage" in user_permission_keys(db, user),
     })
 
 
 @api_bp.post("/tags")
-@api_permission_required("tag_manage")
+@api_permission_required("tag:manage")
 def create_tag():
     db = get_db()
     payload = body()
@@ -176,7 +176,7 @@ def tag_detail(tag_id):
 
 
 @api_bp.put("/tags/<int:tag_id>")
-@api_permission_required("tag_manage")
+@api_permission_required("tag:manage")
 def update_tag(tag_id):
     db = get_db()
     row = db.execute(
@@ -270,7 +270,7 @@ def update_tag(tag_id):
 
 
 @api_bp.post("/tags/<int:tag_id>/renewal")
-@api_permission_required("tag_manage")
+@api_permission_required("tag:manage")
 def toggle_tag_renewal(tag_id):
     """开启/关闭某标签的续签提醒（一次性/单次合同标签可关闭）。"""
     db = get_db()
@@ -301,7 +301,7 @@ def toggle_tag_renewal(tag_id):
 
 
 @api_bp.post("/tags/<int:tag_id>/toggle")
-@api_permission_required("tag_manage")
+@api_permission_required("tag:manage")
 def toggle_tag(tag_id):
     db = get_db()
     row = db.execute(
@@ -327,7 +327,7 @@ def toggle_tag(tag_id):
 
 
 @api_bp.delete("/tags/<int:tag_id>")
-@api_permission_required("tag_manage")
+@api_permission_required("tag:manage")
 def delete_tag(tag_id):
     db = get_db()
     row = db.execute(

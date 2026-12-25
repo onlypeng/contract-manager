@@ -61,15 +61,6 @@ def tag_group_options(db, include_inactive=True):
     return [{"name": name, "tags": groups[name]} for name in order]
 
 
-def tag_group_names(db):
-    return {
-        row["group_name"] for row in db.execute(
-            "SELECT DISTINCT group_name FROM contract_tag_master "
-            "WHERE group_name IS NOT NULL AND TRIM(group_name) != ''"
-        ).fetchall()
-    }
-
-
 def active_tag_names(db):
     """Names that may be newly attached to a contract."""
     return {
@@ -79,9 +70,3 @@ def active_tag_names(db):
     }
 
 
-def all_tag_names(db):
-    return {
-        row["name"] for row in db.execute(
-            "SELECT name FROM contract_tag_master"
-        ).fetchall()
-    }

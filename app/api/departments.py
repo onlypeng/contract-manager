@@ -1,10 +1,11 @@
 """Department master data with hierarchy, managers and safe deletion."""
+from ..authz import DATA_SCOPE_LEVELS, is_admin
+from ..data_scope import SCOPE_LEVELS, policy_for_subject, set_policy
 from ..db import get_db
 from ..departments import _descendant_ids, _references, department_choices
 from ..org_hierarchy import department_ancestor_ids
 from ..permission_catalog import (
-    ORG_READ_PERMS, forbidden_rule_keys, invalidate_permission_cache,
-    normalize_rules, rule_validation_errors, serialize_rules,
+    ORG_READ_PERMS, invalidate_permission_cache, user_permission_context,
     user_permission_keys,
 )
 from ..utils import log_action, now_str
@@ -16,7 +17,7 @@ from ._helpers import (
 
 def _caller_department_chain_contains(db, caller, department_id):
     """True when ``department_id`` is the caller's own department or an ancestor."""
-    if caller["role"] == "admin":
+    if is_admin(caller):
         return False
     caller_dept = caller["department_id"] if "department_id" in caller.keys() else None
     if not caller_dept:
@@ -40,7 +41,11 @@ def _form(payload):
         "description": (payload.get("description") or "").strip() or None,
         "is_active": 1 if payload.get("is_active", True) else 0,
         "sort_order": _int(payload.get("sort_order")) or 0,
-        "permissions": serialize_rules(payload.get("permissions")),
+        "data_scope": (
+            str(payload.get("data_scope")).strip()
+            if "data_scope" in payload and payload.get("data_scope") not in (None, "")
+            else None
+        ),
     }
 
 
@@ -81,7 +86,24 @@ def _validate(db, form, department_id=None):
         "SELECT 1 FROM user WHERE id = ? AND is_active = 1", (form["manager_id"],)
     ).fetchone():
         errors.append("部门负责人必须是启用的用户。")
+    if form.get("data_scope") and form["data_scope"] not in SCOPE_LEVELS:
+        errors.append("数据范围参数无效。")
     return errors
+
+
+def _permission_payload_error(payload):
+    if payload.get("permissions"):
+        return "部门不再配置功能权限，请通过角色包授予；数据范围请使用 data_scope。"
+    return None
+
+
+def _scope_ceiling_error(db, caller, data_scope):
+    if not data_scope or is_admin(caller):
+        return None
+    caller_scope = user_permission_context(db, caller).data_scope
+    if DATA_SCOPE_LEVELS.get(data_scope, 0) > DATA_SCOPE_LEVELS.get(caller_scope, 0):
+        return "不能设置超出自身范围的数据范围。"
+    return None
 
 
 @api_bp.get("/departments")
@@ -101,8 +123,8 @@ def list_departments():
     choices = department_choices(db)
     joined = {row["id"]: row for row in rows}
     perm_keys = user_permission_keys(db, resolve_user())
-    can_manage = "department_manage" in perm_keys
-    can_view_rules = can_manage or "menu_departments" in perm_keys
+    can_manage = "department:manage" in perm_keys
+    can_view_rules = can_manage or "department:read" in perm_keys
     items = []
     # Return rows in org-tree order (root → children) with a depth field so
     # the UI can indent the hierarchy consistently.
@@ -111,10 +133,9 @@ def list_departments():
         if joined_row is None:
             continue
         item = dict(joined_row)
-        item["permissions"] = normalize_rules(item.get("permissions"))
+        item["permissions"] = []
+        item["data_scope"] = policy_for_subject(db, "department", row["id"])
         item["depth"] = depth
-        if not can_view_rules:
-            item.pop("permissions", None)
         items.append(item)
     return ok({
         "items": items,
@@ -132,7 +153,7 @@ def list_departments():
 
 
 @api_bp.get("/departments/<int:department_id>")
-@api_permission_required("department_manage")
+@api_permission_required("department:manage")
 def department_detail(department_id):
     db = get_db()
     dept = db.execute(
@@ -141,7 +162,8 @@ def department_detail(department_id):
     if dept is None:
         return fail("部门不存在。", 404)
     dept_payload = dict(dept)
-    dept_payload["permissions"] = normalize_rules(dept_payload.get("permissions"))
+    dept_payload["permissions"] = []
+    dept_payload["data_scope"] = policy_for_subject(db, "department", department_id)
     return ok({
         "department": dept_payload,
         "references": _references(db, department_id),
@@ -158,27 +180,26 @@ def department_detail(department_id):
 
 
 @api_bp.post("/departments")
-@api_permission_required("department_manage")
+@api_permission_required("department:manage")
 def create_department():
     db = get_db()
     caller = resolve_user()
     payload = body()
     form = _form(payload)
     errors = _validate(db, form)
-    errors.extend(rule_validation_errors(payload.get("permissions")))
+    perm_error = _permission_payload_error(payload)
+    if perm_error:
+        errors.append(perm_error)
     if errors:
         return fail("提交的信息有误。", 422, errors)
-    payload_rules = payload.get("permissions")
-    forbidden = forbidden_rule_keys(db, caller, payload_rules)
-    if forbidden:
-        return fail(
-            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
-        )
+    scope_error = _scope_ceiling_error(db, caller, form.get("data_scope"))
+    if scope_error:
+        return fail(scope_error, 403)
 
     # A non-admin must not make themselves a department manager: that would
     # let them land on department_manager approval nodes and self-approve
     # their own contracts (separation-of-duties, H-2/F-04).
-    if (caller["role"] != "admin" and form["manager_id"]
+    if (not is_admin(caller) and form["manager_id"]
             and form["manager_id"] == caller["id"]):
         return fail("不能将本人设置为部门负责人。", 403)
 
@@ -189,9 +210,11 @@ def create_department():
               is_active, sort_order, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (form["name"], form["code"], form["parent_id"], form["manager_id"],
-         form["description"], form["permissions"], form["is_active"],
+         form["description"], "[]", form["is_active"],
          form["sort_order"], now, now),
     )
+    if form.get("data_scope"):
+        set_policy(db, "department", cursor.lastrowid, form["data_scope"])
     db.commit()
     invalidate_permission_cache()
     log_action("department", "create", object_id=cursor.lastrowid,
@@ -200,7 +223,7 @@ def create_department():
 
 
 @api_bp.put("/departments/<int:department_id>")
-@api_permission_required("department_manage")
+@api_permission_required("department:manage")
 def update_department(department_id):
     db = get_db()
     caller = resolve_user()
@@ -213,30 +236,27 @@ def update_department(department_id):
     payload = body()
     form = _form(payload)
     errors = _validate(db, form, department_id)
-    errors.extend(rule_validation_errors(payload.get("permissions")))
+    perm_error = _permission_payload_error(payload)
+    if perm_error:
+        errors.append(perm_error)
     if errors:
         return fail("提交的信息有误。", 422, errors)
-    forbidden = forbidden_rule_keys(db, caller, payload.get("permissions"))
-    if forbidden:
-        return fail(
-            "不能授予超出自身权限范围的权限：" + "、".join(forbidden), 403
-        )
+    scope_error = _scope_ceiling_error(db, caller, form.get("data_scope"))
+    if scope_error:
+        return fail(scope_error, 403)
     # Separation of duties: a non-admin may not appoint themselves as a
     # manager of any department (self-approval via department_manager nodes),
     # nor change the manager of their own / an ancestor department.
-    if (caller["role"] != "admin" and form["manager_id"]
+    if (not is_admin(caller) and form["manager_id"]
             and form["manager_id"] == caller["id"]):
         return fail("不能将本人设置为部门负责人。", 403)
     if _caller_department_chain_contains(db, caller, department_id):
-        rules_changed = (
-            set(normalize_rules(dept["permissions"]))
-            != set(normalize_rules(form["permissions"]))
-        )
-        if (rules_changed or form["parent_id"] != dept["parent_id"]
+        rules_changed = False
+        if (form["parent_id"] != dept["parent_id"]
                 or form["is_active"] != dept["is_active"]
                 or form["manager_id"] != dept["manager_id"]):
             return fail(
-                "不能修改本人所在部门及上级部门的权限规则、负责人、上级或启停状态。", 403
+                "不能修改本人所在部门及上级部门的上层级、负责人或启停状态。", 403
             )
 
     renamed = form["name"] != dept["name"]
@@ -255,12 +275,14 @@ def update_department(department_id):
     db.execute(
         """UPDATE department SET
              name = ?, code = ?, parent_id = ?, manager_id = ?, description = ?,
-             permissions = ?, is_active = ?, sort_order = ?, updated_at = ?
+             permissions = '[]', is_active = ?, sort_order = ?, updated_at = ?
            WHERE id = ?""",
         (form["name"], form["code"], form["parent_id"], form["manager_id"],
-         form["description"], form["permissions"], form["is_active"],
+         form["description"], form["is_active"],
          form["sort_order"], now_str(), department_id),
     )
+    if form.get("data_scope") is not None:
+        set_policy(db, "department", department_id, form["data_scope"])
     db.commit()
     invalidate_permission_cache()
     detail = f"编辑部门 {dept['name']} → {form['name']}"
@@ -272,7 +294,7 @@ def update_department(department_id):
 
 
 @api_bp.post("/departments/<int:department_id>/toggle")
-@api_permission_required("department_manage")
+@api_permission_required("department:manage")
 def toggle_department(department_id):
     db = get_db()
     caller = resolve_user()
@@ -297,7 +319,7 @@ def toggle_department(department_id):
 
 
 @api_bp.delete("/departments/<int:department_id>")
-@api_permission_required("department_manage")
+@api_permission_required("department:manage")
 def delete_department(department_id):
     db = get_db()
     caller = resolve_user()
@@ -374,6 +396,10 @@ def delete_department(department_id):
             "DELETE FROM contract_manager WHERE department_id = ?",
             (department_id,),
         )
+    db.execute(
+        "DELETE FROM data_scope_policy WHERE subject_type = 'department' AND subject_id = ?",
+        (department_id,),
+    )
     db.execute("DELETE FROM department WHERE id = ?", (department_id,))
     db.commit()
     invalidate_permission_cache()

@@ -23,7 +23,9 @@ from . import (  # noqa: E402,F401  (imported for route registration)
     notifications,
     payments,
     positions,
+    roles,
     supplements,
     system,
     templates,
+    uploads,
 )

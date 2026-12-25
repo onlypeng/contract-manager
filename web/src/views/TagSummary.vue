@@ -85,9 +85,9 @@ const totals = ref({
   amount_sum: 0,
 });
 const { can } = usePermissions();
-const canRenew = computed(() => can("contract_renew"));
-const canManageTags = computed(() => can("tag_manage"));
-const canGroupSummary = computed(() => can("menu_group_summary"));
+const canRenew = computed(() => can("contract:renew"));
+const canManageTags = computed(() => can("tag:manage"));
+const canGroupSummary = computed(() => can("group:read"));
 const groupOptions = computed(() =>
   [...new Set(items.value.map((item) => item.group_name || "").filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, "zh"))
@@ -208,6 +208,10 @@ async function toggleRenewal(row) {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">标签视图</div>
+        <div class="page-heading-sub">按标签跟踪合同续签状态与历史版本</div>
+      </div>
       <div class="page-actions">
         <el-button @click="router.push('/')"><el-icon><Back /></el-icon>工作台</el-button>
         <el-button v-if="canGroupSummary" @click="openGroupSummary">

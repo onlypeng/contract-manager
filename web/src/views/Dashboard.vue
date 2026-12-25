@@ -12,6 +12,12 @@ const router = useRouter();
 const loading = ref(false);
 const data = ref(null);
 const stats = ref(null);
+const chartGroups = ref([]);
+const allChartGroups = ["trend", "structure", "detail"];
+const chartsExpanded = computed(() => chartGroups.value.length === allChartGroups.length);
+function toggleCharts() {
+  chartGroups.value = chartsExpanded.value ? [] : [...allChartGroups];
+}
 
 const chartColors = ["#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#64748b", "#14b8a6"];
 const statusColors = {
@@ -231,23 +237,30 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
 <template>
   <div v-loading="loading">
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">工作台</div>
+        <div class="page-heading-sub">优先处理待办、到期与盖章件；分析图表按需展开</div>
+      </div>
       <div class="page-actions">
-        <el-button v-if="can('menu_contracts')" @click="router.push('/contracts')">
+        <el-button @click="toggleCharts">
+          <el-icon><DataAnalysis /></el-icon>{{ chartsExpanded ? "收起图表" : "展开图表" }}
+        </el-button>
+        <el-button v-if="can('contract:read')" @click="router.push('/contracts')">
           <el-icon><FolderOpened /></el-icon> 合同台账
         </el-button>
-        <el-button v-if="can('menu_group_summary')" @click="openGroupView()">
+        <el-button v-if="can('group:read')" @click="openGroupView()">
           <el-icon><DataAnalysis /></el-icon> 分组视图
         </el-button>
-        <el-button v-if="can('menu_contracts') || can('menu_contract_tags')" @click="openTagView()">
+        <el-button v-if="can('contract:read') || can('tag:read')" @click="openTagView()">
           <el-icon><CollectionTag /></el-icon> 标签视图
         </el-button>
-        <el-button v-if="can('contract_external')" @click="router.push('/contracts/external/new')">
+        <el-button v-if="can('contract:external')" @click="router.push('/contracts/external/new')">
           <el-icon><Upload /></el-icon> 外部登记
         </el-button>
-        <el-button v-if="can('contract_signed_entry') && can('menu_contracts')" @click="router.push('/signed-contracts/new')">
+        <el-button v-if="can('contract:signed_entry') && can('contract:read')" @click="router.push('/signed-contracts/new')">
           <el-icon><DocumentAdd /></el-icon> 录入已签
         </el-button>
-        <el-button v-if="can('contract_create')" type="primary" @click="router.push('/contracts/new')">
+        <el-button v-if="can('contract:create')" type="primary" @click="router.push('/contracts/new')">
           <el-icon><Plus /></el-icon> 新建合同
         </el-button>
       </div>
@@ -300,163 +313,6 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
             <div class="stat-label">{{ item.label }}</div>
           </div>
           <div class="stat-icon"><el-icon><component :is="item.icon" /></el-icon></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="chart-grid">
-      <div class="panel chart-card">
-        <div class="panel-head"><span class="panel-title"><el-icon><PieChart /></el-icon>状态分布</span></div>
-        <div class="donut-wrap">
-          <div class="donut" :style="{ background: donutGradient }">
-            <div class="donut-hole">
-              <div class="donut-total">{{ stats?.total_count ?? 0 }}</div>
-              <div class="stat-label">份合同</div>
-            </div>
-          </div>
-          <div class="donut-legend">
-            <div
-              v-for="s in statusSlices"
-              :key="s.label"
-              class="legend-row is-clickable"
-              @click="openList(s.key)"
-            >
-              <span class="legend-dot" :style="{ background: s.color }"></span>
-              <span class="legend-label">{{ s.label }}</span>
-              <span class="legend-value">{{ s.count }}</span>
-            </div>
-            <div v-if="!statusSlices.length" class="tool-hint">暂无数据</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="panel chart-card">
-        <div class="panel-head">
-          <span class="panel-title"><el-icon><Coin /></el-icon>计价方式分布</span>
-          <span class="tool-hint">按量模式单价不计入付款统计</span>
-        </div>
-        <div class="donut-wrap">
-          <div class="donut" :style="{ background: pricingGradient }">
-            <div class="donut-hole">
-              <div class="donut-total">{{ stats?.total_count ?? 0 }}</div>
-              <div class="stat-label">份合同</div>
-            </div>
-          </div>
-          <div class="donut-legend">
-            <div
-              v-for="p in pricingSlices"
-              :key="p.key"
-              class="legend-row is-clickable"
-              @click="openPricing(p.key)"
-            >
-              <span class="legend-dot" :style="{ background: p.color }"></span>
-              <span class="legend-label">{{ p.label }}</span>
-              <span class="legend-value">{{ p.count }}</span>
-            </div>
-            <div v-if="!pricingSlices.length" class="tool-hint">暂无数据</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="panel chart-card">
-        <div class="panel-head">
-          <span class="panel-title"><el-icon><TrendCharts /></el-icon>近 12 月新增金额</span>
-          <span class="tool-hint">累计 {{ money(stats?.total_amount) }}</span>
-        </div>
-        <div class="bar-chart">
-          <div v-for="m in stats?.by_month || []" :key="m.key" class="bar-col" :title="`${m.key} · ${money(m.amount)} · ${m.count} 份`">
-            <div class="bar-track">
-              <div class="bar-fill" :style="{ height: `${(m.amount / maxAmount) * 100}%` }"></div>
-            </div>
-            <div class="bar-label">{{ m.key.slice(2) }}</div>
-          </div>
-          <div v-if="!stats?.by_month?.length" class="empty-state">暂无数据</div>
-        </div>
-      </div>
-
-      <div class="panel chart-card">
-        <div class="panel-head"><span class="panel-title"><el-icon><Timer /></el-icon>合同到期分布</span></div>
-        <div class="hbar-list">
-          <div
-            v-for="e in stats?.expiry || []"
-            :key="e.key"
-            class="hbar-row is-clickable"
-            @click="openExpiry(e.key)"
-          >
-            <span class="hbar-label">{{ e.key }}</span>
-            <div class="hbar-track">
-              <div class="hbar-fill" :style="{ width: `${(e.count / maxBarValue(stats?.expiry, 'count')) * 100}%` }"></div>
-            </div>
-            <span class="hbar-value">{{ e.count }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="panel chart-card">
-        <div class="panel-head"><span class="panel-title"><el-icon><OfficeBuilding /></el-icon>相对方金额 TOP6</span></div>
-        <div class="hbar-list">
-          <div
-            v-for="(r, i) in stats?.top_counterparties || []"
-            :key="r.key"
-            class="hbar-row is-clickable"
-            @click="openCounterparty(r.key)"
-          >
-            <span class="hbar-label" :title="r.key">{{ r.key }}</span>
-            <div class="hbar-track">
-              <div class="hbar-fill" :style="{ width: `${(r.amount / maxBarValue(stats?.top_counterparties)) * 100}%`, background: chartColors[i % chartColors.length] }"></div>
-            </div>
-            <span class="hbar-value">{{ money(r.amount) }}</span>
-          </div>
-          <div v-if="!stats?.top_counterparties?.length" class="empty-state">暂无数据</div>
-        </div>
-      </div>
-
-      <div class="panel chart-card">
-        <div class="panel-head">
-          <span class="panel-title"><el-icon><PriceTag /></el-icon>处理费项目</span>
-          <span class="tool-hint">仅作计价规则，不参与金额统计</span>
-        </div>
-        <div v-if="feeProjects.length" class="fee-project-list">
-          <div
-            v-for="p in feeProjects"
-            :key="`${p.item_name}|${p.price_unit}`"
-            class="fee-project-row is-clickable"
-            @click="openFeeProject(p)"
-          >
-            <div class="fee-project-main">
-              <div class="fee-project-name">{{ p.item_name }}</div>
-              <div class="fee-project-meta">
-                {{ p.contract_count }} 份合同 · {{ p.item_count }} 项
-              </div>
-            </div>
-            <div class="fee-project-price">{{ feeRange(p) }}</div>
-          </div>
-        </div>
-        <div v-else class="empty-state">
-          <el-icon><PriceTag /></el-icon>暂无处理费明细（按量计费合同登记后显示）
-        </div>
-      </div>
-
-      <div class="panel chart-card">
-        <div class="panel-head">
-          <span class="panel-title"><el-icon><Collection /></el-icon>分组分布</span>
-          <el-button link type="primary" @click="openGroupView()">分组视图</el-button>
-        </div>
-        <div class="hbar-list">
-          <div
-            v-for="(g, i) in groupRows"
-            :key="g.key"
-            class="hbar-row is-clickable"
-            :title="`${g.key} · ${g.count} 份 · ¥${moneyExact(g.amount)}`"
-            @click="openGroupView({ keyword: g.key })"
-          >
-            <span class="hbar-label" :title="g.key">{{ g.key }}</span>
-            <div class="hbar-track">
-              <div class="hbar-fill" :style="{ width: `${(g.amount / maxBarValue(groupRows)) * 100}%`, background: chartColors[i % chartColors.length] }"></div>
-            </div>
-            <span class="hbar-value">{{ g.count }}</span>
-          </div>
-          <div v-if="!groupRows.length" class="empty-state">暂无数据</div>
         </div>
       </div>
     </div>
@@ -578,7 +434,179 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
       </el-col>
     </el-row>
 
-    <el-row :gutter="14" style="margin-top: 14px">
+    <el-collapse v-model="chartGroups" class="dashboard-groups mb">
+      <el-collapse-item name="trend">
+        <template #title>
+          <span class="dashboard-group-title"><el-icon><DataAnalysis /></el-icon>金额趋势<span class="dashboard-group-sub">近 12 月新增金额走势</span></span>
+        </template>
+        <div class="chart-grid is-single">
+          <div class="panel chart-card">
+            <div class="panel-head">
+              <span class="panel-title"><el-icon><TrendCharts /></el-icon>近 12 月新增金额</span>
+              <span class="tool-hint">累计 {{ money(stats?.total_amount) }}</span>
+            </div>
+            <div class="bar-chart">
+              <div v-for="m in stats?.by_month || []" :key="m.key" class="bar-col" :title="`${m.key} · ${money(m.amount)} · ${m.count} 份`">
+                <div class="bar-track">
+                  <div class="bar-fill" :style="{ height: `${(m.amount / maxAmount) * 100}%` }"></div>
+                </div>
+                <div class="bar-label">{{ m.key.slice(2) }}</div>
+              </div>
+              <div v-if="!stats?.by_month?.length" class="empty-state">暂无数据</div>
+            </div>
+          </div>
+        </div>
+      </el-collapse-item>
+      <el-collapse-item name="structure">
+        <template #title>
+          <span class="dashboard-group-title"><el-icon><DataAnalysis /></el-icon>状态与计价<span class="dashboard-group-sub">合同状态与计价方式构成</span></span>
+        </template>
+        <div class="chart-grid">
+          <div class="panel chart-card">
+            <div class="panel-head"><span class="panel-title"><el-icon><PieChart /></el-icon>状态分布</span></div>
+            <div class="donut-wrap">
+              <div class="donut" :style="{ background: donutGradient }">
+                <div class="donut-hole">
+                  <div class="donut-total">{{ stats?.total_count ?? 0 }}</div>
+                  <div class="stat-label">份合同</div>
+                </div>
+              </div>
+              <div class="donut-legend">
+                <div
+                  v-for="s in statusSlices"
+                  :key="s.label"
+                  class="legend-row is-clickable"
+                  @click="openList(s.key)"
+                >
+                  <span class="legend-dot" :style="{ background: s.color }"></span>
+                  <span class="legend-label">{{ s.label }}</span>
+                  <span class="legend-value">{{ s.count }}</span>
+                </div>
+                <div v-if="!statusSlices.length" class="tool-hint">暂无数据</div>
+              </div>
+            </div>
+          </div>
+          <div class="panel chart-card">
+            <div class="panel-head">
+              <span class="panel-title"><el-icon><Coin /></el-icon>计价方式分布</span>
+              <span class="tool-hint">按量模式单价不计入付款统计</span>
+            </div>
+            <div class="donut-wrap">
+              <div class="donut" :style="{ background: pricingGradient }">
+                <div class="donut-hole">
+                  <div class="donut-total">{{ stats?.total_count ?? 0 }}</div>
+                  <div class="stat-label">份合同</div>
+                </div>
+              </div>
+              <div class="donut-legend">
+                <div
+                  v-for="p in pricingSlices"
+                  :key="p.key"
+                  class="legend-row is-clickable"
+                  @click="openPricing(p.key)"
+                >
+                  <span class="legend-dot" :style="{ background: p.color }"></span>
+                  <span class="legend-label">{{ p.label }}</span>
+                  <span class="legend-value">{{ p.count }}</span>
+                </div>
+                <div v-if="!pricingSlices.length" class="tool-hint">暂无数据</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </el-collapse-item>
+      <el-collapse-item name="detail">
+        <template #title>
+          <span class="dashboard-group-title"><el-icon><DataAnalysis /></el-icon>分布明细<span class="dashboard-group-sub">到期、相对方、处理费与分组</span></span>
+        </template>
+        <div class="chart-grid">
+          <div class="panel chart-card">
+            <div class="panel-head"><span class="panel-title"><el-icon><Timer /></el-icon>合同到期分布</span></div>
+            <div class="hbar-list">
+              <div
+                v-for="e in stats?.expiry || []"
+                :key="e.key"
+                class="hbar-row is-clickable"
+                @click="openExpiry(e.key)"
+              >
+                <span class="hbar-label">{{ e.key }}</span>
+                <div class="hbar-track">
+                  <div class="hbar-fill" :style="{ width: `${(e.count / maxBarValue(stats?.expiry, 'count')) * 100}%` }"></div>
+                </div>
+                <span class="hbar-value">{{ e.count }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="panel chart-card">
+            <div class="panel-head"><span class="panel-title"><el-icon><OfficeBuilding /></el-icon>相对方金额 TOP6</span></div>
+            <div class="hbar-list">
+              <div
+                v-for="(r, i) in stats?.top_counterparties || []"
+                :key="r.key"
+                class="hbar-row is-clickable"
+                @click="openCounterparty(r.key)"
+              >
+                <span class="hbar-label" :title="r.key">{{ r.key }}</span>
+                <div class="hbar-track">
+                  <div class="hbar-fill" :style="{ width: `${(r.amount / maxBarValue(stats?.top_counterparties)) * 100}%`, background: chartColors[i % chartColors.length] }"></div>
+                </div>
+                <span class="hbar-value">{{ money(r.amount) }}</span>
+              </div>
+              <div v-if="!stats?.top_counterparties?.length" class="empty-state">暂无数据</div>
+            </div>
+          </div>
+          <div class="panel chart-card">
+            <div class="panel-head">
+              <span class="panel-title"><el-icon><PriceTag /></el-icon>处理费项目</span>
+              <span class="tool-hint">仅作计价规则，不参与金额统计</span>
+            </div>
+            <div v-if="feeProjects.length" class="fee-project-list">
+              <div
+                v-for="p in feeProjects"
+                :key="`${p.item_name}|${p.price_unit}`"
+                class="fee-project-row is-clickable"
+                @click="openFeeProject(p)"
+              >
+                <div class="fee-project-main">
+                  <div class="fee-project-name">{{ p.item_name }}</div>
+                  <div class="fee-project-meta">
+                    {{ p.contract_count }} 份合同 · {{ p.item_count }} 项
+                  </div>
+                </div>
+                <div class="fee-project-price">{{ feeRange(p) }}</div>
+              </div>
+            </div>
+            <div v-else class="empty-state">
+              <el-icon><PriceTag /></el-icon>暂无处理费明细（按量计费合同登记后显示）
+            </div>
+          </div>
+          <div class="panel chart-card">
+            <div class="panel-head">
+              <span class="panel-title"><el-icon><Collection /></el-icon>分组分布</span>
+              <el-button link type="primary" @click="openGroupView()">分组视图</el-button>
+            </div>
+            <div class="hbar-list">
+              <div
+                v-for="(g, i) in groupRows"
+                :key="g.key"
+                class="hbar-row is-clickable"
+                :title="`${g.key} · ${g.count} 份 · ¥${moneyExact(g.amount)}`"
+                @click="openGroupView({ keyword: g.key })"
+              >
+                <span class="hbar-label" :title="g.key">{{ g.key }}</span>
+                <div class="hbar-track">
+                  <div class="hbar-fill" :style="{ width: `${(g.amount / maxBarValue(groupRows)) * 100}%`, background: chartColors[i % chartColors.length] }"></div>
+                </div>
+                <span class="hbar-value">{{ g.count }}</span>
+              </div>
+              <div v-if="!groupRows.length" class="empty-state">暂无数据</div>
+            </div>
+          </div>
+        </div>
+      </el-collapse-item>
+    </el-collapse>
+
+    <el-row :gutter="14">
       <el-col :xs="24" :lg="16">
         <div class="panel h100">
           <div class="panel-head">
@@ -619,7 +647,7 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
         <div class="panel h100">
           <div class="panel-head">
             <span class="panel-title"><el-icon><Clock /></el-icon>最近更新合同</span>
-            <el-button v-if="can('menu_contracts')" link type="primary" @click="router.push('/contracts')">
+            <el-button v-if="can('contract:read')" link type="primary" @click="router.push('/contracts')">
               查看全部
             </el-button>
           </div>
@@ -730,8 +758,8 @@ useDataRefresh(() => load({ silent: true }), { immediate: false });
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
-  margin-bottom: 14px;
 }
+.chart-grid.is-single { grid-template-columns: 1fr; }
 @media (max-width: 1200px) {
   .chart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

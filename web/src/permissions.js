@@ -3,9 +3,8 @@ import { session } from "./api";
 
 /** Permission helpers backed by the resolved `permissions.keys` from bootstrap.
  *
- * The backend still ships legacy `can_*` / `menus.*` aliases for backwards
- * compatibility, but the SPA consumes the permission keys directly so the
- * button visibility key and the backend decorator key are the same string.
+ * Keys are the same ``resource:action`` strings used by backend route
+ * decorators, so button visibility and backend enforcement cannot drift.
  */
 export function currentPermissionKeys() {
   return new Set(session.meta?.permissions?.keys || []);
@@ -25,7 +24,8 @@ export function usePermissions() {
   const dataScopeLabel = computed(
     () => session.meta?.permissions?.data_scope_label || ""
   );
-  return { keys, can, canAny, canAll, dataScope, dataScopeLabel };
+  const isAdmin = computed(() => Boolean(session.meta?.permissions?.is_admin));
+  return { keys, can, canAny, canAll, dataScope, dataScopeLabel, isAdmin };
 }
 
 function evaluatePerm(value, all) {
@@ -36,7 +36,7 @@ function evaluatePerm(value, all) {
     : wanted.some((key) => hasPermission(key));
 }
 
-/** `v-perm="'contract_create'"` / `v-perm:all="['a', 'b']"`.
+/** `v-perm="'contract:create'"` / `v-perm:all="['a', 'b']"`.
  *
  * Hidden (display: none) rather than removed so the element can come back if
  * the reactive permission keys change after a bootstrap refresh.

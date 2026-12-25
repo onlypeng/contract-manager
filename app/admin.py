@@ -1,23 +1,12 @@
 """Administration: users, roles, e-mail settings and the operation audit log."""
-from flask import (
-    Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
-)
 
 from .db import get_db
-from .dictionaries import dict_options
-from .permissions import current_user, role_required
-from .utils import hash_password, log_action, now_str
+from .permissions import current_user
+from .utils import now_str
 
 
-VALID_ROLES = ("admin", "legal", "business", "approver", "viewer")
+
 PER_PAGE = 50
-
-
-def _active_departments(db):
-    return db.execute(
-        "SELECT id, name FROM department WHERE is_active = 1 "
-        "ORDER BY sort_order, name"
-    ).fetchall()
 
 
 def _settings_from_form(form, previous):

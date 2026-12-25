@@ -4,11 +4,9 @@ Dictionary types (contract_type / currency / gender ...) and their entries are
 stored in ``dict_type`` / ``dict_entry``. Form selects and list filters read
 from here so the enumerations are maintained in one place.
 """
-from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
-from .db import get_db
-from .permissions import current_user, login_required, role_required
-from .utils import log_action, now_str
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -71,42 +69,9 @@ def dict_default(db, type_code, fallback=""):
 # ---------------------------------------------------------------------------
 # Validation helper
 # ---------------------------------------------------------------------------
-def check_dict_value(db, type_code, value, label_text, errors, allow_empty=False):
-    """Validate a submitted value against the active dictionary entries."""
-    value = (value or "").strip()
-    if not value:
-        if not allow_empty:
-            errors.append(f"{label_text}不能为空，请在字典维护中添加选项。")
-        return None
-    if value not in active_dict_values(db, type_code):
-        active = dict_default(db, type_code)
-        hint = f"，例如 {active}" if active else ""
-        errors.append(f"{label_text}「{value}」不在启用字典中{hint}，请从下拉框选择。")
-    return value
-
-
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
-
-
-def _type_form_context(db, type_row=None):
-    # sqlite3.Row has no .get(); templates use dict-style access with defaults.
-    if type_row is not None and not isinstance(type_row, dict):
-        type_row = dict(type_row)
-    return {"type_row": type_row, "form": type_row or {}}
-
-
-def _entry_form_context(db, entry=None, type_code=None):
-    types = db.execute("SELECT code, name FROM dict_type ORDER BY sort_order, code").fetchall()
-    return {
-        "entry": entry,
-        "types": types,
-        "form": entry if entry is not None else {
-            "type_code": type_code or (types[0]["code"] if types else ""),
-            "is_active": 1,
-        },
-    }
 
 
 def _entry_references(db, entry):

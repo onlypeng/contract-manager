@@ -15,8 +15,6 @@ from ._helpers import (
     ok, resolve_user,
 )
 
-MANAGERS = ("admin", "legal")
-
 FIELDS = (
     "name", "category", "contact_person", "contact_phone", "email",
     "address", "tax_no", "bank_name", "bank_account", "group_name", "remark",
@@ -111,8 +109,8 @@ def list_counterparties():
     ).fetchall()
     tags_by_id = tag_map(db, "counterparty", [row["id"] for row in rows])
     perm_keys = user_permission_keys(db, user)
-    can_manage = "counterparty_manage" in perm_keys
-    can_view_detail = can_manage or "menu_counterparties" in perm_keys
+    can_manage = "counterparty:manage" in perm_keys
+    can_view_detail = can_manage or "counterparty:read" in perm_keys
     sensitive = (
         "contact_person", "contact_phone", "email", "address",
         "tax_no", "bank_name", "bank_account", "remark",
@@ -158,11 +156,11 @@ def counterparty_options():
 
 
 @api_bp.get("/counterparties/<int:cp_id>")
-@api_permission_required("counterparty_manage")
+@api_permission_required("counterparty:manage")
 def counterparty_detail(cp_id):
     db = get_db()
     perm_keys = user_permission_keys(db, resolve_user())
-    if not ({"counterparty_manage", "menu_counterparties"} & perm_keys):
+    if not ({"counterparty:manage", "counterparty:read"} & perm_keys):
         return fail("你没有权限查看相对方详情。", 403)
     row = db.execute("SELECT * FROM counterparty WHERE id = ?", (cp_id,)).fetchone()
     if row is None:
@@ -174,7 +172,7 @@ def counterparty_detail(cp_id):
 
 
 @api_bp.post("/counterparties")
-@api_permission_required("counterparty_manage")
+@api_permission_required("counterparty:manage")
 def create_counterparty():
     db = get_db()
     payload = body()
@@ -211,7 +209,7 @@ def create_counterparty():
 
 
 @api_bp.put("/counterparties/<int:cp_id>")
-@api_permission_required("counterparty_manage")
+@api_permission_required("counterparty:manage")
 def update_counterparty(cp_id):
     db = get_db()
     row = db.execute("SELECT * FROM counterparty WHERE id = ?", (cp_id,)).fetchone()
@@ -265,7 +263,7 @@ def update_counterparty(cp_id):
 
 
 @api_bp.post("/counterparties/<int:cp_id>/toggle")
-@api_permission_required("counterparty_manage")
+@api_permission_required("counterparty:manage")
 def toggle_counterparty(cp_id):
     db = get_db()
     row = db.execute("SELECT id, name, is_active FROM counterparty WHERE id = ?", (cp_id,)).fetchone()
@@ -284,7 +282,7 @@ def toggle_counterparty(cp_id):
 
 
 @api_bp.delete("/counterparties/<int:cp_id>")
-@api_permission_required("counterparty_manage")
+@api_permission_required("counterparty:manage")
 def delete_counterparty(cp_id):
     db = get_db()
     row = db.execute("SELECT id, name FROM counterparty WHERE id = ?", (cp_id,)).fetchone()
@@ -336,7 +334,7 @@ def counterparty_choices_route():
     for row in rows:
         row["tags"] = tags_by_id.get(row.get("id"), [])
     perm_keys = user_permission_keys(db, resolve_user())
-    if not ({"counterparty_manage", "menu_counterparties"} & perm_keys):
+    if not ({"counterparty:manage", "counterparty:read"} & perm_keys):
         safe = []
         for row in rows:
             safe.append({

@@ -32,8 +32,8 @@ const deleting = ref(null);
 const migrateTo = ref("");
 
 const { can } = usePermissions();
-const canManage = computed(() => can("group_manage"));
-const canGroupSummary = computed(() => can("menu_group_summary"));
+const canManage = computed(() => can("group:manage"));
+const canGroupSummary = computed(() => can("group:read"));
 
 const { loading, refreshing, reload, refresh } = useTableLoader(async (isStale) => {
   const response = await api.get("/groups");
@@ -162,6 +162,10 @@ async function confirmDelete() {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">分组管理</div>
+        <div class="page-heading-sub">统一维护合同分组，联动标签、相对方与模板</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canGroupSummary" @click="router.push('/groups/summary')"><el-icon><DataAnalysis /></el-icon>分组汇总</el-button>

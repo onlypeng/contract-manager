@@ -55,9 +55,9 @@ from ._helpers import (
 # contract-authoring permissions) and template management. Pure viewers and
 # approvers must not enumerate templates, discover fields or trigger renders.
 _CONTRACT_AUTHORING_PERMS = (
-    "contract_create", "contract_edit", "contract_external", "contract_signed_entry",
+    "contract:create", "contract:update", "contract:external", "contract:signed_entry",
 )
-_TEMPLATE_VIEW_PERMS = ("template_manage", "menu_templates", "menu_template_guide")
+_TEMPLATE_VIEW_PERMS = ("template:manage", "template:read", "template:read")
 _TEMPLATE_ACCESS_PERMS = _CONTRACT_AUTHORING_PERMS + _TEMPLATE_VIEW_PERMS
 
 
@@ -78,7 +78,7 @@ def _template_access_error(template=None):
     if not (keys & set(_TEMPLATE_ACCESS_PERMS)):
         return fail("你没有权限使用模板。", 403)
     if template is not None and not template["is_active"] and not (
-            keys & {"template_manage", "menu_templates"}):
+            keys & {"template:manage", "template:read"}):
         return fail("模板不存在或已停用。", 404)
     return None
 
@@ -133,7 +133,7 @@ def _resolve_seal(template, payload):
 
 
 @api_bp.get("/templates")
-@api_permission_required("menu_templates", "template_manage", "menu_template_guide")
+@api_permission_required("template:read", "template:manage", "template:read")
 def list_templates():
     db = get_db()
     keyword = (request.args.get("keyword") or "").strip()
@@ -178,7 +178,7 @@ def list_templates():
 
 
 @api_bp.get("/templates/sample/download")
-@api_permission_required("menu_templates", "template_manage", "menu_template_guide")
+@api_permission_required("template:read", "template:manage", "template:read")
 def download_sample_template():
     """Download an example DOCX that demonstrates the recommended layout."""
     data = build_sample_docx()
@@ -191,7 +191,7 @@ def download_sample_template():
 
 
 @api_bp.get("/templates/sample/pdf/download")
-@api_permission_required("menu_templates", "template_manage", "menu_template_guide")
+@api_permission_required("template:read", "template:manage", "template:read")
 def download_sample_pdf_template():
     """Download the same example layout as a text-layer PDF."""
     data = build_sample_pdf()
@@ -428,7 +428,7 @@ def template_fields(template_id):
 
 
 @api_bp.put("/templates/<int:template_id>/required-fields")
-@api_permission_required("template_manage")
+@api_permission_required("template:manage")
 def set_template_required_fields(template_id):
     """Mark which template fields must be filled when a contract is created."""
     template = _get_template(template_id)
@@ -838,7 +838,7 @@ def _validate_payload(db, template=None, replacing=False):
 
 
 @api_bp.post("/templates")
-@api_permission_required("template_manage")
+@api_permission_required("template:manage")
 def upload_template():
     db = get_db()
     user = resolve_user()
@@ -869,7 +869,7 @@ def upload_template():
 
 
 @api_bp.put("/templates/<int:template_id>")
-@api_permission_required("template_manage")
+@api_permission_required("template:manage")
 def update_template(template_id):
     db = get_db()
     template = _get_template(template_id)
@@ -905,7 +905,7 @@ def update_template(template_id):
 
 
 @api_bp.delete("/templates/<int:template_id>")
-@api_permission_required("template_manage")
+@api_permission_required("template:manage")
 def delete_template(template_id):
     db = get_db()
     template = _get_template(template_id)
@@ -922,7 +922,7 @@ def delete_template(template_id):
 
 
 @api_bp.post("/templates/<int:template_id>/toggle")
-@api_permission_required("template_manage")
+@api_permission_required("template:manage")
 def toggle_template(template_id):
     db = get_db()
     template = _get_template(template_id)
@@ -941,7 +941,7 @@ def toggle_template(template_id):
 
 @api_bp.get("/templates/<int:template_id>/download")
 @allow_ticket("preview", lambda template_id: f"t:{template_id}")
-@api_permission_required("menu_templates", "template_manage", "menu_template_guide")
+@api_permission_required("template:read", "template:manage", "template:read")
 def download_template(template_id):
     db = get_db()
     template = _get_template(template_id)

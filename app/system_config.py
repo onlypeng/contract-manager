@@ -5,6 +5,7 @@ The dictionary type ``system_config`` owns one entry per setting:
 configured value.  Values are read through the helpers below with safe
 fallbacks so a missing/deleted entry never breaks the application.
 """
+
 from .dictionaries import dict_options
 
 SYSTEM_CONFIG_TYPE = "system_config"
@@ -69,10 +70,6 @@ def get_int_config(db, key, minimum=0, maximum=None):
     if maximum is not None and number > maximum:
         number = maximum
     return number
-
-
-def system_config_options(db):
-    return dict_options(db, SYSTEM_CONFIG_TYPE, include_inactive=True)
 
 
 TABLE_PAGE_SIZE_TYPE = "table_page_size"

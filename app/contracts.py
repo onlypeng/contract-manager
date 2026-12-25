@@ -1,28 +1,11 @@
 """Contract CRUD, ledger listing, detail, export and lifecycle actions."""
 from datetime import date, timedelta
-from io import BytesIO
-
-from flask import (
-    Blueprint, abort, current_app, flash, g, redirect, render_template,
-    request, send_file, url_for,
-)
-from openpyxl import Workbook
-
-from .approvals import create_approval_instance
+from flask import current_app
 from .db import get_db
-from .dictionaries import active_dict_values, dict_default, dict_label, dict_options
+from .dictionaries import active_dict_values, dict_default
 from .tags import active_tag_names
-from .files import has_current_sealed_scan, save_contract_file
-from .groups import active_group_names, group_choices
-from .permissions import (
-    can_edit_contract, can_manage_contract, can_view_contract,
-    contract_access_required, current_user, login_required, role_required,
-    visible_contract_where,
-)
-from .utils import (
-    generate_contract_no, log_action, now_str, parse_amount, parse_form_date,
-    validate_date_order,
-)
+from .permissions import visible_contract_where
+from .utils import now_str
 
 
 PER_PAGE = 20
@@ -227,24 +210,11 @@ def tag_renewal_state(db, scope_sql, scope_params, today=None):
     return renewal
 
 
-def _department_options(db):
-    """Active department names for the contract form's autocomplete list."""
-    return [
-        row["name"] for row in db.execute(
-            "SELECT name FROM department WHERE is_active = 1 "
-            "ORDER BY sort_order, name"
-        ).fetchall()
-    ]
-
-
 def _department_id(db, name):
     """Link the (text) department value to its master row when one exists."""
-    if not name:
-        return None
-    row = db.execute(
-        "SELECT id FROM department WHERE name = ?", (name.strip(),)
-    ).fetchone()
-    return row["id"] if row else None
+    from .org_hierarchy import department_id_by_name
+
+    return department_id_by_name(db, (name or "").strip())
 
 
 DEFAULT_ARCHIVE_LOCATION = "合同档案（纸质原件）"
@@ -274,14 +244,6 @@ def auto_original_location(user=None):
     legacy routes keep working while all contracts share one directory.
     """
     return unified_archive_location()
-
-
-def _dict_form_options(db, contract_type=None, currency=None):
-    """Build dictionary-backed select options for contract forms."""
-    return {
-        "type_options": dict_options(db, "contract_type", current=contract_type),
-        "currency_options": dict_options(db, "currency", current=currency),
-    }
 
 
 def _check_contract_enums(db, form, errors, current=None):

@@ -36,8 +36,9 @@ def _load_contract(contract_id):
 def _can_write_contract_files(db, user, contract):
     """Overlay rule shared by set-current / delete / upload.
 
-    Admins/legal always pass. Owners need the global ``contract_manage_files``
-    key; managers pass when their grant carries the ``files`` capability.
+    Owners / admins / contract_manage_all holders need the global
+    contract_manage_files key; managers pass when their grant carries the files
+    capability.
     Uploader identity alone never grants write access after rights are revoked.
     """
     return can_manage_contract_files(db, user, contract)

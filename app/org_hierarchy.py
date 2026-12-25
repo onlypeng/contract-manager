@@ -40,6 +40,24 @@ def department_ancestor_ids(db, department_id):
     return [row["id"] for row in department_chain_rows(db, department_id)]
 
 
+def department_descendant_ids(db, department_id):
+    """Ids of ``department_id`` and all departments below it."""
+    if not department_id:
+        return []
+    rows = db.execute("SELECT id, parent_id FROM department").fetchall()
+    children = {}
+    for row in rows:
+        children.setdefault(row["parent_id"], []).append(row["id"])
+    out, stack = [], [department_id]
+    while stack:
+        current = stack.pop()
+        if current in out:
+            continue
+        out.append(current)
+        stack.extend(children.get(current, []))
+    return out
+
+
 def department_id_by_name(db, name):
     if not name:
         return None

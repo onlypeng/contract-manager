@@ -121,18 +121,3 @@ function changePage(value) {
     </div>
   </div>
 </template>
-
-<style scoped>
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  padding: 12px 14px;
-  background: #fff;
-  border: 1px solid var(--app-line);
-  border-radius: 14px;
-  box-shadow: var(--app-shadow);
-  margin-bottom: 12px;
-}
-</style>

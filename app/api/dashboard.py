@@ -12,7 +12,7 @@ from ._helpers import (
 
 
 @api_bp.get("/dashboard")
-@api_permission_required("menu_dashboard")
+@api_permission_required("dashboard:read")
 def dashboard():
     db = get_db()
     user = resolve_user()
@@ -170,7 +170,7 @@ def dashboard():
 
 
 @api_bp.get("/dashboard/stats")
-@api_permission_required("menu_dashboard")
+@api_permission_required("dashboard:read")
 def dashboard_stats():
     """Aggregates for the workbench charts, scoped to the caller's contracts."""
     db = get_db()

@@ -5,9 +5,7 @@ import os
 import uuid
 from datetime import date, datetime
 from flask import current_app, g, has_request_context, request, session
-
 from .db import get_db
-from .org_hierarchy import department_manager_ids
 
 
 def now_str():
@@ -155,11 +153,6 @@ def safe_upload_path(relative):
     return target
 
 
-def safe_upload_join(relative):
-    """Same safety guarantee but returns the joined path even before creation."""
-    return safe_upload_path(relative)
-
-
 def log_action(object_type, action, object_id=None, contract_id=None, detail=None):
     """Write one audit row. Safe to call from a scheduler job (no request)."""
     db = get_db()
@@ -185,87 +178,8 @@ def load_approval_chains():
 
 
 def resolve_approver(node_config, db, contract=None):
-    """Resolve a concrete approver for a flow node.
+    """Deprecated single-value wrapper over ``flow_rules.resolve_approvers``."""
+    from .flow_rules import resolve_approvers
 
-    New database-backed nodes use ``approver_type``:
-      * ``role`` -> first active user with that role (preferring the contract's
-        own department when one can be determined);
-      * ``department_manager`` -> the manager of the selected department, or
-        the manager of the contract's own department when none is fixed.
-
-    Legacy JSON nodes (``role`` / ``username``) remain supported so existing
-    configurations keep working. An active admin is always the last fallback.
-    """
-    approver_type = (node_config.get("approver_type") or "").strip()
-
-    if approver_type == "department_manager":
-        department_id = node_config.get("department_id")
-        if not department_id and contract is not None:
-            keys = contract.keys() if hasattr(contract, "keys") else {}
-            if "department_id" in keys:
-                department_id = contract["department_id"]
-            if not department_id and "department" in keys and contract["department"]:
-                row = db.execute(
-                    "SELECT id FROM department WHERE name = ?",
-                    (contract["department"],),
-                ).fetchone()
-                department_id = row["id"] if row else None
-
-        if department_id:
-            # Walk up the org tree when the department has no manager set.
-            manager_ids = department_manager_ids(db, department_id)
-            if manager_ids:
-                return manager_ids[0]
-
-        # No manager for that department: fall back to any active manager.
-        row = db.execute(
-            """SELECT u.id FROM department d
-                 JOIN user u ON u.id = d.manager_id
-                WHERE u.is_active = 1 ORDER BY d.id LIMIT 1"""
-        ).fetchone()
-        if row:
-            return row["id"]
-    else:
-        # Legacy explicit username first (kept for old JSON configurations).
-        username = node_config.get("username")
-        if username:
-            row = db.execute(
-                "SELECT id FROM user WHERE username = ? AND is_active = 1",
-                (username,),
-            ).fetchone()
-            if row:
-                return row["id"]
-
-        role = node_config.get("approver_role") or node_config.get("role")
-        if role:
-            # Prefer someone from the contract's department, if identifiable.
-            department_id = None
-            if contract is not None:
-                keys = contract.keys() if hasattr(contract, "keys") else {}
-                if "department_id" in keys:
-                    department_id = contract["department_id"]
-                if not department_id and "department" in keys and contract["department"]:
-                    dep = db.execute(
-                        "SELECT id FROM department WHERE name = ?",
-                        (contract["department"],),
-                    ).fetchone()
-                    department_id = dep["id"] if dep else None
-            if department_id:
-                row = db.execute(
-                    """SELECT id FROM user WHERE role = ? AND department_id = ?
-                        AND is_active = 1 ORDER BY id LIMIT 1""",
-                    (role, department_id),
-                ).fetchone()
-                if row:
-                    return row["id"]
-            row = db.execute(
-                "SELECT id FROM user WHERE role = ? AND is_active = 1 ORDER BY id LIMIT 1",
-                (role,),
-            ).fetchone()
-            if row:
-                return row["id"]
-
-    row = db.execute(
-        "SELECT id FROM user WHERE role = 'admin' AND is_active = 1 ORDER BY id LIMIT 1"
-    ).fetchone()
-    return row["id"] if row else None
+    ids = resolve_approvers(node_config, db, contract)
+    return ids[0] if ids else None

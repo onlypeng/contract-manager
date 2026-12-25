@@ -1,15 +1,17 @@
 """Approval flow configuration (nodes resolved by role or department manager)."""
 from ..db import get_db
 from ..dictionaries import dict_options
-from ..flows import APPROVER_TYPES, ROLE_LABELS, ROLES, _parse_nodes
-from ..utils import log_action, now_str, resolve_approver
+from ..flows import APPROVER_TYPES, _parse_nodes
+from ..flow_rules import resolve_approver_detail
+from ..roles import role_labels_map, role_options
+from ..utils import log_action, now_str
 from ._helpers import (
     api_bp, api_permission_required, as_list, body, fail, ok,
 )
 
 
 @api_bp.get("/flows")
-@api_permission_required("menu_flows", "flow_manage")
+@api_permission_required("flow:read", "flow:manage")
 def list_flows():
     db = get_db()
     rows = db.execute(
@@ -25,7 +27,8 @@ def list_flows():
         "items": as_list(rows),
         "options": {
             "contract_types": dict_options(db, "contract_type"),
-            "roles": [{"value": key, "label": ROLE_LABELS[key]} for key in ROLES],
+            "roles": [{"value": row["value"], "label": row["label"]}
+                      for row in role_options(db, include_inactive=False)],
             "approver_types": [
                 {"value": "role", "label": "按角色"},
                 {"value": "department_manager", "label": "按部门负责人"},
@@ -59,7 +62,7 @@ def list_flows():
 
 
 @api_bp.get("/flows/<int:flow_id>")
-@api_permission_required("menu_flows", "flow_manage")
+@api_permission_required("flow:read", "flow:manage")
 def flow_detail(flow_id):
     db = get_db()
     flow = db.execute(
@@ -77,7 +80,7 @@ def flow_detail(flow_id):
 
 
 @api_bp.post("/flows/<int:flow_id>/preview")
-@api_permission_required("menu_flows", "flow_manage")
+@api_permission_required("flow:read", "flow:manage")
 def preview_flow(flow_id):
     """Dry-run each node against current users/departments.
 
@@ -114,31 +117,26 @@ def preview_flow(flow_id):
     items = []
     warnings = []
     for order, node in enumerate(nodes, start=1):
-        approver_id = resolve_approver(node, db, contract)
-        user = None
-        if approver_id:
+        detail = resolve_approver_detail(node, db, contract)
+        approver_ids = detail["ids"]
+        users = []
+        for approver_id in approver_ids:
             row = db.execute(
-                """SELECT u.id, u.display_name, u.username, u.role, d.name AS department
+                """SELECT u.id, u.display_name, u.username, u.role, u.roles,
+                          d.name AS department
                      FROM user u LEFT JOIN department d ON d.id = u.department_id
                     WHERE u.id = ?""",
                 (approver_id,),
             ).fetchone()
-            user = dict(row) if row else None
-
-        fallback = False
-        if user:
-            if node.get("approver_type") == "role":
-                fallback = node.get("approver_role") != "admin" and user["role"] == "admin"
-            elif node.get("approver_type") == "department_manager":
-                target = node.get("department_id") or department_id
-                if target:
-                    manager = db.execute(
-                        "SELECT manager_id FROM department WHERE id = ?", (target,)
-                    ).fetchone()
-                    fallback = not manager or manager["manager_id"] != user["id"]
+            if row:
+                users.append(dict(row))
+        user = users[0] if users else None
+        fallback = detail["fallback"]
 
         if node.get("approver_type") == "role":
-            source = f"角色 · {ROLE_LABELS.get(node.get('approver_role'), node.get('approver_role'))}"
+            role_labels = role_labels_map(db)
+            role_code = node.get("approver_role")
+            source = f"角色 · {role_labels.get(role_code, role_code)}"
         else:
             dep = db.execute(
                 "SELECT name FROM department WHERE id = ?",
@@ -151,6 +149,9 @@ def preview_flow(flow_id):
             "node_name": node.get("node_name"),
             "source": source,
             "user": user,
+            "users": users,
+            "approver_ids": approver_ids,
+            "approver_count": len(approver_ids),
             "fallback": fallback,
         })
         if not user:
@@ -165,7 +166,7 @@ def preview_flow(flow_id):
 
 
 @api_bp.post("/flows")
-@api_permission_required("flow_manage")
+@api_permission_required("flow:manage")
 def create_flow():
     db = get_db()
     payload = body()
@@ -214,7 +215,7 @@ def create_flow():
 
 
 @api_bp.put("/flows/<int:flow_id>")
-@api_permission_required("flow_manage")
+@api_permission_required("flow:manage")
 def update_flow(flow_id):
     db = get_db()
     flow = db.execute(
@@ -288,7 +289,7 @@ def update_flow(flow_id):
 
 
 @api_bp.post("/flows/<int:flow_id>/toggle")
-@api_permission_required("flow_manage")
+@api_permission_required("flow:manage")
 def toggle_flow(flow_id):
     db = get_db()
     flow = db.execute(
@@ -309,7 +310,7 @@ def toggle_flow(flow_id):
 
 
 @api_bp.delete("/flows/<int:flow_id>")
-@api_permission_required("flow_manage")
+@api_permission_required("flow:manage")
 def delete_flow(flow_id):
     db = get_db()
     flow = db.execute(

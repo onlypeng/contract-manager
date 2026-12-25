@@ -1,5 +1,10 @@
 name: Build & Push Docker Image
 
+# The Docker image only carries the runtime environment (Python deps, Node
+# build deps, LibreOffice/fonts, entrypoint and the baseline code snapshot).
+# Normal application changes are shipped through the release upgrade package
+# (see release.yml), so this workflow only builds the image when environment /
+# packaging files changed, or when triggered manually.
 on:
   push:
     branches: [main, master]
@@ -7,13 +12,76 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Force Docker image build even without environment changes"
+        type: boolean
+        default: true
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      docker: ${{ steps.detect.outputs.docker }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Detect environment changes
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          ENV_PATTERN='^(Dockerfile|\.dockerignore|requirements\.txt|web/package\.json|web/package-lock\.json|deploy/.*)$'
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "docker=${{ inputs.force }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              echo "docker=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            BASE="$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)"
+            if [ -z "$BASE" ]; then
+              # First tag: no previous environment baseline to compare with.
+              echo "docker=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            BASE="${{ github.event.before }}"
+            if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+                || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              echo "docker=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "Comparing $BASE...HEAD for Docker environment changes"
+          CHANGED="$(git diff --name-only "$BASE"...HEAD || true)"
+          printf '%s\n' "$CHANGED" | sed '/^$/d' | sed 's/^/  changed: /'
+          if printf '%s\n' "$CHANGED" | grep -Eq "$ENV_PATTERN"; then
+            echo "Environment / packaging files changed -> build image"
+            echo "docker=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Docker environment changes -> skip image build"
+            echo "docker=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

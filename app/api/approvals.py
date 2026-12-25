@@ -2,6 +2,7 @@
 from flask import current_app
 
 from ..approvals import _settle_group, advance_instance
+from ..authz import is_admin
 from ..contract_body import freeze_contract_body
 from ..db import get_db
 from ..files import has_current_sealed_scan
@@ -35,9 +36,9 @@ def _load_node(node_id):
 def _actionable(node, instance, contract):
     """Return an error message when the node cannot be acted on."""
     user = resolve_user()
-    if not has_permission(get_db(), user, "contract_approve"):
+    if not has_permission(get_db(), user, "approval:act"):
         return "你没有审批权限。", 403
-    if node["approver_id"] != user["id"] and user["role"] != "admin":
+    if node["approver_id"] != user["id"] and not is_admin(user):
         return "你不是该节点的审批人。", 403
     if contract["status"] != "approving" or instance["status"] != "pending":
         return "该审批流程已结束，不能重复操作。", 409
@@ -47,7 +48,7 @@ def _actionable(node, instance, contract):
 
 
 @api_bp.get("/approvals")
-@api_permission_required("menu_approvals", "contract_approve")
+@api_permission_required("approval:read", "approval:act")
 def list_approvals():
     db = get_db()
     user = resolve_user()
@@ -97,10 +98,9 @@ def list_approvals():
     # targets; the response carries identity fields only (no e-mails/roles).
     transfer_candidates = []
     for row in db.execute(
-        "SELECT id, username, display_name, role, department FROM user "
-        "WHERE is_active = 1 ORDER BY display_name"
+        "SELECT * FROM user WHERE is_active = 1 ORDER BY display_name"
     ).fetchall():
-        if has_permission(db, row, "contract_approve"):
+        if has_permission(db, row, "approval:act"):
             transfer_candidates.append({
                 "id": row["id"],
                 "username": row["username"],
@@ -131,7 +131,7 @@ def _perform_approve(node, instance, contract, user, payload):
     # own contract. Non-admins are blocked; an admin override is allowed but
     # recorded in the audit log. This applies to both single and batch paths.
     if node["approver_id"] == contract["owner_id"]:
-        if user["role"] != "admin":
+        if not is_admin(user):
             return None, "不能审批本人发起的合同（职责分离）。", 403
         log_action("contract", "self_approve_override", object_id=node_id,
                    contract_id=contract["id"],
@@ -237,7 +237,7 @@ def _perform_approve(node, instance, contract, user, payload):
 
 
 @api_bp.post("/approvals/<int:node_id>/approve")
-@api_permission_required("contract_approve")
+@api_permission_required("approval:act")
 def approve(node_id):
     node, instance, contract = _load_node(node_id)
     if node is None:
@@ -260,7 +260,7 @@ def approve(node_id):
 
 
 @api_bp.post("/approvals/batch-approve")
-@api_permission_required("contract_approve")
+@api_permission_required("approval:act")
 def batch_approve():
     """Approve several todo nodes at once with one shared comment."""
     payload = body() or {}
@@ -320,7 +320,7 @@ def batch_approve():
 
 
 @api_bp.post("/approvals/<int:node_id>/reject")
-@api_permission_required("contract_approve")
+@api_permission_required("approval:act")
 def reject(node_id):
     node, instance, contract = _load_node(node_id)
     if node is None:
@@ -366,7 +366,7 @@ def reject(node_id):
 
 
 @api_bp.post("/approvals/<int:node_id>/transfer")
-@api_permission_required("contract_approve")
+@api_permission_required("approval:act")
 def transfer(node_id):
     node, instance, contract = _load_node(node_id)
     if node is None:
@@ -385,15 +385,13 @@ def transfer(node_id):
     if not username:
         return fail("请选择转交接收人。", 422)
     target = db.execute(
-        "SELECT id, username, display_name, role, department, is_active "
-        "FROM user WHERE username = ?",
-        (username,),
+        "SELECT * FROM user WHERE username = ?", (username,)
     ).fetchone()
     if target is None:
         return fail("未找到该用户，请检查用户名。", 404)
     if not target["is_active"]:
         return fail("只能转交给启用状态的用户。", 422)
-    if not has_permission(db, target, "contract_approve"):
+    if not has_permission(db, target, "approval:act"):
         return fail("转交对象必须具备审批权限。", 422)
     if target["id"] == node["approver_id"]:
         return fail("不能转交给当前审批人。", 409)

@@ -3,67 +3,42 @@ import csv
 import json
 from datetime import date, datetime, timedelta
 from io import BytesIO, StringIO
-
 from flask import request, send_file
 from openpyxl import Workbook, load_workbook
-
-from ..contracts import (
-    SORT_OPTIONS,
-    STATUS_LABELS,
-    _build_filters,
-    _check_contract_enums,
-    _check_group,
-    _department_id,
-    _query_contracts,
-    auto_original_location,
-    contract_tag_map,
-    normalize_tags,
-    save_contract_tags,
-    tag_renewal_state,
-)
+from ..contracts import STATUS_LABELS, _build_filters, _check_contract_enums, _check_group, _department_id, _query_contracts, auto_original_location, contract_tag_map, normalize_tags, save_contract_tags, tag_renewal_state
 from ..approvals import create_approval_instance
 from ..company import read_company
 from ..contract_body import archive_contract_body, load_template_row
 from ..table_fields import table_value_complete
-from ..template_vars import (
-    apply_system_values, contract_context, resolve_pricing_label,
-)
+from ..template_vars import apply_system_values, contract_context, resolve_pricing_label
 from ..db import get_db
 from ..dictionaries import dict_default, dict_label, dict_options
-from ..files import (
-    MAGIC, attachment_limits, has_current_sealed_scan, save_contract_file,
-    sealed_scan_extensions,
-)
+from ..files import MAGIC, attachment_limits, has_current_sealed_scan, save_contract_file, sealed_scan_extensions
 from ..groups import active_group_names, group_choices
 from ..system_config import contract_count_limit_error
 from ..tags import tag_options
 from ..templates import read_required_fields
-from ..notifications import (
-    clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids,
+from ..notifications import clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids
+from ..permission_catalog import CONTRACT_READ_PERMS, has_permission, user_permission_keys
+from ..permissions import can_delete_contract, can_grant_managers, can_operate_contract, can_view_contract, contract_capabilities, visible_contract_where
+from ..authz import (
+    normalize_position_scope, subject_type_of, subject_type_sql,
 )
-from ..permission_catalog import (
-    CONTRACT_READ_PERMS, has_permission, user_permission_keys,
+from ..access_scopes import (
+    access_options_payload, actor_assign_context, actor_flag_ceiling,
+    check_flags_allowed, flags_from_payload, flags_text as format_flags,
+    insert_scope_rows, insert_scope_specs, parse_scope_items,
 )
-from ..permissions import (
-    can_delete_contract, can_grant_managers, can_operate_contract,
-    can_view_contract, contract_capabilities, visible_contract_where,
-)
-from ..authz import is_privileged
-from ..utils import (
-    allowed_file, generate_contract_no, log_action, now_str, parse_amount,
-    parse_form_date, validate_date_order,
-)
-from ._helpers import (
-    api_bp, api_login_required, api_permission_required, arg, arg_int, as_dict,
-    as_list, body, fail, load_contract, ok, resolve_user,
-)
+from ..utils import generate_contract_no, log_action, now_str, parse_amount, parse_form_date, validate_date_order
+from ._helpers import api_bp, api_permission_required, arg_int, as_dict, as_list, body, fail, load_contract, ok, resolve_user
+from ..uploads import bind_staged_uploads, resolve_staged_tokens
 
 PER_PAGE = 20
 FORM_FIELDS = (
     "title", "contract_type", "counterparty", "amount", "pricing_type",
     "currency",
-    "start_date", "signed_date", "end_date", "department", "template_id",
-    "group_name", "remark", "signer",
+    "start_date", "signed_date", "end_date", "department", "department_id",
+    "template_id", "group_name", "remark", "signer",
 )
 
 
@@ -339,7 +314,7 @@ def _validate_renewal_source(db, user, raw_id, errors):
     if not can_view_contract(user, row):
         errors.append("你没有权限基于该合同创建续期合同。")
         return None
-    if "contract_renew" not in user_permission_keys(db, user):
+    if "contract:renew" not in user_permission_keys(db, user):
         errors.append("你没有续期合同的权限。")
         return None
     if row["status"] not in ("approved", "signed", "archived"):
@@ -441,32 +416,67 @@ def _template_values_json(payload):
         return None
 
 
-def _validate_department(db, raw_department, user, errors, current=None):
-    """Validate a contract department string server-side.
+def _validate_department(
+    db, raw_department, user, errors, current=None, raw_department_id=None
+):
+    """Validate a contract's owning department server-side.
 
+    * ``department_id`` (when supplied) is authoritative and resolved against
+      the active department rows, so a real id is always stored;
+    * otherwise the legacy department name is matched against active rows;
     * empty means "use the operator's department" (handled by callers);
-    * non-empty must match an active department row;
     * keeping the contract's existing department is always allowed;
-    * non admin/legal users may only pick their own department, so a forged
-      string cannot place a contract into another department's ledger.
+    * users without ``data_scope_all`` may only pick their own department,
+      so a forged value cannot place a contract into another department ledger.
     """
+    allowed_dept_ids = (
+        actor_assign_context(db, user)["allowed_ids"] if user is not None else set()
+    )
+    if raw_department_id not in (None, ""):
+        try:
+            dept_id = int(raw_department_id)
+        except (TypeError, ValueError):
+            errors.append("部门参数无效。")
+            return None
+        row = db.execute(
+            "SELECT id, name FROM department WHERE id = ? AND is_active = 1",
+            (dept_id,),
+        ).fetchone()
+        if row is None:
+            errors.append("请选择有效的启用部门。")
+            return None
+        if current and row["name"] == current:
+            return row["name"]
+        if user is not None and row["id"] not in allowed_dept_ids:
+            errors.append("只能选择本人可授权范围内的部门。")
+            return None
+        return row["name"]
     raw = (raw_department or "").strip()
     if not raw:
         return None
     if current and raw == current:
         return raw
     row = db.execute(
-        "SELECT name FROM department WHERE name = ? AND is_active = 1",
+        "SELECT id, name FROM department WHERE name = ? AND is_active = 1",
         (raw,),
     ).fetchone()
     if row is None:
         errors.append("请选择有效的启用部门。")
         return None
-    if (user is not None and not is_privileged(user)
-            and raw != (user["department"] or "")):
-        errors.append("只能选择本人所在部门。")
+    if user is not None and row["id"] not in allowed_dept_ids:
+        errors.append("只能选择本人可授权范围内的部门。")
         return None
     return row["name"]
+
+
+def _validated_department_id(db, name, raw_department_id=None):
+    """Return the authoritative department id for a validated department name."""
+    if raw_department_id not in (None, ""):
+        try:
+            return int(raw_department_id)
+        except (TypeError, ValueError):
+            pass
+    return _department_id(db, name)
 
 
 def _validate(db, form, contract=None, user=None, fee_items=None):
@@ -495,6 +505,7 @@ def _validate(db, form, contract=None, user=None, fee_items=None):
     department = _validate_department(
         db, form["department"], user, errors,
         current=(contract["department"] if contract is not None else None),
+        raw_department_id=form["department_id"],
     )
 
     return {
@@ -511,6 +522,9 @@ def _validate(db, form, contract=None, user=None, fee_items=None):
         "end_date": end_date,
         "group_name": selected_group or None,
         "department": department,
+        "department_id": _validated_department_id(
+            db, department, form["department_id"]
+        ),
         "template_id": _int_or_none(form["template_id"]),
         "remark": form["remark"] or None,
     }
@@ -622,7 +636,10 @@ def contract_detail(contract_id):
         (contract_id,),
     ).fetchall()
     managers = db.execute(
-        """SELECT cm.id, cm.user_id, cm.department_id, cm.position_id,
+        f"""SELECT cm.id,
+                  {subject_type_sql("cm")} AS subject_type,
+                  cm.user_id, cm.department_id,
+                  cm.position_id,
                   cm.can_view, cm.can_edit, cm.can_manage_files, cm.can_delete,
                   cm.granted_at, cm.granted_by,
                   u.display_name, u.username,
@@ -639,18 +656,6 @@ def contract_detail(contract_id):
             WHERE cm.contract_id = ?
             ORDER BY cm.id""",
         (contract_id,),
-    ).fetchall()
-    departments = db.execute(
-        "SELECT id, name, parent_id FROM department "
-        "WHERE is_active = 1 ORDER BY sort_order, id"
-    ).fetchall()
-    positions = db.execute(
-        """SELECT p.id, p.name, p.department_id, p.scope,
-                  d.name AS department_name
-             FROM position p
-             LEFT JOIN department d ON d.id = p.department_id
-            WHERE p.is_active = 1
-            ORDER BY p.sort_order, p.name"""
     ).fetchall()
     owner = db.execute(
         "SELECT display_name FROM user WHERE id = ?", (contract["owner_id"],)
@@ -716,6 +721,7 @@ def contract_detail(contract_id):
         file_items.append(item)
 
     tag_entries = contract_tag_map(db, [contract_id]).get(contract_id, [])
+    scope_options = access_options_payload(db, user, contract=contract)
 
     return ok({
         "contract": dict(contract),
@@ -734,27 +740,15 @@ def contract_detail(contract_id):
         "nodes": as_list(nodes),
         "logs": as_list(logs),
         "managers": as_list(managers),
-        "departments": [
-            {"id": row["id"], "name": row["name"], "parent_id": row["parent_id"]}
-            for row in departments
-        ],
-        "positions": [
-            {
-                "id": row["id"], "name": row["name"],
-                "department_id": row["department_id"],
-                "scope": row["scope"] or (
-                    "department" if row["department_id"] else "shared"
-                ),
-                "department_name": row["department_name"],
-            }
-            for row in positions
-        ],
+        "departments": scope_options["departments"],
+        "positions": scope_options["positions"],
+        "access_options": {
+            "flag_ceiling": scope_options["flag_ceiling"],
+            "assign_scope": scope_options["assign_scope"],
+        },
         "renewed_from": renewed_from,
         "renewals": renewal_items,
-        "users": as_list(db.execute(
-            "SELECT u.id, u.username, u.display_name, u.department, u.department_id "
-            "FROM user u WHERE u.is_active = 1 ORDER BY u.display_name"
-        ).fetchall()),
+        "users": scope_options["users"],
         "has_sealed": has_current_sealed_scan(contract_id),
         "permissions": contract_capabilities(user, contract),
     })
@@ -776,6 +770,9 @@ def _create_contract_record(db, user, payload):
         db, form, user=user, fee_items=(payload or {}).get("fee_items")
     )
     errors = list(result["errors"])
+    manager_specs = _parse_initial_managers(
+        db, user, _scope_payload(payload), user["id"], errors
+    )
     raw_tags = (payload or {}).get("tags")
     if raw_tags is None:
         raw_tags = (payload or {}).get("waste_types")
@@ -824,7 +821,9 @@ def _create_contract_record(db, user, payload):
             result["start_date"], result["signed_date"], result["end_date"],
             user["id"],
             result["department"] or user["department"],
-            _department_id(db, result["department"] or user["department"]),
+            result["department_id"] or _department_id(
+                db, result["department"] or user["department"]
+            ),
             result["template_id"], template_values, seal_enabled,
             result["group_name"], "draft", location, result["remark"],
             renewed_from_id, now, now,
@@ -833,7 +832,12 @@ def _create_contract_record(db, user, payload):
     contract_id = cursor.lastrowid
     save_contract_tags(db, contract_id, tags)
     _save_fee_items(db, contract_id, result["fee_items"])
+    manager_summary = _insert_initial_managers(db, manager_specs, user, contract_id)
     db.commit()
+    if manager_summary:
+        log_action("contract", "grant_manager", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"创建合同时授权管理该合同：{manager_summary}")
     if renewed_from_id:
         log_action("contract", "create", object_id=contract_id,
                    contract_id=contract_id,
@@ -860,7 +864,7 @@ def _create_contract_record(db, user, payload):
 
 
 @api_bp.post("/contracts")
-@api_permission_required("contract_create")
+@api_permission_required("contract:create")
 def create_contract():
     data, errors, fail_message = _create_contract_record(
         get_db(), resolve_user(), body()
@@ -944,7 +948,7 @@ def _rows_from_matrix(matrix):
 
 
 @api_bp.get("/contracts/import-template")
-@api_permission_required("contract_import")
+@api_permission_required("contract:import")
 def import_contract_template():
     workbook = Workbook()
     sheet = workbook.active
@@ -976,7 +980,7 @@ def import_contract_template():
 
 
 @api_bp.post("/contracts/batch-import")
-@api_permission_required("contract_import")
+@api_permission_required("contract:import")
 def batch_import_contracts():
     db = get_db()
     user = resolve_user()
@@ -1126,7 +1130,8 @@ def update_contract(contract_id):
             result["amount"], result["pricing_type"], result["currency"],
             result["start_date"],
             result["signed_date"], result["end_date"], result["department"],
-            _department_id(db, result["department"]), result["template_id"],
+            result["department_id"] or _department_id(db, result["department"]),
+            result["template_id"],
             template_values, seal_enabled, result["group_name"], location,
             result["remark"], form["signer"] or contract["signer"], now_str(),
             contract_id,
@@ -1155,15 +1160,17 @@ def update_contract(contract_id):
     return ok({"id": contract_id, "body_file_id": body_file_id}, message="合同已更新。")
 
 
-def _validate_sealed_uploads(db, files, label):
+def _validate_sealed_uploads(db, files, label, required=True):
     """Validate uploaded scan files (extension + magic number) for any endpoint.
 
     Allowed formats come from 数据字典「合同文件上传类型」(sealed_scan_ext).
+    ``required=False`` is used when staged uploads already satisfy the scan
+    requirement, so only direct multipart files need validation here.
     """
     errors = []
     allowed_exts = sealed_scan_extensions(db)
     allowed_text = " / ".join(sorted(ext.upper() for ext in allowed_exts))
-    if not files:
+    if required and not files:
         errors.append(f"请上传{label}（{allowed_text}）。")
     if len(files) > 9:
         errors.append("盖章件最多上传 9 个文件，请合并或分批上传。")
@@ -1200,8 +1207,45 @@ def _save_scan_pages(contract_id, files, remark_prefix, warnings):
             warnings.append(f"第 {index} 页上传失败：{upload_error}")
 
 
+def _save_direct_attachments(db, contract_id, warnings):
+    """Save legacy multipart attachments with the shared limit/warning rule."""
+    attachments = [
+        item for item in request.files.getlist("attachment")
+        if item is not None and item.filename
+    ]
+    att_limits = attachment_limits(db)
+    if len(attachments) > att_limits["max_count"]:
+        warnings.append(f"其他附件最多 {att_limits['max_count']} 个，超出部分未保存。")
+        attachments = attachments[:att_limits["max_count"]]
+    for attachment in attachments:
+        _fid, upload_error = save_contract_file(
+            contract_id, attachment, "attachment", None, None
+        )
+        if upload_error:
+            warnings.append(f"附件「{attachment.filename}」上传失败：{upload_error}")
+    return len(attachments)
+
+
+def _collect_submission_uploads(db, user, errors, sealed_label):
+    """Collect direct multipart files and/or staged upload tokens.
+
+    Both paths are supported so existing API clients keep working while the
+    UI uploads files independently of form submission.
+    """
+    sealed_files = [
+        item for item in request.files.getlist("sealed_scan")
+        if item is not None and item.filename
+    ]
+    staged_rows = resolve_staged_tokens(db, body().get("upload_tokens"), user, errors)
+    staged_sealed = [row for row in staged_rows if row["file_category"] == "sealed_scan"]
+    errors.extend(_validate_sealed_uploads(
+        db, sealed_files, sealed_label, required=not staged_sealed
+    ))
+    return sealed_files, staged_rows, len(staged_sealed)
+
+
 @api_bp.post("/contracts/external")
-@api_permission_required("contract_external")
+@api_permission_required("contract:external")
 def create_external_contract():
     """Register a counterparty-stamped contract and route it into approval.
 
@@ -1213,7 +1257,8 @@ def create_external_contract():
     """
     db = get_db()
     user = resolve_user()
-    form = _form(request.form)
+    payload = body()
+    form = _form(payload)
     errors = []
     _validate_contract_fields(form, errors)
     raw_signed = form["signed_date"]
@@ -1224,24 +1269,27 @@ def create_external_contract():
     signed_date = parse_form_date(raw_signed, "签订日期", errors)
     end_date = parse_form_date(raw_end, "到期日期", errors)
     pricing_type, amount, fee_rows = _validate_pricing(
-        db, form, errors, fee_items=request.form.get("fee_items")
+        db, form, errors, fee_items=payload.get("fee_items")
     )
     validate_date_order(None, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
-    validated_dept = _validate_department(db, form["department"], user, errors)
-    raw_tags = request.form.getlist("tags") or request.form.getlist("waste_types")
+    validated_dept = _validate_department(
+        db, form["department"], user, errors,
+        raw_department_id=form["department_id"],
+    )
+    manager_specs = _parse_initial_managers(
+        db, user, _scope_payload(payload), user["id"], errors
+    )
+    raw_tags = (request.form.getlist("tags") or request.form.getlist("waste_types")
+                 or payload.get("tags") or [])
     tags = normalize_tags(db, raw_tags, errors)
     renewed_from_id = _validate_renewal_source(
-        db, user, request.form.get("renewed_from_id"), errors
+        db, user, payload.get("renewed_from_id"), errors
     )
 
-    sealed_files = [
-        item for item in request.files.getlist("sealed_scan")
-        if item is not None and item.filename
-    ]
-    errors.extend(_validate_sealed_uploads(
-        db, sealed_files, "对方盖章的合同扫描件或照片"
-    ))
+    sealed_files, staged_rows, staged_sealed_count = _collect_submission_uploads(
+        db, user, errors, "对方盖章的合同扫描件或照片"
+    )
     quota_error = contract_count_limit_error(db)
     if quota_error:
         errors.append(quota_error)
@@ -1264,7 +1312,9 @@ def create_external_contract():
             amount, pricing_type,
             currency, form["start_date"] or None, end_date,
             user["id"], validated_dept or user["department"],
-            _department_id(db, validated_dept or user["department"]),
+            _validated_department_id(
+                db, validated_dept or user["department"], form["department_id"]
+            ),
             None, "external", form["group_name"] or None, "draft", signed_date,
             form["signer"] or user["display_name"], location,
             form["remark"] or None, renewed_from_id, now, now,
@@ -1275,24 +1325,15 @@ def create_external_contract():
     _save_fee_items(db, contract_id, fee_rows)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "外部合同盖章件", warnings)
-    attachments = [
-        item for item in request.files.getlist("attachment")
-        if item is not None and item.filename
-    ]
-    att_limits = attachment_limits(db)
-    if len(attachments) > att_limits["max_count"]:
-        warnings.append(f"其他附件最多 {att_limits['max_count']} 个，超出部分未保存。")
-        attachments = attachments[:att_limits["max_count"]]
-    for attachment in attachments:
-        _fid, upload_error = save_contract_file(
-            contract_id, attachment, "attachment", None, None
-        )
-        if upload_error:
-            warnings.append(f"附件「{attachment.filename}」上传失败：{upload_error}")
+    direct_att_count = _save_direct_attachments(db, contract_id, warnings)
+    _, staged_att_count = bind_staged_uploads(
+        db, staged_rows, contract_id, warnings, "外部合同盖章件"
+    )
+    manager_summary = _insert_initial_managers(db, manager_specs, user, contract_id)
 
     db.commit()
     status = "draft"
-    want_submit = (request.form.get("submit") or "").strip().lower() in (
+    want_submit = (str(payload.get("submit") or "")).strip().lower() in (
         "1", "true", "yes", "on"
     )
     if want_submit:
@@ -1305,8 +1346,13 @@ def create_external_contract():
     log_action("contract", "register_external", object_id=contract_id,
                contract_id=contract_id,
                detail=f"登记外部合同 {contract_no}（{form['counterparty']}），"
-                      f"盖章件 {len(sealed_files)} 页，状态 {status}"
+                      f"盖章件 {len(sealed_files) + staged_sealed_count} 页"
+                      f"，其他附件 {direct_att_count + staged_att_count} 个，状态 {status}"
                       + (f"（基于原合同 #{renewed_from_id} 续期）" if renewed_from_id else ""))
+    if manager_summary:
+        log_action("contract", "grant_manager", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"登记合同时授权管理该合同：{manager_summary}")
     message = (
         "外部合同已登记并提交审批。" if status == "approving" else "外部合同已登记为草稿。"
     )
@@ -1322,7 +1368,7 @@ def create_external_contract():
 # Already-signed contract entry & management
 # ---------------------------------------------------------------------------
 @api_bp.post("/contracts/signed")
-@api_permission_required("contract_signed_entry")
+@api_permission_required("contract:signed_entry")
 def create_signed_contract():
     """Record a contract that was already signed offline by both parties.
 
@@ -1333,7 +1379,8 @@ def create_signed_contract():
     """
     db = get_db()
     user = resolve_user()
-    form = _form(request.form)
+    payload = body()
+    form = _form(payload)
     errors = []
     _validate_contract_fields(form, errors)
     raw_signed = form["signed_date"]
@@ -1345,24 +1392,27 @@ def create_signed_contract():
     end_date = parse_form_date(raw_end, "到期日期", errors)
     start_date = parse_form_date(form["start_date"], "开始日期", errors)
     pricing_type, amount, fee_rows = _validate_pricing(
-        db, form, errors, fee_items=request.form.get("fee_items")
+        db, form, errors, fee_items=payload.get("fee_items")
     )
     validate_date_order(start_date, signed_date, end_date, errors)
     _check_group(form["group_name"], active_group_names(db), errors)
-    validated_dept = _validate_department(db, form["department"], user, errors)
-    raw_tags = request.form.getlist("tags") or request.form.getlist("waste_types")
+    validated_dept = _validate_department(
+        db, form["department"], user, errors,
+        raw_department_id=form["department_id"],
+    )
+    manager_specs = _parse_initial_managers(
+        db, user, _scope_payload(payload), user["id"], errors
+    )
+    raw_tags = (request.form.getlist("tags") or request.form.getlist("waste_types")
+                 or payload.get("tags") or [])
     tags = normalize_tags(db, raw_tags, errors)
     renewed_from_id = _validate_renewal_source(
-        db, user, request.form.get("renewed_from_id"), errors
+        db, user, payload.get("renewed_from_id"), errors
     )
 
-    sealed_files = [
-        item for item in request.files.getlist("sealed_scan")
-        if item is not None and item.filename
-    ]
-    errors.extend(_validate_sealed_uploads(
-        db, sealed_files, "已签署的合同扫描件或照片（双方签字盖章）"
-    ))
+    sealed_files, staged_rows, staged_sealed_count = _collect_submission_uploads(
+        db, user, errors, "已签署的合同扫描件或照片（双方签字盖章）"
+    )
     quota_error = contract_count_limit_error(db)
     if quota_error:
         errors.append(quota_error)
@@ -1385,7 +1435,9 @@ def create_signed_contract():
             amount, pricing_type,
             currency, start_date, signed_date, end_date,
             user["id"], validated_dept or user["department"],
-            _department_id(db, validated_dept or user["department"]),
+            _validated_department_id(
+                db, validated_dept or user["department"], form["department_id"]
+            ),
             None, "signed", form["group_name"] or None, "signed",
             form["signer"] or user["display_name"], location,
             form["remark"] or None, renewed_from_id, now, now,
@@ -1396,26 +1448,22 @@ def create_signed_contract():
     _save_fee_items(db, contract_id, fee_rows)
     warnings = []
     _save_scan_pages(contract_id, sealed_files, "已签合同扫描件", warnings)
-    attachments = [
-        item for item in request.files.getlist("attachment")
-        if item is not None and item.filename
-    ]
-    att_limits = attachment_limits(db)
-    if len(attachments) > att_limits["max_count"]:
-        warnings.append(f"其他附件最多 {att_limits['max_count']} 个，超出部分未保存。")
-        attachments = attachments[:att_limits["max_count"]]
-    for attachment in attachments:
-        _fid, upload_error = save_contract_file(
-            contract_id, attachment, "attachment", None, None
-        )
-        if upload_error:
-            warnings.append(f"附件「{attachment.filename}」上传失败：{upload_error}")
+    direct_att_count = _save_direct_attachments(db, contract_id, warnings)
+    _, staged_att_count = bind_staged_uploads(
+        db, staged_rows, contract_id, warnings, "已签合同扫描件"
+    )
+    manager_summary = _insert_initial_managers(db, manager_specs, user, contract_id)
     db.commit()
     log_action("contract", "register_signed", object_id=contract_id,
                contract_id=contract_id,
                detail=f"录入已签合同 {contract_no}（{form['counterparty']}），"
-                      f"签署件 {len(sealed_files)} 页"
+                      f"签署件 {len(sealed_files) + staged_sealed_count} 页"
+                      f"，其他附件 {direct_att_count + staged_att_count} 个"
                       + (f"（基于原合同 #{renewed_from_id} 续期）" if renewed_from_id else ""))
+    if manager_summary:
+        log_action("contract", "grant_manager", object_id=contract_id,
+                   contract_id=contract_id,
+                   detail=f"录入合同时授权管理该合同：{manager_summary}")
     return ok({
         "id": contract_id,
         "contract_no": contract_no,
@@ -1425,8 +1473,8 @@ def create_signed_contract():
 
 
 @api_bp.get("/contracts/signed/summary")
-@api_permission_required("menu_signed_contracts", "menu_contracts",
-                         "contract_signed_entry")
+@api_permission_required("contract:read", "contract:read",
+                         "contract:signed_entry")
 def signed_contracts_summary():
     """Headline numbers for the signed-contract management page."""
     user = resolve_user()
@@ -1486,7 +1534,7 @@ def _start_approval(db, contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/submit")
-@api_permission_required("contract_submit")
+@api_permission_required("contract:submit")
 def submit_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -1494,7 +1542,7 @@ def submit_contract(contract_id):
     user = resolve_user()
     db = get_db()
     perm_keys = user_permission_keys(db, user)
-    if ("contract_submit" not in perm_keys
+    if ("contract:submit" not in perm_keys
             or not can_operate_contract(user, contract)):
         return fail("你没有权限提交这份合同。", 403)
     if contract["status"] != "draft":
@@ -1513,14 +1561,14 @@ def submit_contract(contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/sign")
-@api_permission_required("contract_sign")
+@api_permission_required("contract:sign")
 def sign_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
         return error
     user = resolve_user()
     db = get_db()
-    if ("contract_sign" not in user_permission_keys(db, user)
+    if ("contract:sign" not in user_permission_keys(db, user)
             or not can_operate_contract(user, contract)):
         return fail("你没有权限操作这份合同。", 403)
     if contract["status"] != "approved":
@@ -1554,7 +1602,7 @@ def sign_contract(contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/archive")
-@api_permission_required("contract_archive")
+@api_permission_required("contract:archive")
 def archive_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -1576,7 +1624,7 @@ def archive_contract(contract_id):
 
 
 @api_bp.post("/contracts/<int:contract_id>/terminate")
-@api_permission_required("contract_terminate")
+@api_permission_required("contract:terminate")
 def terminate_contract(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -1647,48 +1695,37 @@ def delete_contract(contract_id):
 # ---------------------------------------------------------------------------
 # Managers (user or department grants with view/edit/files/delete flags)
 # ---------------------------------------------------------------------------
-MANAGER_FLAG_LABELS = (
-    ("view", "查看"),
-    ("edit", "修改"),
-    ("files", "管理文件"),
-    ("delete", "删除"),
-)
 
 
-def _manager_flags_from_payload(payload, defaults=(1, 1, 1, 0)):
-    """Parse manager permission flags from a request body.
+def _scope_payload(payload):
+    if not isinstance(payload, dict):
+        return None
+    if "access_scopes" in payload:
+        return payload.get("access_scopes")
+    return payload.get("managers")
 
-    Accepts ``{"permissions": {"view": .., "edit": .., "files": ..,
-    "delete": ..}}`` or top-level ``can_*`` keys. Returns
-    ``(can_view, can_edit, can_manage_files, can_delete)`` as 0/1 ints.
+
+def _parse_initial_managers(db, user, raw_managers, owner_id, errors):
+    """Validate unified scope entries supplied at create / entry time.
+
+    Accepts the new ``access_scopes`` entries as well as legacy ``managers``
+    rows (user / department / position) and returns atomic insert specs.
     """
-    source = payload.get("permissions")
-    if not isinstance(source, dict):
-        source = payload or {}
-
-    def pick(names, default):
-        for name in names:
-            if name in source:
-                return 1 if source[name] else 0
-        return default
-
-    view = pick(("view", "can_view"), defaults[0])
-    edit = pick(("edit", "can_edit"), defaults[1])
-    files = pick(("files", "manage_files", "can_manage_files"), defaults[2])
-    delete = pick(("delete", "can_delete"), defaults[3])
-    # Any granted capability implies visibility.
-    if edit or files or delete:
-        view = 1
-    return view, edit, files, delete
+    return parse_scope_items(
+        db, user, raw_managers, errors, owner_id=owner_id, defaults=(1, 0, 0, 0)
+    )
 
 
-def _manager_flags_text(view, edit, files, delete):
-    labels = [
-        label for (_key, label), on in zip(
-            MANAGER_FLAG_LABELS, (view, edit, files, delete)
-        ) if on
-    ]
-    return "、".join(labels) or "无权限"
+def _insert_initial_managers(db, specs, user, contract_id):
+    """Persist validated creation-time scope entries in one batch."""
+    return insert_scope_specs(db, specs, user, contract_id)
+
+
+def _validated_scope_item(db, user, item, errors, contract=None):
+    specs = parse_scope_items(
+        db, user, [item], errors, defaults=(1, 1, 1, 0), contract=contract
+    )
+    return specs[0] if specs else None
 
 
 def _manager_access_error(db, user, contract):
@@ -1707,26 +1744,71 @@ def _manager_access_error(db, user, contract):
 
 
 def _manager_row_label(db, row):
-    if row["user_id"]:
+    stype = subject_type_of(row)
+    if stype == "user" and row["user_id"]:
         target = db.execute(
             "SELECT display_name FROM user WHERE id = ?", (row["user_id"],)
         ).fetchone()
         return target["display_name"] if target else f"用户 {row['user_id']}"
+    if stype == "position" and row["position_id"]:
+        pos = db.execute(
+            "SELECT name FROM position WHERE id = ?", (row["position_id"],)
+        ).fetchone()
+        name = pos["name"] if pos else f"职位 {row['position_id']}"
+        if row["department_id"]:
+            dept = db.execute(
+                "SELECT name FROM department WHERE id = ?", (row["department_id"],)
+            ).fetchone()
+            if dept:
+                return f"部门「{dept['name']}」/ 职位「{name}」"
+        return f"职位「{name}」"
     if row["department_id"]:
         dept = db.execute(
             "SELECT name FROM department WHERE id = ?", (row["department_id"],)
         ).fetchone()
         return f"部门「{dept['name']}」" if dept else f"部门 {row['department_id']}"
-    if "position_id" in row.keys() and row["position_id"]:
-        pos = db.execute(
-            "SELECT name FROM position WHERE id = ?", (row["position_id"],)
-        ).fetchone()
-        return f"职位「{pos['name']}」" if pos else f"职位 {row['position_id']}"
     return "管理人"
 
 
+def _options_response():
+    db = get_db()
+    user = resolve_user()
+    contract = None
+    raw_contract_id = request.args.get("contract_id")
+    if raw_contract_id not in (None, ""):
+        try:
+            contract_id = int(raw_contract_id)
+        except (TypeError, ValueError):
+            return fail("合同参数无效。", 422)
+        contract = db.execute(
+            "SELECT * FROM contract WHERE id = ?", (contract_id,)
+        ).fetchone()
+        if contract is None:
+            return fail("合同不存在。", 404)
+        if not can_view_contract(user, contract):
+            return fail("你没有权限访问这份合同。", 403)
+    assume_owner = request.args.get("intent") == "create"
+    return ok(access_options_payload(
+        db, user, contract=contract, assume_owner=assume_owner
+    ))
+
+
+@api_bp.get("/contracts/manager-options")
+@api_permission_required("contract:grant")
+def manager_options():
+    """Choice lists for picking contract scope targets (legacy path)."""
+    return _options_response()
+
+
+@api_bp.get("/contracts/access-options")
+@api_permission_required("contract:grant")
+def access_options():
+    """Choice lists filtered by the caller's assignable scope + flag ceiling."""
+    return _options_response()
+
+
 @api_bp.post("/contracts/<int:contract_id>/managers")
-@api_permission_required("contract_grant")
+@api_permission_required("contract:grant")
 def add_manager(contract_id):
     db = get_db()
     user = resolve_user()
@@ -1742,10 +1824,10 @@ def add_manager(contract_id):
     errors = validate_fields(payload, labels={"username": "管理人名"})
     if errors:
         return fail("提交的信息有误，请检查。", 422, errors)
-    view, edit, files, delete = _manager_flags_from_payload(payload)
+    view, edit, files, delete = flags_from_payload(payload, defaults=(1, 1, 1, 0))
     if not (view or edit or files or delete):
         return fail("请至少为管理人勾选一项权限。", 422)
-    flags_text = _manager_flags_text(view, edit, files, delete)
+    flags_label = format_flags(view, edit, files, delete)
 
     raw_dept = payload.get("department_id")
     try:
@@ -1755,7 +1837,7 @@ def add_manager(contract_id):
     except (TypeError, ValueError):
         return fail("部门参数无效。", 422)
 
-    if department_id:
+    if department_id and payload.get("position_id") in (None, "", "null"):
         dept = db.execute(
             "SELECT * FROM department WHERE id = ? AND is_active = 1",
             (department_id,),
@@ -1763,29 +1845,30 @@ def add_manager(contract_id):
         if dept is None:
             return fail("未找到该部门，请检查部门列表。", 404)
         existing = db.execute(
-            "SELECT id FROM contract_manager "
-            "WHERE contract_id = ? AND department_id = ?",
+            "SELECT id FROM contract_manager WHERE contract_id = ? "
+            f"AND {subject_type_sql('contract_manager')} = 'department' "
+            "AND department_id = ?",
             (contract_id, department_id),
         ).fetchone()
         if existing:
             return fail("该部门已在合同管理人中，可直接修改其权限。", 409)
-        cursor = db.execute(
-            """INSERT INTO contract_manager
-                 (contract_id, user_id, department_id, position_id,
-                  can_view, can_edit, can_manage_files, can_delete,
-                  granted_by, granted_at)
-               VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)""",
-            (contract_id, department_id, view, edit, files, delete,
-             user["id"], now_str()),
-        )
+        scope_errors = []
+        spec = _validated_scope_item(db, user, {
+            "subject_type": "department", "department_id": department_id,
+            "permissions": {"view": view, "edit": edit,
+                            "files": files, "delete": delete},
+        }, scope_errors, contract=contract)
+        if spec is None:
+            return fail("授权范围校验未通过。", 422, scope_errors)
+        new_id = insert_scope_rows(db, [spec], user, contract_id)[0]
         db.commit()
         label = f"部门「{dept['name']}」"
         log_action("contract", "grant_manager", object_id=contract_id,
                    contract_id=contract_id,
-                   detail=f"授权{label}（含下级部门）管理该合同（{flags_text}）")
+                   detail=f"授权{label}（含下级部门）管理该合同（{flags_label}）")
         return ok(
-            {"id": cursor.lastrowid, "department_id": department_id},
-            message=f"已授权{label}（含下级部门）管理该合同（{flags_text}）。",
+            {"id": new_id, "department_id": department_id},
+            message=f"已授权{label}（含下级部门）管理该合同（{flags_label}）。",
         )
 
     raw_position = payload.get("position_id")
@@ -1805,29 +1888,44 @@ def add_manager(contract_id):
         if position is None:
             return fail("未找到该职位，请检查职位列表。", 404)
         existing = db.execute(
-            "SELECT id FROM contract_manager "
-            "WHERE contract_id = ? AND position_id = ?",
+            "SELECT id FROM contract_manager WHERE contract_id = ? "
+            f"AND {subject_type_sql('contract_manager')} = 'position' "
+            "AND position_id = ?",
             (contract_id, position_id),
         ).fetchone()
         if existing:
             return fail("该职位已在合同管理人中，可直接修改其权限。", 409)
-        cursor = db.execute(
-            """INSERT INTO contract_manager
-                 (contract_id, user_id, department_id, position_id,
-                  can_view, can_edit, can_manage_files, can_delete,
-                  granted_by, granted_at)
-               VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)""",
-            (contract_id, position_id, view, edit, files, delete,
-             user["id"], now_str()),
-        )
+        item = {
+            "subject_type": "position", "position_id": position_id,
+            "permissions": {"view": view, "edit": edit,
+                            "files": files, "delete": delete},
+        }
+        anchor_raw = payload.get("anchor_department_id")
+        if anchor_raw in (None, "") and department_id is not None:
+            anchor_raw = department_id
+        if anchor_raw in (None, "") and normalize_position_scope(position) != "department":
+            ctx = actor_assign_context(db, user)
+            if ctx["scope"] != "all":
+                candidate = contract["department_id"]
+                if candidate not in ctx["allowed_ids"]:
+                    candidate = ctx["own_id"]
+                if candidate in ctx["allowed_ids"]:
+                    anchor_raw = candidate
+        if anchor_raw not in (None, ""):
+            item["department_id"] = anchor_raw
+        scope_errors = []
+        spec = _validated_scope_item(db, user, item, scope_errors, contract=contract)
+        if spec is None:
+            return fail("授权范围校验未通过。", 422, scope_errors)
+        new_id = insert_scope_rows(db, [spec], user, contract_id)[0]
         db.commit()
         label = f"职位「{position['name']}」"
         log_action("contract", "grant_manager", object_id=contract_id,
                    contract_id=contract_id,
-                   detail=f"授权{label}（全体任职者）管理该合同（{flags_text}）")
+                   detail=f"授权{label}（全体任职者）管理该合同（{flags_label}）")
         return ok(
-            {"id": cursor.lastrowid, "position_id": position_id},
-            message=f"已授权{label}（全体任职者）管理该合同（{flags_text}）。",
+            {"id": new_id, "position_id": position_id},
+            message=f"已授权{label}（全体任职者）管理该合同（{flags_label}）。",
         )
 
     username = (payload.get("username") or "").strip()
@@ -1855,28 +1953,28 @@ def add_manager(contract_id):
     ).fetchone()
     if existing:
         return fail("该用户已在合同管理人中，可直接修改其权限。", 409)
+    scope_errors = []
+    spec = _validated_scope_item(db, user, {
+        "subject_type": "user", "user_id": target["id"],
+        "permissions": {"view": view, "edit": edit,
+                        "files": files, "delete": delete},
+    }, scope_errors, contract=contract)
+    if spec is None:
+        return fail("授权范围校验未通过。", 422, scope_errors)
 
-    cursor = db.execute(
-        """INSERT INTO contract_manager
-             (contract_id, user_id, department_id, position_id,
-              can_view, can_edit, can_manage_files, can_delete,
-              granted_by, granted_at)
-           VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)""",
-        (contract_id, target["id"], view, edit, files, delete,
-         user["id"], now_str()),
-    )
+    new_id = insert_scope_rows(db, [spec], user, contract_id)[0]
     db.commit()
     log_action("contract", "grant_manager", object_id=contract_id,
                contract_id=contract_id,
-               detail=f"授权 {target['display_name']} 管理该合同（{flags_text}）")
+               detail=f"授权 {target['display_name']} 管理该合同（{flags_label}）")
     return ok(
-        {"id": cursor.lastrowid, "user_id": target["id"]},
-        message=f"已授权 {target['display_name']} 管理该合同（{flags_text}）。",
+        {"id": new_id, "user_id": target["id"]},
+        message=f"已授权 {target['display_name']} 管理该合同（{flags_label}）。",
     )
 
 
 @api_bp.put("/contracts/<int:contract_id>/managers/<int:manager_id>")
-@api_permission_required("contract_grant")
+@api_permission_required("contract:grant")
 def update_manager(contract_id, manager_id):
     db = get_db()
     user = resolve_user()
@@ -1893,13 +1991,19 @@ def update_manager(contract_id, manager_id):
     if row is None:
         return fail("该管理人记录不存在。", 404)
     payload = body() or {}
-    view, edit, files, delete = _manager_flags_from_payload(
+    view, edit, files, delete = flags_from_payload(
         payload,
         defaults=(row["can_view"], row["can_edit"],
                   row["can_manage_files"], row["can_delete"]),
     )
     if not (view or edit or files or delete):
         return fail("请至少为管理人勾选一项权限。", 422)
+    scope_errors = []
+    if not check_flags_allowed(
+        actor_flag_ceiling(db, user, contract=contract),
+        (view, edit, files, delete), scope_errors, "管理人权限",
+    ):
+        return fail("授权范围校验未通过。", 422, scope_errors)
     db.execute(
         """UPDATE contract_manager
               SET can_view = ?, can_edit = ?, can_manage_files = ?,
@@ -1909,19 +2013,19 @@ def update_manager(contract_id, manager_id):
     )
     db.commit()
     label = _manager_row_label(db, row)
-    flags_text = _manager_flags_text(view, edit, files, delete)
+    flags_label = format_flags(view, edit, files, delete)
     log_action("contract", "update_manager", object_id=contract_id,
                contract_id=contract_id,
-               detail=f"调整 {label} 的合同管理权限为（{flags_text}）")
+               detail=f"调整 {label} 的合同管理权限为（{flags_label}）")
     return ok(
         {"id": manager_id, "can_view": view, "can_edit": edit,
          "can_manage_files": files, "can_delete": delete},
-        message=f"已更新 {label} 的管理权限（{flags_text}）。",
+        message=f"已更新 {label} 的管理权限（{flags_label}）。",
     )
 
 
 @api_bp.delete("/contracts/<int:contract_id>/managers/row/<int:manager_id>")
-@api_permission_required("contract_grant")
+@api_permission_required("contract:grant")
 def remove_manager_row(contract_id, manager_id):
     db = get_db()
     user = resolve_user()
@@ -1947,7 +2051,7 @@ def remove_manager_row(contract_id, manager_id):
 
 
 @api_bp.delete("/contracts/<int:contract_id>/managers/<int:user_id>")
-@api_permission_required("contract_grant")
+@api_permission_required("contract:grant")
 def remove_manager(contract_id, user_id):
     db = get_db()
     user = resolve_user()
@@ -1974,6 +2078,38 @@ def remove_manager(contract_id, user_id):
                contract_id=contract_id,
                detail=f"取消 {row['display_name']} 的合同管理权限")
     return ok({"message": "已取消该用户的管理权限。"})
+
+
+@api_bp.put("/contracts/<int:contract_id>/access-scopes")
+@api_permission_required("contract:grant")
+def sync_access_scopes(contract_id):
+    """Replace all non-owner scope entries with a validated unified list."""
+    db = get_db()
+    user = resolve_user()
+    contract = db.execute(
+        "SELECT * FROM contract WHERE id = ?", (contract_id,)
+    ).fetchone()
+    error = _manager_access_error(db, user, contract)
+    if error:
+        return error
+    payload = body() or {}
+    raw = payload.get("access_scopes") if "access_scopes" in payload else payload.get("managers")
+    errors = []
+    specs = parse_scope_items(
+        db, user, raw if raw is not None else [], errors,
+        owner_id=contract["owner_id"], defaults=(1, 0, 0, 0),
+        contract=contract,
+    )
+    if errors:
+        return fail("提交的信息有误。", 422, errors)
+    db.execute("DELETE FROM contract_manager WHERE contract_id = ?", (contract_id,))
+    summary = insert_scope_specs(db, specs, user, contract_id)
+    db.commit()
+    log_action("contract", "sync_access_scopes", object_id=contract_id,
+               contract_id=contract_id,
+               detail=f"更新归属与授权范围：{summary or '无附加授权'}")
+    return ok({"count": len(specs), "summary": summary},
+              message="归属与授权范围已更新。")
 
 
 BULK_ACTIONS = {
@@ -2025,7 +2161,7 @@ def bulk_operate_contracts():
     tags = None
     reason = ""
     if action == "archive":
-        if "contract_archive" not in perm_keys:
+        if "contract:archive" not in perm_keys:
             return fail("你没有归档合同的权限。", 403)
     elif action == "delete":
         reason_errors = validate_fields(
@@ -2174,8 +2310,8 @@ def bulk_operate_contracts():
 # Group summary + export
 # ---------------------------------------------------------------------------
 @api_bp.get("/contracts/group-summary")
-@api_permission_required("menu_group_summary", "group_manage",
-                         "menu_contracts", "menu_dashboard")
+@api_permission_required("group:read", "group:manage",
+                         "contract:read", "dashboard:read")
 def group_summary():
     from ..permissions import visible_contract_where
 
@@ -2226,12 +2362,12 @@ def group_summary():
         })
         rows.append(item)
     rows.append(summary("未分组", agg.get("未分组")))
-    return ok({"items": rows, "can_manage": has_permission(db, user, "group_manage")})
+    return ok({"items": rows, "can_manage": has_permission(db, user, "group:manage")})
 
 
 @api_bp.get("/contracts/tag-summary")
-@api_permission_required("menu_contract_tags", "tag_manage",
-                         "menu_contracts", "menu_dashboard")
+@api_permission_required("tag:read", "tag:manage",
+                         "contract:read", "dashboard:read")
 def tag_summary():
     """Per-tag summary of visible contracts (mirrors group_summary).
 
@@ -2403,12 +2539,12 @@ def tag_summary():
     return ok({
         "items": rows,
         "totals": totals,
-        "can_manage": has_permission(db, user, "tag_manage"),
+        "can_manage": has_permission(db, user, "tag:manage"),
     })
 
 
 @api_bp.get("/contracts/export")
-@api_permission_required("contract_export")
+@api_permission_required("contract:export")
 def export_contracts():
     filter_errors = _validate_filter_args()
     if filter_errors:

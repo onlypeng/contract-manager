@@ -5,7 +5,6 @@
 """
 from datetime import date
 
-from .authz import is_privileged
 from .permissions import can_operate_contract
 from .permission_catalog import has_permission
 from .db import get_db
@@ -41,15 +40,15 @@ def can_manage_payments(user, contract):
     ``can_edit_contract`` only opens draft (plus external signed) contracts,
     but payments are recorded *after* signing — so the rule here is: the
     contract is not archived/terminated and the caller owns or manages it
-    (admins/legal always pass).
+    (owners with edit capability or contract managers always pass).
     """
     if user is None or contract is None:
         return False
     if contract["status"] in ("archived", "terminated"):
         return False
-    if not has_permission(get_db(), user, "payment_manage"):
+    if not has_permission(get_db(), user, "payment:manage"):
         return False
-    return is_privileged(user) or can_operate_contract(user, contract)
+    return can_operate_contract(user, contract)
 
 
 def payment_status(row, today=None):

@@ -1,12 +1,9 @@
 """Fixed approval chain: instance/node creation, todo list and actions."""
-from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
-from .contract_body import freeze_contract_body
 from .db import get_db
 from .flow_rules import condition_matches, normalize_mode, resolve_approvers
 from .notifications import sync_todo_notifications
-from .permissions import current_user, login_required
-from .utils import load_approval_chains, log_action, now_str, resolve_approver
+from .utils import load_approval_chains, now_str
 
 
 def create_approval_instance(contract_id):
@@ -195,39 +192,5 @@ def advance_instance(instance_id):
     # Remind the approver(s) of the newly-active node.
     sync_todo_notifications(db, instance_id)
     return False
-
-
-def _load_action_context(node_id):
-    db = get_db()
-    node = db.execute(
-        "SELECT * FROM approval_node WHERE id = ?", (node_id,)
-    ).fetchone()
-    if node is None:
-        abort(404)
-    instance = db.execute(
-        "SELECT * FROM approval_instance WHERE id = ?", (node["instance_id"],)
-    ).fetchone()
-    if instance is None:
-        abort(404)
-    contract = db.execute(
-        "SELECT * FROM contract WHERE id = ?", (instance["contract_id"],)
-    ).fetchone()
-    if contract is None:
-        abort(404)
-    return node, instance, contract
-
-
-def _check_actionable(node, instance, contract):
-    """Abort unless the current user owns the active node."""
-    user = current_user()
-    if node["approver_id"] != user["id"] and user["role"] != "admin":
-        abort(403)
-    if contract["status"] != "approving" or instance["status"] != "pending":
-        flash("该审批流程已结束，不能重复操作。", "warning")
-        return False
-    if node["result"] != "pending" or node["node_order"] != instance["current_node_order"]:
-        flash("该审批节点当前不可操作。", "warning")
-        return False
-    return True
 
 

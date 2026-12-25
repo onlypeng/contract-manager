@@ -42,7 +42,7 @@ const deleting = ref(null);
 const removeLinks = ref(false);
 
 const { can } = usePermissions();
-const canManage = computed(() => can("tag_manage"));
+const canManage = computed(() => can("tag:manage"));
 const activeCount = computed(() => rows.value.filter((t) => t.is_active).length);
 const visibleRows = computed(() =>
   groupFilter.value
@@ -205,6 +205,10 @@ async function confirmDelete() {
 <template>
   <div>
     <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">标签管理</div>
+        <div class="page-heading-sub">维护合同标签与续签规则，修改后同步引用项</div>
+      </div>
       <div class="page-actions">
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
         <el-button v-if="canManage" type="primary" @click="openCreate">

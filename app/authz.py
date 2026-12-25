@@ -27,8 +27,10 @@ belong to" and "which contract capabilities were granted"; permission checks
 in ``permissions.py`` and API validation both build on it.
 """
 from .org_hierarchy import (
-    department_ancestor_ids, department_id_by_name, is_department_within,
+    department_ancestor_ids, department_descendant_ids, department_id_by_name,
+    is_department_within,
 )
+from .roles import parse_role_codes, roles_for_user
 
 POSITION_SCOPES = (
     ("shared", "部门通用"),
@@ -37,32 +39,33 @@ POSITION_SCOPES = (
 )
 POSITION_SCOPE_LABELS = dict(POSITION_SCOPES)
 SUBJECT_LABELS = {"user": "用户", "department": "部门", "position": "职位"}
-MANAGER_FLAG_LABELS = (
-    ("view", "查看"),
-    ("edit", "修改"),
-    ("files", "管理文件"),
-    ("delete", "删除"),
-)
 
-# 角色只作为权限基线；这两个角色在合同级能力上保留“特权”兜底。
-# 数据可见范围不再按角色硬编码（由 data_scope_* 权限键表达），以便个人
-# 规则 / 部门规则可以显式收回。
-PRIVILEGED_ROLES = ("admin", "legal")
+def user_role_codes(user):
+    """All role codes held by a user (delegates to the single parser)."""
+    return roles_for_user(user)
 
 
-def is_privileged(user):
-    """Whether the user holds a built-in privileged role (admin / legal)."""
-    if user is None:
-        return False
-    keys = user.keys() if hasattr(user, "keys") else []
-    return "role" in keys and user["role"] in PRIVILEGED_ROLES
-
-
+# 仅保留管理员角色作为超级管理员兜底；其余角色的权限全部来自权限目录键、
+# 角色权限包、部门 / 职位 / 个人规则（不再按角色名称硬编码业务权限）。
 def is_admin(user):
     if user is None:
         return False
-    keys = user.keys() if hasattr(user, "keys") else []
-    return "role" in keys and user["role"] == "admin"
+    return "admin" in user_role_codes(user)
+
+
+def role_match_sql(alias="u", value_sql="?"):
+    """SQL condition matching a role against primary and multi-role list.
+
+    With the default ``value_sql="?"`` pass the same role code twice as
+    params; pass a column expression (e.g. ``"r.role"``) for correlated
+    subqueries that need no params.
+    """
+    return (
+        f"({alias}.role = {value_sql} OR EXISTS (SELECT 1 FROM json_each("
+        f"COALESCE(NULLIF({alias}.roles, ''), '[]')) je "
+        f"WHERE je.value = {value_sql}))"
+    )
+
 
 # ---- 数据范围（可查看的合同范围）-------------------------------------------
 # 功能权限（菜单 / 按钮）与数据范围分离：职位规则只决定“能不能做”，
@@ -144,6 +147,37 @@ def user_department_scope_ids(db, user):
     return department_ancestor_ids(db, dept_id) if dept_id else []
 
 
+def user_department_scope_targets(db, user, include_children=False):
+    """``(department_ids, department_names)`` covered by a user's data scope.
+
+    Shared by list visibility and the assignable-scope context. Names include
+    the user's legacy ``department`` text so rows created before ids existed
+    still match.
+    """
+    ids = set()
+    names = set()
+    keys = user.keys() if hasattr(user, "keys") else ()
+    own_name = user["department"] if "department" in keys else None
+    if own_name:
+        names.add(own_name)
+    dept_id = user_department_id(db, user)
+    if not dept_id:
+        return ids, names
+    if include_children:
+        ids = set(department_descendant_ids(db, dept_id))
+    else:
+        ids.add(dept_id)
+    if ids:
+        placeholders = ",".join("?" for _ in ids)
+        rows = db.execute(
+            f"SELECT id, name FROM department WHERE id IN ({placeholders})",
+            list(ids),
+        ).fetchall()
+        for row in rows:
+            names.add(row["name"])
+    return ids, names
+
+
 def user_position_id(user):
     if user is None:
         return None
@@ -151,30 +185,94 @@ def user_position_id(user):
     return user["position_id"] if "position_id" in keys else None
 
 
+def subject_type_sql(alias="contract_manager"):
+    """SQL expression normalising legacy rows that lack ``subject_type``."""
+    return (
+        f"COALESCE(NULLIF({alias}.subject_type, ''), "
+        f"CASE WHEN {alias}.user_id IS NOT NULL THEN 'user' "
+        f"WHEN {alias}.position_id IS NOT NULL THEN 'position' "
+        f"ELSE 'department' END)"
+    )
+
+
+def subject_type_of(row):
+    """Python equivalent of :func:`subject_type_sql` for one row/dict."""
+    keys = row.keys() if hasattr(row, "keys") else ()
+    raw = (row["subject_type"] if "subject_type" in keys else "") or ""
+    raw = str(raw).strip()
+    if raw:
+        return raw
+    if row["user_id"]:
+        return "user"
+    if row["position_id"]:
+        return "position"
+    return "department"
+
+
+def grant_any_sql(alias="cm"):
+    """SQL condition: at least one capability flag is granted."""
+    return (
+        f"({alias}.can_view = 1 OR {alias}.can_edit = 1 "
+        f"OR {alias}.can_manage_files = 1 OR {alias}.can_delete = 1)"
+    )
+
+
+def grant_subject_clauses(user_id, dept_ids=(), position_id=None, cm_alias="cm"):
+    """SQL clauses/params matching explicit grants for one viewer.
+
+    Shared by single-record grant lookup (``matching_manager_grants``) and the
+    list visibility predicate so the explicit-grant rules live in one place.
+    """
+    subject = subject_type_sql(cm_alias)
+    clauses = [f"({subject} = 'user' AND {cm_alias}.user_id = ?)"]
+    params = [user_id]
+    dept_ids = list(dept_ids or ())
+    if dept_ids:
+        placeholders = ",".join("?" for _ in dept_ids)
+        clauses.append(
+            f"({subject} = 'department' "
+            f"AND {cm_alias}.department_id IN ({placeholders}))"
+        )
+        params.extend(dept_ids)
+    if position_id:
+        if dept_ids:
+            placeholders = ",".join("?" for _ in dept_ids)
+            clauses.append(
+                f"({subject} = 'position' AND {cm_alias}.position_id = ? "
+                f"AND ({cm_alias}.department_id IS NULL "
+                f"OR {cm_alias}.department_id IN ({placeholders})))"
+            )
+            params.append(position_id)
+            params.extend(dept_ids)
+        else:
+            clauses.append(
+                f"({subject} = 'position' AND {cm_alias}.position_id = ? "
+                f"AND {cm_alias}.department_id IS NULL)"
+            )
+            params.append(position_id)
+    return clauses, params
+
+
 def matching_manager_grants(db, user, contract_id):
     """``contract_manager`` rows matching a user on one contract.
 
-    Matches direct user grants, department grants whose department is the
-    user's own department or any ancestor of it, and grants attached to the
-    user's current position.
+    Subjects are matched independently:
+    - user: ``user_id`` equals the viewer;
+    - department: the viewer's department is the grant department or below it;
+    - position: the viewer holds the position and, when the row carries an
+      anchor department, the viewer's department is the anchor or below it.
     """
     if user is None or not contract_id:
         return []
-    clauses = ["user_id = ?"]
-    params = [user["id"]]
     dept_ids = user_department_scope_ids(db, user)
-    if dept_ids:
-        placeholders = ",".join("?" for _ in dept_ids)
-        clauses.append(f"department_id IN ({placeholders})")
-        params.extend(dept_ids)
-    position_id = user_position_id(user)
-    if position_id:
-        clauses.append("position_id = ?")
-        params.append(position_id)
+    clauses, params = grant_subject_clauses(
+        user["id"], dept_ids, user_position_id(user), "cm"
+    )
     return db.execute(
-        f"""SELECT can_view, can_edit, can_manage_files, can_delete
-              FROM contract_manager
-             WHERE contract_id = ? AND ({' OR '.join(clauses)})""",
+        f"""SELECT cm.can_view, cm.can_edit, cm.can_manage_files, cm.can_delete
+              FROM contract_manager cm
+             WHERE cm.contract_id = ? AND ({' OR '.join(clauses)})
+               AND {grant_any_sql('cm')}""",
         [contract_id] + params,
     ).fetchall()
 

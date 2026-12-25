@@ -79,7 +79,7 @@ for path, text in contents.items():
         continue
     for match in call_re.finditer(text):
         args_text = match.group(1)
-        literals = re.findall(r"[\"']([A-Za-z0-9_]+)[\"']", args_text)
+        literals = re.findall(r"[\"']([A-Za-z0-9_:]+)[\"']", args_text)
         if not literals:
             dynamic_calls.append(os.path.relpath(path, ROOT))
         literal_keys.update(literals)

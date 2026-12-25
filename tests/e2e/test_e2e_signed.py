@@ -15,10 +15,12 @@ import sys  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # noqa: E402
 
 from app import create_app  # noqa: E402
+from _legacy_roles import seed_legacy_roles  # noqa: E402
 from app.utils import hash_password  # noqa: E402
 
 app = create_app()
 app.config["TESTING"] = True
+seed_legacy_roles(app)
 client = app.test_client()
 
 PASS, FAIL = [], []

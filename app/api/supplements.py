@@ -170,7 +170,7 @@ def list_supplements(contract_id):
 # Create / update / delete
 # ---------------------------------------------------------------------------
 @api_bp.post("/contracts/<int:contract_id>/supplements")
-@api_permission_required("supplement_manage")
+@api_permission_required("supplement:manage")
 def create_supplement(contract_id):
     contract, error = load_contract(contract_id)
     if error:
@@ -209,7 +209,7 @@ def create_supplement(contract_id):
 
 
 @api_bp.put("/supplements/<int:supplement_id>")
-@api_permission_required("supplement_manage")
+@api_permission_required("supplement:manage")
 def update_supplement(supplement_id):
     db = get_db()
     row = db.execute(
@@ -252,7 +252,7 @@ def update_supplement(supplement_id):
 
 
 @api_bp.delete("/supplements/<int:supplement_id>")
-@api_permission_required("supplement_manage")
+@api_permission_required("supplement:manage")
 def delete_supplement(supplement_id):
     db = get_db()
     row = db.execute(
@@ -281,7 +281,7 @@ def delete_supplement(supplement_id):
 # Apply changes back to the master contract (idempotent)
 # ---------------------------------------------------------------------------
 @api_bp.post("/supplements/<int:supplement_id>/apply")
-@api_permission_required("supplement_manage")
+@api_permission_required("supplement:manage")
 def apply_supplement(supplement_id):
     db = get_db()
     row = db.execute(
@@ -346,7 +346,7 @@ def apply_supplement(supplement_id):
 # Attachment (sealed scan) — reuses contract_file storage
 # ---------------------------------------------------------------------------
 @api_bp.post("/contracts/<int:contract_id>/supplements/<int:supplement_id>/attachment")
-@api_permission_required("supplement_manage")
+@api_permission_required("supplement:manage")
 def upload_supplement_attachment(contract_id, supplement_id):
     contract, error = load_contract(contract_id)
     if error:

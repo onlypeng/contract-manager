@@ -4,39 +4,13 @@ Each flow is keyed by contract type. Nodes are stored in order and describe
 HOW an approver is resolved (by role, or by a department manager), not a fixed
 username — so adding users or changing a manager never requires editing a flow.
 """
+
 import json
 
-from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
-
-from .db import get_db
-from .dictionaries import dict_options
-from .permissions import login_required, role_required
-from .utils import log_action, now_str
 
 
-ROLES = ("admin", "legal", "business", "approver", "viewer")
-ROLE_LABELS = {
-    "admin": "管理员", "legal": "法务", "business": "业务发起人",
-    "approver": "审批人", "viewer": "只读",
-}
+
 APPROVER_TYPES = ("role", "department_manager")
-
-
-def _editor_context(db, flow=None, nodes=None):
-    # sqlite3.Row has no .get(); templates use dict-style access with defaults.
-    if flow is not None and not isinstance(flow, dict):
-        flow = dict(flow)
-    return {
-        "departments": db.execute(
-            "SELECT id, name FROM department WHERE is_active = 1 "
-            "ORDER BY sort_order, name"
-        ).fetchall(),
-        "roles": ROLES,
-        "role_labels": ROLE_LABELS,
-        "type_options": dict_options(db, "contract_type"),
-        "flow": flow,
-        "nodes": nodes or [],
-    }
 
 
 def _parse_nodes(db, raw):
@@ -68,7 +42,9 @@ def _parse_nodes(db, raw):
             errors.append(f"第 {index} 个节点的审批人来源无效，应为按角色或按部门负责人。")
             continue
         elif approver_type == "role":
-            if role not in ROLES:
+            from .roles import role_row
+            role_info = role_row(db, role) if role else None
+            if role_info is None or not role_info["is_active"]:
                 errors.append(f"第 {index} 个节点请选择有效的角色。")
         elif approver_type == "department_manager":
             if department_id and not db.execute(

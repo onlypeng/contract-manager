@@ -10,7 +10,6 @@ from flask import (
 
 from .db import get_db
 from .dictionaries import active_dict_values, dict_options
-from .permissions import current_user, role_required
 from .utils import log_action, now_str, safe_upload_path
 
 

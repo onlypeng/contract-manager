@@ -9,6 +9,14 @@ import {
 } from "../pricing";
 import { filterMasterItems } from "../masterFilter";
 import { isNonNegativeAmount, firstFieldError } from "../validators";
+import ContractOwnership from "../components/ContractOwnership.vue";
+import StagedUpload from "../components/StagedUpload.vue";
+import { defaultDepartmentOwnership } from "../ownership";
+import { useUploadRules } from "../uploadRules";
+import {
+  createFeeItem, normalizeFeeItems, serializeFeeItems,
+  validateFeeItems, isMarketFeeRow,
+} from "../feeItems";
 
 const props = defineProps({
   renew: { type: Boolean, default: false },
@@ -16,8 +24,7 @@ const props = defineProps({
 const router = useRouter();
 const route = useRoute();
 const formRef = ref();
-const saving = ref(false);
-const uploadPercent = ref(0);   // 扫描件/附件上传进度 0..100
+const saving = ref(false);      // 仅表示表单提交状态，与文件上传进度解耦
 const loading = ref(false);
 const renewFromId = computed(() => (props.renew && route.params.id ? Number(route.params.id) : null));
 
@@ -37,33 +44,12 @@ const feeBasisOptions = computed(() => {
         { value: "market", label: "交易时市场行情价" },
       ];
 });
-function isMarketFeeRow(row) {
-  return (row?.pricing_basis || "fixed") === "market";
-}
 const tagOptions = computed(() => meta.value.tags || []);
-const attachmentRules = computed(() => ({
-  extensions: ["pdf", "jpg", "jpeg", "png"],
-  max_count: 20,
-  max_size_mb: 20,
-  accept: ".pdf,.jpg,.jpeg,.png",
-  ...(meta.value.attachment_rules || {}),
-}));
-const attachmentExtText = computed(() =>
-  (attachmentRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
-);
-const sealedRules = computed(() => ({
-  extensions: ["pdf", "jpg", "jpeg", "png"],
-  accept: ".pdf,.jpg,.jpeg,.png",
-  ...(meta.value.sealed_scan_rules || {}),
-}));
-const sealedExtText = computed(() =>
-  (sealedRules.value.extensions || []).map((ext) => ext.toUpperCase()).join(" / ")
-);
+const { attachmentRules, sealedRules, attachmentExtText, sealedExtText } = useUploadRules();
 // Tags follow the selected contract group; ungrouped tags remain universal.
 const tagGroups = computed(() => tagGroupOptions(tagOptions.value, form.group_name));
 const groups = computed(() => (meta.value.groups || []).filter((g) => g.is_active));
 const counterparties = computed(() => meta.value.counterparties || []);
-const departments = computed(() => meta.value.departments || []);
 
 // Pick group/tags first so the counterparty list is already narrowed down.
 const strictGroupFilter = ref(false);
@@ -92,10 +78,12 @@ const form = reactive({
   signed_date: "",
   end_date: "",
   department: session.user?.department || "",
+  department_id: "",
   group_name: "",
   signer: "",
   remark: "",
   tags: [],
+  managers: [],
 });
 
 // 处理费明细（按量计费/付款+按量模式）
@@ -110,28 +98,14 @@ const feeItemOptions = computed(() =>
   pickFeeItemOptions(tagOptions.value, form.tags, feeItems)
 );
 function addFeeItem() {
-  feeItems.push({
-    item_name: "",
-    pricing_basis: "fixed",
-    unit_price: "",
-    price_unit: "",
-    price_note: "",
-  });
+  feeItems.push(createFeeItem());
 }
 function removeFeeItem(index) {
   feeItems.splice(index, 1);
 }
 function loadFeeItems(items) {
   feeItems.splice(0, feeItems.length);
-  (items || []).forEach((row) => {
-    feeItems.push({
-      item_name: row.item_name || "",
-      pricing_basis: row.pricing_basis || "fixed",
-      unit_price: row.unit_price ?? "",
-      price_unit: row.price_unit || "",
-      price_note: row.price_note || "",
-    });
-  });
+  normalizeFeeItems(items).forEach((row) => feeItems.push(row));
 }
 
 watch(() => form.group_name, (next) => {
@@ -171,7 +145,8 @@ async function loadRenewalSource() {
       start_date: newStart,
       signed_date: fmtIso(new Date()),
       end_date: newEnd,
-      department: source.department || "",
+      ...defaultDepartmentOwnership(source.department, source.department_id),
+      managers: [],
       group_name: source.group_name || "",
       signer: source.signer || "",
       remark: source.remark || "",
@@ -186,11 +161,15 @@ async function loadRenewalSource() {
 }
 onMounted(() => {
   form.pricing_type = pricingTypes.value.find((p) => p.is_default)?.value || "fixed_total";
+  if (!props.renew) {
+    Object.assign(form, defaultDepartmentOwnership(form.department, form.department_id));
+  }
   if (props.renew && renewFromId.value) loadRenewalSource();
 });
 
-const scanFiles = ref([]);
-const attachmentFiles = ref([]);
+// 文件选择后由 StagedUpload 独立上传，表单只保存上传返回的 token。
+const stagedSealed = ref([]);
+const stagedAttachment = ref([]);
 
 const rules = {
   title: [{ required: true, message: "请填写合同标题", trigger: "blur" }],
@@ -199,26 +178,6 @@ const rules = {
   signed_date: [{ required: true, message: "请选择签订日期", trigger: "change" }],
   end_date: [{ required: true, message: "请选择到期日期", trigger: "change" }],
 };
-
-function onScanChange(_file, fileList) {
-  scanFiles.value = fileList.map((item) => item.raw).filter(Boolean);
-}
-
-function onScanRemove(_file, fileList) {
-  scanFiles.value = fileList.map((item) => item.raw).filter(Boolean);
-}
-
-function onScanExceed() {
-  ElMessage.warning("扫描件最多上传 9 个文件，请合并或分批上传。");
-}
-
-function onAttachmentChange(_file, fileList) {
-  attachmentFiles.value = (fileList || []).map((item) => item.raw).filter(Boolean);
-}
-
-function onAttachmentExceed() {
-  ElMessage.warning(`其他附件最多上传 ${attachmentRules.value.max_count} 个文件，请分批上传（可在数据字典调整上限）。`);
-}
 
 async function submit() {
   const fieldError = firstFieldError(form, {
@@ -237,62 +196,27 @@ async function submit() {
     return;
   }
   if (feeItemsEnabled.value) {
-    if (!feeItems.length) {
-      ElMessage.warning("请至少填写一项处理费用。");
-      return;
-    }
-    for (let i = 0; i < feeItems.length; i += 1) {
-      const row = feeItems[i];
-      if (!String(row.item_name || "").trim()) {
-        ElMessage.warning(`处理费用第 ${i + 1} 项请选择处理项目。`);
-        return;
-      }
-      if (!isMarketFeeRow(row) && !isNonNegativeAmount(row.unit_price)) {
-        ElMessage.warning(`处理费用第 ${i + 1} 项的单价必须是数字（可为 0，最多两位小数）。`);
-        return;
-      }
-    }
+    const feeError = validateFeeItems(feeItems);
+    if (feeError) { ElMessage.warning(feeError); return; }
   }
   try {
     await formRef.value.validate();
   } catch (error) {
     return;
   }
-  if (!scanFiles.value.length) {
+  if (!stagedSealed.value.length) {
     ElMessage.error("请上传已签署的合同扫描件或照片（双方签字盖章）。");
     return;
   }
   saving.value = true;
-  uploadPercent.value = 0;
   try {
-    const payload = new FormData();
-    Object.entries(form).forEach(([key, value]) => {
-      if (Array.isArray(value)) {
-        value.forEach((item) => payload.append(key, item));
-      } else if (value !== "" && value !== null) {
-        payload.append(key, value);
-      }
-    });
-    scanFiles.value.forEach((file) => payload.append("sealed_scan", file));
-    attachmentFiles.value.forEach((file) => payload.append("attachment", file));
-    if (renewFromId.value) payload.append("renewed_from_id", renewFromId.value);
-    if (feeItemsEnabled.value) {
-      payload.append(
-        "fee_items",
-        JSON.stringify(
-          feeItems.map((row) => ({
-            item_name: row.item_name,
-            pricing_basis: row.pricing_basis || "fixed",
-            unit_price: row.unit_price,
-            price_unit: row.price_unit || "",
-            price_note: row.price_note || "",
-          }))
-        )
-      );
-    }
-    const response = await api.uploadWithProgress(
-      "/contracts/signed", payload, (p) => { uploadPercent.value = p; }
-    );
+    const payload = {
+      ...form,
+      upload_tokens: [...stagedSealed.value, ...stagedAttachment.value],
+      fee_items: feeItemsEnabled.value ? serializeFeeItems(feeItems) : [],
+    };
+    if (renewFromId.value) payload.renewed_from_id = renewFromId.value;
+    const response = await api.post("/contracts/signed", payload);
     const warnings = response.data.warnings || [];
     ElMessage.success(response.message || "已签订合同已录入。");
     warnings.forEach((item) => ElMessage.warning(item));
@@ -301,19 +225,27 @@ async function submit() {
     ElMessage.error(error.errors?.join("；") || error.message);
   } finally {
     saving.value = false;
-    uploadPercent.value = 0;
   }
 }
 </script>
 
 <template>
   <div>
+    <div class="page-heading">
+      <div class="page-heading-main">
+        <div class="page-heading-title">{{ props.renew ? "已签合同续期录入" : "录入已签合同" }}</div>
+        <div class="page-heading-sub">按分区顺序填写，扫描件选择后立即独立上传，保存时仅提交表单</div>
+      </div>
+      <div class="page-actions">
+        <el-button @click="router.back()"><el-icon><Back /></el-icon>返回</el-button>
+      </div>
+    </div>
     <div class="inline-note">功能区别说明 <HintTip content="与「外部合同登记」的区别：外部登记用于对方先盖章、需我方内部审批后才生效的合同；本功能用于双方均已签署完成、仅需补录归档管理的合同。" /></div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
       <div class="panel mb filter-start">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Collection /></el-icon>01 · 分组与标签（先选，相对方自动过滤）</span>
+          <span class="panel-title"><span class="section-index">01</span><el-icon><Collection /></el-icon>分组与标签（先选，相对方自动过滤）</span>
           <span class="tool-hint">分组/标签也可在「分组维护」与「标签管理」中维护</span>
         </div>
         <div class="panel-body">
@@ -371,7 +303,7 @@ async function submit() {
 
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Document /></el-icon>02 · 基本信息</span>
+          <span class="panel-title"><span class="section-index">02</span><el-icon><Document /></el-icon>基本信息与计价</span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
@@ -511,7 +443,7 @@ async function submit() {
 
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Calendar /></el-icon>03 · 签署日期与归类</span>
+          <span class="panel-title"><span class="section-index">03</span><el-icon><Calendar /></el-icon>签署日期与合同归属</span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
@@ -549,16 +481,16 @@ async function submit() {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :md="8">
-              <el-form-item label="所属部门">
-                <el-select v-model="form.department" filterable allow-create clearable placeholder="选择或输入部门" style="width: 100%">
-                  <el-option v-for="d in departments" :key="d.id" :label="d.label" :value="d.name" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :xs="24" :sm="12" :md="8">
               <el-form-item label="签署人">
                 <el-input v-model="form.signer" :placeholder="session.user?.display_name || '默认当前用户'" />
               </el-form-item>
+            </el-col>
+            <el-col :span="24">
+              <ContractOwnership
+                v-model:department-id="form.department_id"
+                v-model:department="form.department"
+                v-model:managers="form.managers"
+              />
             </el-col>
             <el-col :span="24">
               <el-form-item label="备注">
@@ -571,56 +503,39 @@ async function submit() {
 
       <div class="panel mb">
         <div class="panel-head">
-          <span class="panel-title"><el-icon><Paperclip /></el-icon>04 · 已签署合同扫描件</span>
+          <span class="panel-title"><span class="section-index">04</span><el-icon><Paperclip /></el-icon>已签署合同扫描件与附件</span>
         </div>
         <div class="panel-body">
           <el-row :gutter="16">
             <el-col :xs="24" :md="14">
               <el-form-item label="已签署合同扫描件 / 照片（必填，可多页）">
-                <el-upload
-                  :auto-upload="false"
-                  multiple
+                <StagedUpload
+                  v-model="stagedSealed"
+                  category="sealed_scan"
+                  :rules="sealedRules"
                   :limit="9"
-                  :accept="sealedRules.accept"
-                  :on-change="onScanChange"
-                  :on-remove="onScanRemove"
-                  :on-exceed="onScanExceed"
-                >
-                  <el-button><el-icon><Upload /></el-icon>选择扫描件或照片</el-button>
-                  <template #tip>
-                    <div class="tool-hint">
-                      支持 {{ sealedExtText }}，可一次选择多张（最多 9 个）；第 1 个为主合同，其余按顺序记为「第 N 页」。格式可在数据字典「合同文件上传类型」调整。
-                    </div>
-                  </template>
-                </el-upload>
+                  label="选择扫描件或照片"
+                  button-icon="Upload"
+                  hint="可一次选择多张（最多 9 个）；第 1 个为主合同，其余按顺序记为「第 N 页」。格式可在数据字典「合同文件上传类型」调整。"
+                />
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="10">
               <el-form-item label="其他附件">
-                <el-upload
-                  :auto-upload="false"
-                  multiple
-                  :limit="attachmentRules.max_count"
-                  :accept="attachmentRules.accept"
-                  :on-change="onAttachmentChange"
-                  :on-remove="onAttachmentChange"
-                  :on-exceed="onAttachmentExceed"
-                >
-                  <el-button><el-icon><FolderOpened /></el-icon>选择附件</el-button>
-                  <template #tip>
-                    <div class="tool-hint">支持 {{ attachmentExtText }}；单文件 ≤ {{ attachmentRules.max_size_mb }}MB，最多 {{ attachmentRules.max_count }} 个；每个附件独立保存。</div>
-                  </template>
-                </el-upload>
+                <StagedUpload
+                  v-model="stagedAttachment"
+                  category="attachment"
+                  :rules="attachmentRules"
+                  label="选择附件"
+                  button-icon="FolderOpened"
+                  :hint="`支持 ${attachmentExtText}`"
+                />
               </el-form-item>
             </el-col>
           </el-row>
         </div>
       </div>
 
-      <div v-if="saving && uploadPercent > 0" class="form-upload-progress">
-        <span>扫描件上传中 {{ uploadPercent }}%</span>
-        <el-progress :percentage="uploadPercent" :stroke-width="14" :text-inside="true" style="flex: 1" />
-      </div>
       <div class="form-actions">
         <el-button type="primary" :loading="saving" @click="submit">
           <el-icon><Check /></el-icon>保存并查看
@@ -632,18 +547,6 @@ async function submit() {
 </template>
 
 <style scoped>
-.mb { margin-bottom: 14px; }
-.form-actions { display: flex; gap: 10px; padding: 4px 0 24px; }
-.form-upload-progress { display: flex; align-items: center; gap: 12px; padding: 4px 0 12px; font-size: 12px; color: var(--app-muted); }
-.filter-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-height: 32px;
-  padding-top: 28px;
-}
-.filter-hint { line-height: 1.5; }
 .fee-items {
   border: 1px solid var(--app-border);
   border-radius: 8px;

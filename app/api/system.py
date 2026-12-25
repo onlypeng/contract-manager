@@ -18,7 +18,7 @@ from ._helpers import (
 
 
 @api_bp.get("/system/upgrade")
-@api_permission_required("system_upgrade")
+@api_permission_required("system:upgrade")
 def get_upgrade_status():
     return ok(status_payload())
 
@@ -28,7 +28,7 @@ def _truthy(value):
 
 
 @api_bp.get("/system/upgrade/check")
-@api_permission_required("system_upgrade")
+@api_permission_required("system:upgrade")
 def check_upgrade():
     try:
         result = check_for_update()
@@ -38,7 +38,7 @@ def check_upgrade():
 
 
 @api_bp.put("/system/upgrade/settings")
-@api_permission_required("system_upgrade")
+@api_permission_required("system:upgrade")
 def update_upgrade_settings():
     payload = request.get_json(silent=True) or request.form or {}
     try:
@@ -59,13 +59,13 @@ def update_upgrade_settings():
 
 
 @api_bp.get("/system/upgrade/progress")
-@api_permission_required("system_upgrade")
+@api_permission_required("system:upgrade")
 def upgrade_progress():
     return ok({"job": latest_job()})
 
 
 @api_bp.post("/system/upgrade/auto")
-@api_permission_required("system_upgrade")
+@api_permission_required("system:upgrade")
 def auto_upgrade():
     user = resolve_user()
     payload = request.get_json(silent=True) or request.form or {}
@@ -82,7 +82,7 @@ def auto_upgrade():
 
 
 @api_bp.post("/system/upgrade")
-@api_permission_required("system_upgrade")
+@api_permission_required("system:upgrade")
 def upload_upgrade():
     user = resolve_user()
     upload = request.files.get("package")
@@ -100,7 +100,7 @@ def upload_upgrade():
 
 
 @api_bp.post("/system/upgrade/restore")
-@api_permission_required("system_upgrade")
+@api_permission_required("system:upgrade")
 def restore_upgrade():
     user = resolve_user()
     payload = request.get_json(silent=True) or request.form or {}
