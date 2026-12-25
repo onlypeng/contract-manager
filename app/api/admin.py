@@ -32,6 +32,7 @@ from ..permission_catalog import (
     rule_validation_errors, serialize_rules, user_permission_context,
     user_permission_keys,
 )
+from ..permissions import contract_capability_ceiling
 from ..roles import (
     role_options, role_row, roles_for_user,
 )
@@ -449,6 +450,7 @@ def user_permissions(user_id):
     if user is None:
         return fail("用户不存在。", 404)
     explanation = explain_user_permissions(db, user)
+    ceiling = contract_capability_ceiling(db, user)
     return ok({
         "user": {
             "id": user["id"],
@@ -459,6 +461,11 @@ def user_permissions(user_id):
             "department": user["department"],
         },
         **explanation,
+        "contract_capability_ceiling": ceiling,
+        "contract_capability_note": (
+            "合同内可授予的能力上限等于本人对该合同的实际能力；"
+            "单合同 ACL 例外与数据范围按具体合同覆盖角色级上限。"
+        ),
     })
 
 

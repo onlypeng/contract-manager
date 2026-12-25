@@ -204,9 +204,18 @@ def notify_approval_completed(app, contract, instance_id, recipients, message=""
     }
 
 
+# A notification that points to a soft-deleted (or missing) contract is stale
+# and must never surface in the inbox or in the unread badge.
+VALID_CONTRACT_NOTICE = (
+    "(n.contract_id IS NULL OR EXISTS ("
+    "SELECT 1 FROM contract c WHERE c.id = n.contract_id AND c.deleted_at IS NULL))"
+)
+
+
 def notify_count(db, user_id):
     return db.execute(
-        "SELECT COUNT(*) AS c FROM notification WHERE user_id = ? AND is_read = 0",
+        f"SELECT COUNT(*) AS c FROM notification n "
+        f"WHERE n.user_id = ? AND n.is_read = 0 AND {VALID_CONTRACT_NOTICE}",
         (user_id,),
     ).fetchone()["c"]
 
@@ -214,8 +223,9 @@ def notify_count(db, user_id):
 def todo_unread_count(db, user_id):
     """Number of unread 'awaiting my approval' reminders for a user."""
     return db.execute(
-        "SELECT COUNT(*) AS c FROM notification "
-        "WHERE user_id = ? AND is_read = 0 AND notify_type = 'approval_todo'",
+        f"SELECT COUNT(*) AS c FROM notification n "
+        f"WHERE n.user_id = ? AND n.is_read = 0 AND n.notify_type = 'approval_todo' "
+        f"AND {VALID_CONTRACT_NOTICE}",
         (user_id,),
     ).fetchone()["c"]
 
@@ -316,16 +326,73 @@ def sync_todo_notifications(db, instance_id):
     return {"cleared": cleared, "created": created}
 
 
+def cancel_contract_approvals(db, contract_id):
+    """Cancel pending approval instances/nodes for a contract leaving lifecycle.
+
+    Without this, deleted or terminated contracts keep showing ghost todos in
+    the approval inbox and on the workbench.
+    """
+    now = now_str()
+    pending = db.execute(
+        "SELECT id FROM approval_instance WHERE contract_id = ? AND status = 'pending'",
+        (contract_id,),
+    ).fetchall()
+    if not pending:
+        return 0
+    ids = [row["id"] for row in pending]
+    placeholders = ",".join("?" for _ in ids)
+    db.execute(
+        f"UPDATE approval_instance SET status = 'cancelled', finished_at = ? "
+        f"WHERE id IN ({placeholders})",
+        [now] + ids,
+    )
+    db.execute(
+        f"""UPDATE approval_node
+               SET result = 'skipped',
+                   comment = CASE WHEN comment IS NULL OR comment = ''
+                                  THEN '合同已终止或删除，审批自动取消'
+                                  ELSE comment END,
+                   acted_at = ?
+             WHERE instance_id IN ({placeholders}) AND result = 'pending'""",
+        [now] + ids,
+    )
+    return len(ids)
+
+
 def clear_todos_for_contract(db, contract_id):
-    """Mark every unread todo for a contract as read.
+    """Mark every unread todo for a contract as read and cancel pending flows.
 
     Used when a contract leaves the approval lifecycle mid-flow (e.g. it is
     terminated while still approving) so stale reminders never linger.
     """
+    cancel_contract_approvals(db, contract_id)
     cursor = db.execute(
         "UPDATE notification SET is_read = 1, read_at = ? "
         "WHERE contract_id = ? AND notify_type = 'approval_todo' AND is_read = 0",
         (now_str(), contract_id),
+    )
+    db.commit()
+    return cursor.rowcount
+
+
+def purge_notifications_for_contract(db, contract_id):
+    """Remove every notification tied to a deleted contract (todo + completed)."""
+    cursor = db.execute(
+        "DELETE FROM notification WHERE contract_id = ?", (contract_id,)
+    )
+    db.commit()
+    return cursor.rowcount
+
+
+def purge_invalid_notifications(db):
+    """Remove historical notifications pointing at missing or deleted contracts."""
+    cursor = db.execute(
+        """DELETE FROM notification
+            WHERE contract_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM contract c
+                   WHERE c.id = notification.contract_id
+                     AND c.deleted_at IS NULL)"""
     )
     db.commit()
     return cursor.rowcount

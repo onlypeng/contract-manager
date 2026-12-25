@@ -133,6 +133,7 @@ def dashboard():
               AND n.result = 'pending'
               AND i.status = 'pending'
               AND n.node_order = i.current_node_order
+              AND c.deleted_at IS NULL
             ORDER BY n.created_at LIMIT 12""",
         (user["id"],),
     ).fetchall()

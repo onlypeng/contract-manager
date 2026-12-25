@@ -66,6 +66,7 @@ def list_approvals():
               AND n.result = 'pending'
               AND i.status = 'pending'
               AND n.node_order = i.current_node_order
+              AND c.deleted_at IS NULL
             ORDER BY n.created_at, n.id""",
         (user["id"],),
     ).fetchall()
@@ -90,6 +91,7 @@ def list_approvals():
              JOIN approval_instance i ON n.instance_id = i.id
              JOIN contract c ON i.contract_id = c.id
             WHERE n.approver_id = ? AND n.result != 'pending'
+              AND c.deleted_at IS NULL
             ORDER BY n.acted_at DESC, n.id DESC LIMIT 100""",
         (user["id"],),
     ).fetchall()

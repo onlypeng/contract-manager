@@ -14,6 +14,7 @@ from .org_hierarchy import department_ancestor_ids, department_descendant_ids
 from .permission_catalog import (
     has_permission, user_permission_context, user_permission_keys,
 )
+from .permissions import contract_capability_ceiling, contract_manager_flags
 from .utils import now_str
 
 FLAG_LABELS = (
@@ -61,28 +62,24 @@ def actor_flag_ceiling(db, user, contract=None, owner_id=None,
                        assume_owner=False):
     """Local capabilities ``user`` may hand out on a contract.
 
-    Contract-local capabilities are authoritative: an owner, super-admin or
-    ``contract:manage_all`` holder owns all four abilities on that contract, so
-    the ceiling matches those abilities.  Other actors are bounded by their
-    role keys.  ``assume_owner`` is used by the create page (the caller will
-    become the owner of the new contract).
+    Derived from :func:`~.permissions.contract_manager_flags` — the single
+    authority for detail APIs and write endpoints — so the grantable ceiling
+    always equals the actor's own capabilities on that contract (including
+    explicit ACL exceptions and org data scope). ``assume_owner`` is used by
+    the create page where the caller will become the contract owner.
     """
-    keys = user_permission_keys(db, user)
+    if user is None:
+        return {"view": False, "edit": False, "files": False, "delete": False}
     owner_like = (
         assume_owner
         or is_admin(user)
         or (owner_id is not None and owner_id == user["id"])
-        or (contract is not None and contract["owner_id"] == user["id"])
     )
     if owner_like:
         return {"view": True, "edit": True, "files": True, "delete": True}
-    oversight = "contract:manage_all" in keys
-    return {
-        "view": True,
-        "edit": oversight or "contract:update" in keys,
-        "files": oversight or "contract_file:manage" in keys,
-        "delete": "contract:delete" in keys,
-    }
+    if contract is not None:
+        return contract_manager_flags(user, contract, db)
+    return contract_capability_ceiling(db, user)
 
 
 def actor_assign_context(db, user):

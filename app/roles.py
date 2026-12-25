@@ -28,7 +28,7 @@ BUILTIN_ROLE_CODES = tuple(BUILTIN_ROLE_META)
 
 BUILTIN_ROLE_DEFAULTS = {
     "system_admin": [
-        "dashboard:read", "notification:read",
+        "dashboard:read", "notification:read", "notification:manage",
         "user:read", "user:manage", "role:read", "role:manage",
         "department:read", "department:manage",
         "position:read", "position:manage",

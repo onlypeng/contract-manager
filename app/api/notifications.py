@@ -1,6 +1,12 @@
 """Personal notification inbox."""
 from ..db import get_db
-from ..notifications import notify_count, todo_unread_count
+from ..notifications import (
+    VALID_CONTRACT_NOTICE,
+    notify_count,
+    purge_invalid_notifications,
+    todo_unread_count,
+)
+from ..permission_catalog import has_permission
 from ..utils import now_str
 from ._helpers import (
     api_bp, api_permission_required, arg, arg_int, as_list, fail, ok,
@@ -18,7 +24,7 @@ def list_notifications():
     user = resolve_user()
     unread_only = arg_int("unread", 0) == 1
     notify_type = arg("type")
-    clauses = ["n.user_id = ?"]
+    clauses = ["n.user_id = ?", VALID_CONTRACT_NOTICE]
     params = [user["id"]]
     if unread_only:
         clauses.append("n.is_read = 0")
@@ -90,3 +96,28 @@ def mark_all_read():
     db.commit()
     return ok({"updated": cursor.rowcount},
               message=f"已将 {cursor.rowcount} 条通知标记为已读。")
+
+
+@api_bp.delete("/notifications/<int:notification_id>")
+@api_permission_required("notification:read")
+def delete_notification(notification_id):
+    db = get_db()
+    user = resolve_user()
+    row = db.execute(
+        "SELECT id, user_id FROM notification WHERE id = ?", (notification_id,)
+    ).fetchone()
+    if row is None:
+        return fail("通知不存在。", 404)
+    if row["user_id"] != user["id"] and not has_permission(db, user, "notification:manage"):
+        return fail("无权删除该通知。", 403)
+    db.execute("DELETE FROM notification WHERE id = ?", (notification_id,))
+    db.commit()
+    return ok({"id": notification_id}, message="通知已删除。")
+
+
+@api_bp.delete("/notifications/invalid")
+@api_permission_required("notification:manage")
+def delete_invalid_notifications():
+    """Clean up historical notifications pointing at deleted/missing contracts."""
+    deleted = purge_invalid_notifications(get_db())
+    return ok({"deleted": deleted}, message=f"已清理 {deleted} 条失效通知。")

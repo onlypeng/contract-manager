@@ -303,11 +303,14 @@ def _seed_builtin_roles(conn, now):
         ).fetchone()
         if row is None:
             continue
-        stored = json.dumps(list(keys), ensure_ascii=False)
-        if not _raw_list(row["permissions"]):
+        existing = _raw_list(row["permissions"])
+        # Built-in baselines grow with new catalog keys; append missing ones
+        # without removing any extra permissions configured by administrators.
+        merged = list(dict.fromkeys(list(existing) + list(keys)))
+        if merged != existing:
             conn.execute(
                 "UPDATE role_permission SET permissions = ?, updated_at = ? WHERE role = ?",
-                (stored, now, code),
+                (json.dumps(merged, ensure_ascii=False), now, code),
             )
 
 

@@ -18,7 +18,13 @@ from ..groups import active_group_names, group_choices
 from ..system_config import contract_count_limit_error
 from ..tags import tag_options
 from ..templates import read_required_fields
-from ..notifications import clear_todos_for_contract, read_recipient_selection, resolve_recipient_ids
+from ..notifications import (
+    cancel_contract_approvals,
+    clear_todos_for_contract,
+    purge_notifications_for_contract,
+    read_recipient_selection,
+    resolve_recipient_ids,
+)
 from ..permission_catalog import CONTRACT_READ_PERMS, has_permission, user_permission_keys
 from ..permissions import can_delete_contract, can_grant_managers, can_operate_contract, can_view_contract, contract_capabilities, visible_contract_where
 from ..authz import (
@@ -1680,8 +1686,10 @@ def delete_contract(contract_id):
         "UPDATE contract SET deleted_at = ?, updated_at = ? WHERE id = ?",
         (now, now, contract_id),
     )
-    # Drop any pending approval todos / notifications so they don't linger.
-    clear_todos_for_contract(db, contract_id)
+    # Cancel pending approvals and drop all notifications tied to this contract
+    # (both todo and approval_completed) so no ghost reminders survive deletion.
+    cancel_contract_approvals(db, contract_id)
+    purge_notifications_for_contract(db, contract_id)
     db.commit()
     log_action(
         "contract", "delete", object_id=contract_id, contract_id=contract_id,
@@ -2234,7 +2242,8 @@ def bulk_operate_contracts():
                 "UPDATE contract SET deleted_at = ?, updated_at = ? WHERE id = ?",
                 (now, now, contract_id),
             )
-            clear_todos_for_contract(db, contract_id)
+            cancel_contract_approvals(db, contract_id)
+            purge_notifications_for_contract(db, contract_id)
             log_action(
                 "contract", "delete", object_id=contract_id,
                 contract_id=contract_id,

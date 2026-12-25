@@ -47,10 +47,10 @@ def login_required(view):
     return wrapped
 
 
-def _explicit_grant_rows(user, contract):
+def _explicit_grant_rows(user, contract, db=None):
     if user is None or contract is None:
         return []
-    return matching_manager_grants(get_db(), user, contract["id"])
+    return matching_manager_grants(db or get_db(), user, contract["id"])
 
 
 def _explicit_manager_flags(user, contract):
@@ -60,18 +60,18 @@ def _explicit_manager_flags(user, contract):
     return flatten_grant_flags(_explicit_grant_rows(user, contract))
 
 
-def _has_oversight(user):
+def _has_oversight(user, db=None):
     """Whether the user holds the cross-owner contract management key."""
     if user is None:
         return False
-    return has_permission(get_db(), user, "contract:manage_all")
+    return has_permission(db or get_db(), user, "contract:manage_all")
 
 
-def _in_org_scope(user, contract):
+def _in_org_scope(user, contract, db=None):
     """Whether the contract belongs to the user's org data-scope ledger."""
     if user is None or contract is None:
         return False
-    db = get_db()
+    db = db or get_db()
     scope = user_permission_context(db, user).data_scope
     if scope == "all":
         return True
@@ -88,17 +88,22 @@ def _in_org_scope(user, contract):
     return bool(name and name in names)
 
 
-def contract_manager_flags(user, contract):
-    """Effective local capabilities of ``user`` on one contract.
+def contract_manager_flags(user, contract, db=None):
+    """Single source of truth for local capabilities of ``user`` on one contract.
 
     Decision order (v2 model):
 
-    1. super-admin, contract owner or ``contract:manage_all`` holder → all four
-       local capabilities;
-    2. an explicit contract ACL grant matching the user → union of its flags
+    1. super-admin or contract owner → all four local capabilities;
+    2. ``contract:manage_all`` holder → view/edit/files on any visible contract;
+       delete requires either ``contract:delete`` or an explicit delete ACL
+       grant on that contract (the resource exception wins over the role key);
+    3. an explicit contract ACL grant matching the user → union of its flags
        (the explicit share is authoritative for that contract);
-    3. otherwise the role path: role functional keys apply to contracts inside
+    4. otherwise the role path: role functional keys apply to contracts inside
        the user's org data scope (containment / approval visibility is read-only).
+
+    ``actor_flag_ceiling`` derives grantable capabilities from this function so
+    "what I can do" and "what I can hand out" can never diverge.
     """
     flags = {"view": False, "edit": False, "files": False, "delete": False}
     if user is None or contract is None:
@@ -109,30 +114,49 @@ def contract_manager_flags(user, contract):
     if is_admin(user) or contract["owner_id"] == user["id"]:
         flags.update(view=True, edit=True, files=True, delete=True)
         return flags
-    rows = _explicit_grant_rows(user, contract)
-    if _has_oversight(user):
-        # Cross-owner managers may handle any visible contract, but delete
-        # stays gated by the explicit delete key or an explicit delete grant.
+    db = db or get_db()
+    rows = _explicit_grant_rows(user, contract, db)
+    if _has_oversight(user, db):
         flags.update(view=True, edit=True, files=True)
         if rows:
             flags["delete"] = bool(flatten_grant_flags(rows)["delete"])
         else:
-            flags["delete"] = has_permission(get_db(), user, "contract:delete")
+            flags["delete"] = has_permission(db, user, "contract:delete")
         return flags
     if rows:
         return flatten_grant_flags(rows)
     if not can_view_contract(user, contract):
         return flags
     flags["view"] = True
-    if not _in_org_scope(user, contract):
+    if not _in_org_scope(user, contract, db):
         return flags
-    db = get_db()
     flags.update(
         edit=has_permission(db, user, "contract:update"),
         files=has_permission(db, user, "contract_file:manage"),
         delete=has_permission(db, user, "contract:delete"),
     )
     return flags
+
+
+def contract_capability_ceiling(db, user):
+    """Role-level contract capability ceiling when no concrete contract exists.
+
+    Used by permission diagnostics and preview options before a contract is
+    created. Once a contract is known, ``contract_manager_flags`` is the only
+    authority (it also accounts for ownership, ACL exceptions and data scope).
+    """
+    if user is None:
+        return {"view": False, "edit": False, "files": False, "delete": False}
+    if is_admin(user):
+        return {"view": True, "edit": True, "files": True, "delete": True}
+    keys = user_permission_keys(db, user)
+    oversight = "contract:manage_all" in keys
+    return {
+        "view": True,
+        "edit": oversight or "contract:update" in keys,
+        "files": oversight or "contract_file:manage" in keys,
+        "delete": "contract:delete" in keys,
+    }
 
 
 def is_contract_manager(user, contract):
@@ -152,7 +176,7 @@ def can_manage_contract(user, contract):
 def can_operate_contract(user, contract):
     """Who may run edit-like lifecycle actions (submit / sign / archive / payments).
 
-    Owners, admins, ``contract_manage_all`` holders and managers granted the
+    Owners, admins, ``contract:manage_all`` holders and managers granted the
     ``edit`` capability pass. View-only or file-only grants do not.
     """
     if user is None or contract is None:
@@ -168,24 +192,26 @@ def can_manage_contract_files(db, user, contract):
     """
     if user is None or contract is None:
         return False
-    return contract_manager_flags(user, contract)["files"]
+    return contract_manager_flags(user, contract, db)["files"]
 
 
 def can_grant_managers(user, contract):
     """Who may add / adjust / remove contract managers.
 
-    The contract owner, admin or a ``contract_manage_all`` holder who also
-    holds the ``contract_grant`` permission key may grant rights. Managers who
-    were granted edit or file capabilities cannot re-grant them to others (no
-    delegation chain). Contract status (archived/terminated) is checked by the
-    caller so a status conflict can still surface as 409.
+    The contract owner, admin or a ``contract:manage_all`` holder who also
+    holds ``contract:grant`` may grant rights. Managers who were granted edit or
+    file capabilities cannot re-grant them to others (no delegation chain).
+    Grantable flags are bounded by ``actor_flag_ceiling``, which derives from
+    the actor's own contract-local capabilities. Contract status
+    (archived/terminated) is checked by the caller so a status conflict can
+    still surface as 409.
     """
     if user is None or contract is None:
         return False
     db = get_db()
     if not has_permission(db, user, "contract:grant"):
         return False
-    return (contract["owner_id"] == user["id"] or _has_oversight(user))
+    return (contract["owner_id"] == user["id"] or _has_oversight(user, db))
 
 
 def can_delete_contract(user, contract):
@@ -225,15 +251,15 @@ def contract_capabilities(user, contract):
         return key in keys
 
     editable = contract["status"] not in ("archived", "terminated")
-    can_operate = can_operate_contract(user, contract)
+    flags = contract_manager_flags(user, contract, db)
+    can_operate = flags["edit"]
     return {
         "editable": editable,
-        "privileged": _has_oversight(user),
-        "can_manage": contract_manager_flags(user, contract)["view"],
+        "privileged": _has_oversight(user, db),
+        "can_manage": flags["view"],
         "can_edit": can_edit_contract(user, contract),
         "can_grant": editable and can_grant_managers(user, contract),
-        "can_write_files": (editable
-                            and can_manage_contract_files(db, user, contract)),
+        "can_write_files": editable and flags["files"],
         "can_submit": (contract["status"] == "draft"
                        and can_operate and can("contract:submit")),
         "can_sign": (contract["status"] == "approved"
@@ -243,7 +269,7 @@ def contract_capabilities(user, contract):
         "can_renew": (contract["status"] in ("approved", "signed", "archived")
                       and can_operate and can("contract:renew")),
         "can_terminate": (editable and can_operate and can("contract:terminate")),
-        "can_delete": can_delete_contract(user, contract),
+        "can_delete": flags["delete"],
     }
 
 

@@ -4,9 +4,11 @@ import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { api, refreshUnread } from "../api";
 import { TODO_LABEL, todoBadge } from "../noticeText";
+import { usePermissions } from "../permissions";
 import { useRowBusy, useTableLoader } from "../asyncTable";
 
 const router = useRouter();
+const { can } = usePermissions();
 const { isBusy, run: runRow } = useRowBusy();
 const busy = ref(false);
 const items = ref([]);
@@ -75,6 +77,36 @@ async function markAll() {
   }
 }
 
+async function removeRow(row) {
+  await runRow(row, "delete", async () => {
+    try {
+      await api.del(`/notifications/${row.id}`);
+      items.value = items.value.filter((item) => item.id !== row.id);
+      if (!row.is_read) {
+        unreadCount.value = Math.max(0, unreadCount.value - 1);
+        if (isTodo(row)) unreadTodos.value = Math.max(0, unreadTodos.value - 1);
+      }
+      refreshUnread();
+    } catch (error) {
+      ElMessage.error(error.message);
+    }
+  });
+}
+
+async function purgeInvalid() {
+  busy.value = true;
+  try {
+    const response = await api.del("/notifications/invalid");
+    ElMessage.success(response.message);
+    refresh();
+    refreshUnread();
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function openContract(row) {
   await markRead(row);
   if (row.contract_id) router.push(`/contracts/${row.contract_id}`);
@@ -99,6 +131,9 @@ watch(() => [query.type, query.unreadOnly], reload);
         <el-button :loading="busy" :disabled="!unreadCount" @click="markAll">
           <el-icon><CircleCheck /></el-icon>全部标为已读
         </el-button>
+        <el-button v-if="can('notification:manage')" :loading="busy" @click="purgeInvalid">
+          <el-icon><Delete /></el-icon>清理失效通知
+        </el-button>
         <el-button :loading="refreshing" @click="refresh"><el-icon><Refresh /></el-icon>刷新</el-button>
       </div>
     </div>
@@ -122,7 +157,7 @@ watch(() => [query.type, query.unreadOnly], reload);
           v-for="item in filtered"
           :key="item.id"
           class="notice-row"
-          :class="{ unread: !item.is_read, 'is-todo': isTodo(item), 'is-busy': isBusy(item, 'read') }"
+          :class="{ unread: !item.is_read, 'is-todo': isTodo(item), 'is-busy': isBusy(item, 'read') || isBusy(item, 'delete') }"
           @click="markRead(item)"
         >
           <div class="notice-icon" :class="isTodo(item) ? 'todo' : ''">
@@ -147,6 +182,9 @@ watch(() => [query.type, query.unreadOnly], reload);
               <el-icon><EditPen /></el-icon>去审批
             </el-button>
             <el-button v-else-if="item.contract_id" link type="primary" @click.stop="openContract(item)">查看合同</el-button>
+            <el-button link type="danger" size="small" @click.stop="removeRow(item)">
+              <el-icon><Delete /></el-icon>删除
+            </el-button>
           </div>
         </div>
       </div>

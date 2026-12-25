@@ -50,6 +50,7 @@ PERMISSION_GROUPS = [
         "items": [
             {"key": "dashboard:read", "label": "工作台"},
             {"key": "notification:read", "label": "通知中心"},
+            {"key": "notification:manage", "label": "通知维护（清理失效通知）"},
             {"key": "group:read", "label": "分组查看"},
             {"key": "group:manage", "label": "分组维护"},
             {"key": "tag:read", "label": "标签查看"},

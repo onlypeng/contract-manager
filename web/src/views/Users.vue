@@ -141,6 +141,14 @@ const previewGroups = computed(() => {
   });
   return [...map.values()];
 });
+const capabilityCeilingText = computed(() => {
+  const ceil = previewData.value?.contract_capability_ceiling;
+  if (!ceil) return "";
+  const names = [
+    ["view", "查看"], ["edit", "修改"], ["files", "管理文件"], ["delete", "删除"],
+  ].filter(([key]) => ceil[key]).map(([, label]) => label);
+  return names.join(" / ") || "无";
+});
 
 async function loadPreview(path, payload) {
   previewLoading.value = true;
@@ -630,7 +638,13 @@ async function confirmReset() {
               <el-tag type="success" effect="plain">已授权 {{ previewData.effective_count }} / {{ previewData.total }}</el-tag>
               <el-tag type="info" effect="plain">未授权 {{ previewData.total - previewData.effective_count }}</el-tag>
               <el-tag type="info" effect="plain">数据范围：{{ previewData.data_scope_label || previewData.data_scope }}</el-tag>
+              <el-tag v-if="capabilityCeilingText" type="warning" effect="plain">
+                合同可授上限：{{ capabilityCeilingText }}
+              </el-tag>
               <span class="tool-hint">生效链路：角色权限包（并集） + 数据范围策略（角色不携带数据范围）</span>
+              <span v-if="previewData.contract_capability_note" class="tool-hint">
+                {{ previewData.contract_capability_note }}
+              </span>
               <span v-if="previewData.department_path?.length" class="tool-hint">
                 部门链路：{{ previewData.department_path.join(" → ") }}
               </span>
