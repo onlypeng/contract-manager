@@ -4,6 +4,7 @@ import os
 from flask import current_app, make_response, request, send_file
 
 from ..db import get_db
+from ..file_names import clean_display_name, name_from_payload
 from ..file_preview import OFFICE_RENDERERS
 from ..files import (
     _type_clause, attachment_limits, contract_file_limits, save_contract_file,
@@ -12,6 +13,7 @@ from ..files import (
 from ..permission_catalog import CONTRACT_READ_PERMS, has_permission
 from ..permissions import can_manage_contract_files, can_view_contract
 from ..utils import log_action, now_str, safe_upload_path
+from ..supplements import can_manage_supplements
 from ._helpers import (
     allow_ticket, api_bp, api_permission_required, body, fail, ok, resolve_user,
 )
@@ -285,6 +287,51 @@ def set_current(contract_id, file_id):
     log_action("file", "set_current", object_id=file_id, contract_id=contract_id,
                detail=f"设为当前盖章件：{row['original_name']}")
     return ok({"message": "已设为当前版本。"})
+
+
+@api_bp.patch("/contracts/<int:contract_id>/files/<int:file_id>")
+@api_bp.put("/contracts/<int:contract_id>/files/<int:file_id>")
+@api_permission_required(*CONTRACT_READ_PERMS)
+def rename_file(contract_id, file_id):
+    """Change the displayed filename of an uploaded contract file.
+
+    The physical UUID file and its extension are never touched. System-generated
+    body drafts are excluded because their names identify the frozen version.
+    """
+    db = get_db()
+    user = resolve_user()
+    contract = _load_contract(contract_id)
+    if contract is None:
+        return fail("合同不存在。", 404)
+    if not can_view_contract(user, contract):
+        return fail("你没有权限访问这份合同。", 403)
+    if not _can_write_contract_files(db, user, contract):
+        return fail("你没有权限修改该文件。", 403)
+    if contract["status"] in ("archived", "terminated"):
+        return fail("合同已归档或终止，文件为只读。", 409)
+    db, row = _load(contract_id, file_id)
+    if row is None:
+        return fail("文件不存在。", 404)
+    if row["file_category"] == "draft":
+        return fail("合同正文版本由系统自动生成，不能改名。", 409)
+    if row["file_category"] == "supplement" and not can_manage_supplements(user, contract):
+        return fail("你没有权限修改补充协议附件。", 403)
+
+    new_name, error = clean_display_name(name_from_payload(body()), row["original_name"])
+    if error:
+        return fail(error, 422)
+    if new_name != row["original_name"]:
+        db.execute(
+            "UPDATE contract_file SET original_name = ? WHERE id = ?",
+            (new_name, file_id),
+        )
+        db.commit()
+        log_action("file", "rename", object_id=file_id, contract_id=contract_id,
+                   detail=f"文件改名：{row['original_name']} → {new_name}")
+    return ok(
+        {"id": file_id, "original_name": new_name},
+        message=f"文件名已改为「{new_name}」。",
+    )
 
 
 @api_bp.delete("/contracts/<int:contract_id>/files/<int:file_id>")

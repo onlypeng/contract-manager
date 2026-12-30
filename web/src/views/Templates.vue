@@ -7,7 +7,9 @@ import { api, download, fetchBlob, loadBootstrap, session } from "../api";
 import { usePermissions } from "../permissions";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
+import { splitName } from "../fileNames";
 import DataTable from "../components/DataTable.vue";
+import FileNameEdit from "../components/FileNameEdit.vue";
 
 const router = useRouter();
 const rows = ref([]);
@@ -19,7 +21,9 @@ const busy = ref(false);
 const uploadPercent = ref(0);
 const file = ref(null);
 const filters = reactive({ keyword: "", contract_type: "", group_name: "", tags: [] });
-const form = reactive({ name: "", contract_type: "", group_name: "", tags: [] });
+const form = reactive({ name: "", contract_type: "", group_name: "", tags: [], file_name: "" });
+const editingFileNameId = ref(null);
+const renameFileSaving = ref(false);
 
 const groupOptions = computed(() => (session.meta?.groups || []).filter((g) => g.is_active));
 const allTagOptions = computed(() => (session.meta?.tags || []).filter((t) => t.is_active !== false));
@@ -127,6 +131,7 @@ function openUpload() {
   Object.assign(form, {
     name: "", contract_type: filters.contract_type || "",
     group_name: filters.group_name || "", tags: [...(filters.tags || [])],
+    file_name: "",
   });
   file.value = null;
   dialogOpen.value = true;
@@ -137,6 +142,7 @@ function openEdit(row) {
   Object.assign(form, {
     name: row.name, contract_type: row.contract_type,
     group_name: row.group_name || "", tags: [...(row.tags || [])],
+    file_name: row.original_name || "",
   });
   file.value = null;
   dialogOpen.value = true;
@@ -146,9 +152,28 @@ function onPick(selected) {
   file.value = selected.raw || null;
   // The file name is almost always a good template name — save one input.
   if (!form.name.trim() && selected.name) {
-    form.name = selected.name.replace(/\.[^.]+$/, "");
+    form.name = splitName(selected.name).main;
+  }
+  if (selected.name && (!form.file_name.trim() || editing.value?.original_name === form.file_name.trim())) {
+    form.file_name = selected.name;
   }
   return false;
+}
+
+async function renameTemplateFile(row, newName) {
+  renameFileSaving.value = true;
+  try {
+    const res = await api.patch(`/templates/${row.id}/rename`, {
+      name: String(newName || "").trim(),
+    });
+    ElMessage.success(res.message);
+    editingFileNameId.value = null;
+    refresh();
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    renameFileSaving.value = false;
+  }
 }
 
 // Jump straight from reviewing fields to drafting a contract.
@@ -177,6 +202,7 @@ async function save() {
     payload.append("contract_type", form.contract_type);
     payload.append("group_name", form.group_name || "");
     (form.tags || []).forEach((tag) => payload.append("tags", tag));
+    if (form.file_name.trim()) payload.append("file_name", form.file_name.trim());
     if (file.value) payload.append("file", file.value);
     const isEdit = Boolean(editing.value);
     const response = await api.uploadWithProgress(
@@ -343,7 +369,21 @@ function downloadPreviewPdf() {
             <span v-if="!(row.tags || []).length" class="tool-hint">—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="original_name" label="原文件名" min-width="170" show-overflow-tooltip />
+        <el-table-column label="文件名" min-width="200">
+          <template #default="{ row }">
+            <FileNameEdit
+              v-if="editingFileNameId === row.id"
+              :name="row.original_name"
+              :saving="renameFileSaving"
+              @save="renameTemplateFile(row, $event)"
+              @cancel="editingFileNameId = null"
+            />
+            <template v-else>
+              <div :title="row.original_name" class="file-name-text">{{ row.original_name }}</div>
+              <el-button v-if="canManage" link type="primary" size="small" @click="editingFileNameId = row.id">改名</el-button>
+            </template>
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
@@ -433,6 +473,10 @@ function downloadPreviewPdf() {
             </template>
           </el-upload>
         </el-form-item>
+        <el-form-item label="文件名（可改名）">
+          <el-input v-model="form.file_name" placeholder="上传后显示的文件名，扩展名保持不变" />
+          <div class="tool-hint">只修改展示文件名，不改变实际文件内容与格式。</div>
+        </el-form-item>
         <div v-if="busy && uploadPercent > 0" class="upload-progress">
           <div class="upload-progress-label">正在上传 {{ uploadPercent }}%</div>
           <el-progress :percentage="uploadPercent" :stroke-width="16" :text-inside="true" />
@@ -515,6 +559,7 @@ function downloadPreviewPdf() {
 
 <style scoped>
 .upload-progress { margin: 6px 0 2px; }
+.file-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upload-progress-label { font-size: 12px; color: var(--app-muted); margin-bottom: 6px; }
 .field-tags { display: flex; flex-wrap: wrap; gap: 8px; }
 .tag-chip { margin: 0 4px 3px 0; }

@@ -7,6 +7,8 @@
 import { computed, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api } from "../api";
+import { formatFileSize } from "../fileNames";
+import FileNameEdit from "./FileNameEdit.vue";
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -23,6 +25,8 @@ const emit = defineEmits(["update:modelValue", "change"]);
 let seq = 0;
 const items = reactive([]);
 const uploadRef = ref();
+const editingUid = ref(null);
+const renameSaving = ref(false);
 
 const effectiveLimit = computed(() =>
   props.limit || props.rules.max_count || (props.category === "sealed_scan" ? 9 : 20)
@@ -95,19 +99,33 @@ async function removeItem(item) {
     }
   }
   items.splice(index, 1);
+  if (editingUid.value === item.uid) editingUid.value = null;
   emitTokens();
 }
 
 function clear() {
   items.splice(0, items.length);
+  editingUid.value = null;
   uploadRef.value?.clearFiles?.();
   emitTokens();
 }
 
-function formatSize(bytes) {
-  if (!bytes) return "";
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+async function saveRename(item, newName) {
+  if (!item.token) return;
+  renameSaving.value = true;
+  try {
+    const res = await api.patch(
+      `/uploads/staged/${encodeURIComponent(item.token)}`,
+      { name: String(newName || "").trim() }
+    );
+    item.name = res?.data?.name || item.name;
+    editingUid.value = null;
+    ElMessage.success(res?.message || "文件名已更新。");
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    renameSaving.value = false;
+  }
 }
 
 defineExpose({ clear, pendingCount });
@@ -143,24 +161,40 @@ defineExpose({ clear, pendingCount });
 
     <div v-if="items.length" class="staged-list">
       <div v-for="item in items" :key="item.uid" class="staged-row">
-        <div class="staged-row-head">
-          <span class="staged-name" :title="item.name">{{ item.name }}</span>
-          <span class="staged-size">{{ formatSize(item.size) }}</span>
-          <span v-if="item.status === 'uploading'" class="staged-status staged-uploading">
-            上传中 {{ item.percent }}%
-          </span>
-          <span v-else-if="item.status === 'done'" class="staged-status staged-done">已上传</span>
-          <span v-else class="staged-status staged-error" :title="item.message">上传失败</span>
-          <el-button
-            v-if="item.status !== 'uploading'"
-            link
-            type="danger"
-            :disabled="disabled"
-            @click="removeItem(item)"
-          >
-            <el-icon><Delete /></el-icon>
-          </el-button>
+        <div v-if="editingUid === item.uid && item.status === 'done'" class="staged-edit">
+          <FileNameEdit
+            :name="item.name"
+            :saving="renameSaving"
+            @save="saveRename(item, $event)"
+            @cancel="editingUid = null"
+          />
         </div>
+        <template v-else>
+          <div class="staged-row-head">
+            <span class="staged-name" :title="item.name">{{ item.name }}</span>
+            <span class="staged-size">{{ formatFileSize(item.size) }}</span>
+            <span v-if="item.status === 'uploading'" class="staged-status staged-uploading">
+              上传中 {{ item.percent }}%
+            </span>
+            <span v-else-if="item.status === 'done'" class="staged-status staged-done">已上传</span>
+            <span v-else class="staged-status staged-error" :title="item.message">上传失败</span>
+            <el-button
+              v-if="item.status === 'done' && !disabled"
+              link
+              type="primary"
+              @click="editingUid = item.uid"
+            >改名</el-button>
+            <el-button
+              v-if="item.status !== 'uploading'"
+              link
+              type="danger"
+              :disabled="disabled"
+              @click="removeItem(item)"
+            >
+              <el-icon><Delete /></el-icon>
+            </el-button>
+          </div>
+        </template>
         <el-progress
           v-if="item.status === 'uploading'"
           :percentage="item.percent"

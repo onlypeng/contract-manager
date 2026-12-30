@@ -13,6 +13,7 @@ from . import (  # noqa: E402,F401  (imported for route registration)
     contract_tags,
     contracts,
     counterparties,
+    counterparty_files,
     dashboard,
     departments,
     dictionaries,

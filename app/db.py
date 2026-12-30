@@ -120,6 +120,24 @@ CREATE TABLE IF NOT EXISTS counterparty (
 );
 CREATE INDEX IF NOT EXISTS idx_counterparty_name ON counterparty(name);
 
+-- 相对方资质附件（营业执照、资质证书等；original_name 可改名，物理文件不变）
+CREATE TABLE IF NOT EXISTS counterparty_file (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  counterparty_id INTEGER NOT NULL,
+  original_name TEXT NOT NULL,
+  stored_path TEXT NOT NULL,
+  file_size INTEGER NOT NULL DEFAULT 0,
+  mime_type TEXT,
+  file_hash TEXT,
+  remark TEXT,
+  uploaded_by INTEGER,
+  uploaded_at TEXT NOT NULL,
+  updated_at TEXT,
+  deleted_at TEXT,
+  FOREIGN KEY (counterparty_id) REFERENCES counterparty(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_cp_file_party ON counterparty_file(counterparty_id, deleted_at);
+
 -- 相对方与模板的标签关联（标签名与 contract_tag_master.name 保持同步）
 CREATE TABLE IF NOT EXISTS counterparty_tag (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -235,6 +253,7 @@ CREATE TABLE IF NOT EXISTS staged_upload (
   file_size INTEGER,
   mime_type TEXT,
   file_hash TEXT,
+  remark TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
@@ -1391,6 +1410,13 @@ def init_db(app=None):
                    VALUES (?, 1, ?, ?)""",
                 (row[0], imported_at, imported_at),
             )
+
+        # Staged uploads gained an optional remark (used by counterparty files).
+        staged_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(staged_upload)")
+        }
+        if "remark" not in staged_cols:
+            conn.execute("ALTER TABLE staged_upload ADD COLUMN remark TEXT")
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_contract_source ON contract(source)")
         conn.execute(

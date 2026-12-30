@@ -4,11 +4,16 @@ from flask import request
 from ..counterparties import counterparty_choices, counterparty_references
 from ..dictionaries import active_dict_values
 from ..db import get_db
+from ..file_names import clean_display_name
 from ..master_links import (
     link_filter, load_tags, parse_links, save_tags, tag_map,
 )
 from ..permission_catalog import COUNTERPARTY_READ_PERMS, user_permission_keys
 from ..permissions import visible_contract_where
+from ..uploads import (
+    bind_counterparty_staged_uploads, prepare_counterparty_staged_uploads,
+    resolve_staged_tokens,
+)
 from ..utils import log_action, now_str
 from ._helpers import (
     api_bp, api_login_required, api_permission_required, as_list, body, fail,
@@ -55,6 +60,119 @@ def _payload_fields(db, payload, current=None):
     return cleaned, tags, errors
 
 
+def _prepare_file_changes(db, cp_id, payload, user):
+    """Validate staged uploads, deletions and renames sent with the form.
+
+    Returns ``(plan, errors)``; nothing is written yet so the caller can abort
+    the whole save (including the counterparty itself) on any invalid input.
+    """
+    errors = []
+    delete_ids = []
+    for raw in (payload.get("delete_file_ids") or []):
+        try:
+            delete_ids.append(int(raw))
+        except (TypeError, ValueError):
+            errors.append("附件删除标识无效。")
+    delete_ids = list(dict.fromkeys(delete_ids))
+    if delete_ids:
+        placeholders = ",".join("?" for _ in delete_ids)
+        live_ids = {
+            row["id"] for row in db.execute(
+                "SELECT id FROM counterparty_file "
+                "WHERE counterparty_id = ? AND deleted_at IS NULL "
+                f"AND id IN ({placeholders})",
+                (cp_id, *delete_ids),
+            )
+        }
+        delete_ids = [i for i in delete_ids if i in live_ids]
+
+    raw_renames = payload.get("rename_files") or {}
+    if isinstance(raw_renames, dict):
+        rename_items = list(raw_renames.items())
+    elif isinstance(raw_renames, list):
+        rename_items = [
+            (it.get("id"), it.get("name")) for it in raw_renames
+            if isinstance(it, dict)
+        ]
+    else:
+        errors.append("附件改名信息格式无效。")
+        rename_items = []
+    renames = []
+    for raw_id, raw_name in rename_items:
+        try:
+            file_id = int(raw_id)
+        except (TypeError, ValueError):
+            errors.append("附件改名标识无效。")
+            continue
+        row = db.execute(
+            "SELECT * FROM counterparty_file "
+            "WHERE id = ? AND counterparty_id = ? AND deleted_at IS NULL",
+            (file_id, cp_id),
+        ).fetchone()
+        if row is None or file_id in delete_ids:
+            errors.append("部分附件不存在或已删除，请刷新后重试。")
+            continue
+        new_name, name_error = clean_display_name(raw_name, row["original_name"])
+        if name_error:
+            errors.append(f"「{row['original_name']}」：{name_error}")
+        elif new_name != row["original_name"]:
+            renames.append((file_id, row["original_name"], new_name))
+
+    token_errors = []
+    staged_rows = resolve_staged_tokens(
+        db, payload.get("file_tokens"), user, token_errors
+    )
+    errors.extend(token_errors)
+    if any(row["file_category"] != "counterparty" for row in staged_rows):
+        errors.append("上传文件类别无效，请重新选择文件。")
+
+    existing = db.execute(
+        "SELECT COUNT(*) AS c FROM counterparty_file "
+        "WHERE counterparty_id = ? AND deleted_at IS NULL",
+        (cp_id,),
+    ).fetchone()["c"]
+    if not errors and staged_rows:
+        quota_error = prepare_counterparty_staged_uploads(
+            db, staged_rows, cp_id, existing_count=existing - len(delete_ids)
+        )
+        if quota_error:
+            errors.append(quota_error)
+
+    return {
+        "delete_ids": delete_ids,
+        "renames": renames,
+        "staged_rows": staged_rows,
+    }, errors
+
+
+def _apply_file_changes(db, cp_id, plan, party_name):
+    """Persist validated file changes; safe to call after all checks passed."""
+    now = now_str()
+    for file_id in plan["delete_ids"]:
+        row = db.execute(
+            "SELECT original_name FROM counterparty_file WHERE id = ?", (file_id,)
+        ).fetchone()
+        db.execute(
+            "UPDATE counterparty_file SET deleted_at = ? WHERE id = ?",
+            (now, file_id),
+        )
+        log_action("counterparty_file", "delete", object_id=file_id,
+                   detail=f"相对方「{party_name}」删除资质附件：{row['original_name']}")
+    for file_id, old_name, new_name in plan["renames"]:
+        db.execute(
+            "UPDATE counterparty_file SET original_name = ?, updated_at = ? WHERE id = ?",
+            (new_name, now, file_id),
+        )
+        log_action("counterparty_file", "rename", object_id=file_id,
+                   detail=f"相对方「{party_name}」附件改名为：{new_name}")
+    warnings = []
+    saved = bind_counterparty_staged_uploads(db, plan["staged_rows"], cp_id, warnings)
+    for item in saved:
+        log_action("counterparty_file", "upload", object_id=item["id"],
+                   detail=f"相对方「{party_name}」上传资质附件：{item['original_name']}")
+    return len(saved), warnings
+
+
 def _filter_args():
     """Group / tag filter values accepted by list & options endpoints."""
     raw_tags = request.args.getlist("tags") + request.args.getlist("tag")
@@ -98,7 +216,9 @@ def list_counterparties():
                    COUNT(c.id) AS contract_count,
                    SUM(CASE WHEN c.status NOT IN ('archived','terminated')
                             THEN 1 ELSE 0 END) AS active_count,
-                   SUM(COALESCE(c.amount, 0)) AS amount_sum
+                   SUM(COALESCE(c.amount, 0)) AS amount_sum,
+                   (SELECT COUNT(*) FROM counterparty_file cf
+                     WHERE cf.counterparty_id = cp.id AND cf.deleted_at IS NULL) AS file_count
               FROM counterparty cp
               LEFT JOIN contract c
                 ON c.counterparty = cp.name AND ({scope_sql})
@@ -122,6 +242,7 @@ def list_counterparties():
         if not can_view_detail:
             for key in sensitive:
                 item.pop(key, None)
+            item.pop("file_count", None)
         items.append(item)
     return ok({
         "items": items,
@@ -167,6 +288,8 @@ def counterparty_detail(cp_id):
         return fail("相对方不存在。", 404)
     item = dict(row)
     item["tags"] = load_tags(db, "counterparty", cp_id)
+    from .. import counterparty_files as cp_files
+    item["files"] = cp_files.list_files(db, cp_id)
     refs = counterparty_references(db, row["name"])
     return ok({"counterparty": item, "references": refs})
 
@@ -183,6 +306,9 @@ def create_counterparty():
         "SELECT 1 FROM counterparty WHERE name = ?", (values["name"],)
     ).fetchone():
         return fail("提交的信息有误。", 422, ["同名相对方已存在。"])
+    plan, file_errors = _prepare_file_changes(db, 0, payload, resolve_user())
+    if file_errors:
+        return fail("提交的信息有误。", 422, file_errors)
 
     now = now_str()
     cursor = db.execute(
@@ -202,6 +328,7 @@ def create_counterparty():
         ),
     )
     save_tags(db, "counterparty", cursor.lastrowid, tags)
+    _apply_file_changes(db, cursor.lastrowid, plan, values["name"])
     db.commit()
     log_action("counterparty", "create", object_id=cursor.lastrowid,
                detail=f"新建相对方 {values['name']}")
@@ -226,6 +353,9 @@ def update_counterparty(cp_id):
         (values["name"], cp_id),
     ).fetchone():
         return fail("提交的信息有误。", 422, ["同名相对方已存在。"])
+    plan, file_errors = _prepare_file_changes(db, cp_id, payload, resolve_user())
+    if file_errors:
+        return fail("提交的信息有误。", 422, file_errors)
 
     renamed = values["name"] != row["name"]
     synced = 0
@@ -253,6 +383,7 @@ def update_counterparty(cp_id):
         ),
     )
     save_tags(db, "counterparty", cp_id, tags)
+    _apply_file_changes(db, cp_id, plan, values["name"])
     db.commit()
     detail = f"编辑相对方 {row['name']} → {values['name']}"
     if synced:

@@ -12,6 +12,7 @@ import secrets
 from flask import Response, current_app, request, send_file
 
 from ..db import get_db
+from ..file_names import clean_display_name
 from ..master_links import (
     link_filter, load_tags, parse_links, save_tags, tag_map,
 )
@@ -834,7 +835,8 @@ def _validate_payload(db, template=None, replacing=False):
     ext = validate_template_file(upload, errors, required=template is None)
     if template is not None and not (upload and (upload.filename or "").strip()):
         upload = None  # editing without a new file keeps the current one
-    return name, contract_type, group_name, tags, upload, ext, errors
+    file_name = (request.form.get("file_name") or "").strip() or None
+    return name, contract_type, group_name, tags, upload, ext, file_name, errors
 
 
 @api_bp.post("/templates")
@@ -842,18 +844,23 @@ def _validate_payload(db, template=None, replacing=False):
 def upload_template():
     db = get_db()
     user = resolve_user()
-    name, contract_type, group_name, tags, upload, ext, errors = _validate_payload(db)
+    name, contract_type, group_name, tags, upload, ext, file_name, errors = _validate_payload(db)
+    if file_name:
+        display_name, name_error = clean_display_name(file_name, upload.filename.strip())
+        if name_error:
+            errors.append(name_error)
     if errors:
         return fail("提交的信息有误。", 422, errors)
 
     relative = store_template_file(upload, ext)
     upgraded = _normalize_stored(relative, ext)
+    display_name = display_name if file_name else upload.filename.strip()
     cursor = db.execute(
         """INSERT INTO contract_template
              (name, contract_type, stored_path, original_name, group_name,
               is_active, created_by, created_at)
            VALUES (?, ?, ?, ?, ?, 1, ?, ?)""",
-        (name, contract_type, relative, upload.filename.strip(), group_name,
+        (name, contract_type, relative, display_name, group_name,
          user["id"], now_str()),
     )
     save_tags(db, "template", cursor.lastrowid, tags)
@@ -876,9 +883,15 @@ def update_template(template_id):
     if template is None:
         return fail("模板不存在。", 404)
 
-    name, contract_type, group_name, tags, upload, ext, errors = _validate_payload(
+    name, contract_type, group_name, tags, upload, ext, file_name, errors = _validate_payload(
         db, template
     )
+    base_name = upload.filename.strip() if upload else template["original_name"]
+    display_name = base_name
+    if file_name:
+        display_name, name_error = clean_display_name(file_name, base_name)
+        if name_error:
+            errors.append(name_error)
     if errors:
         return fail("提交的信息有误。", 422, errors)
 
@@ -886,22 +899,49 @@ def update_template(template_id):
     if upload:
         new_path = store_template_file(upload, ext)
         upgraded = _normalize_stored(new_path, ext)
-        new_name = upload.filename.strip()
         remove_template_file(template["stored_path"])
     else:
-        new_path, new_name = template["stored_path"], template["original_name"]
+        new_path = template["stored_path"]
     db.execute(
         """UPDATE contract_template
               SET name = ?, contract_type = ?, stored_path = ?, original_name = ?,
                   group_name = ?
             WHERE id = ?""",
-        (name, contract_type, new_path, new_name, group_name, template_id),
+        (name, contract_type, new_path, display_name, group_name, template_id),
     )
     save_tags(db, "template", template_id, tags)
     db.commit()
     log_action("template", "update", object_id=template_id,
                detail=f"编辑模板 {name}" + ("（已替换文件）" if upload else ""))
     return ok({"id": template_id}, message="模板已更新。")
+
+
+@api_bp.patch("/templates/<int:template_id>/rename")
+@api_bp.put("/templates/<int:template_id>/rename")
+@api_permission_required("template:manage")
+def rename_template_file(template_id):
+    """Rename a template's displayed filename without replacing the file."""
+    db = get_db()
+    template = _get_template(template_id)
+    if template is None:
+        return fail("模板不存在。", 404)
+    payload = request.get_json(silent=True) or request.form.to_dict()
+    raw = payload.get("name")
+    if raw is None:
+        raw = payload.get("original_name")
+    new_name, error = clean_display_name(raw, template["original_name"])
+    if error:
+        return fail(error, 422)
+    if new_name != template["original_name"]:
+        db.execute(
+            "UPDATE contract_template SET original_name = ? WHERE id = ?",
+            (new_name, template_id),
+        )
+        db.commit()
+        log_action("template", "rename", object_id=template_id,
+                   detail=f"模板文件名改名：{template['original_name']} → {new_name}")
+    return ok({"original_name": new_name},
+              message=f"文件名已改为「{new_name}」。")
 
 
 @api_bp.delete("/templates/<int:template_id>")

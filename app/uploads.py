@@ -18,13 +18,14 @@ from datetime import datetime, timedelta
 from werkzeug.datastructures import FileStorage
 
 from .db import get_db
+from .file_names import clean_display_name, name_from_payload
 from .files import (
     MIME_BY_EXT, attachment_limits, save_contract_file, validate_contract_upload,
 )
 from .utils import file_sha256, now_str, safe_upload_path
 
 STAGING_TTL_SECONDS = 2 * 3600
-STAGING_CATEGORIES = ("sealed_scan", "attachment")
+STAGING_CATEGORIES = ("sealed_scan", "attachment", "counterparty")
 
 
 def _expiry(after_seconds=STAGING_TTL_SECONDS):
@@ -61,7 +62,21 @@ def purge_expired_staged_uploads(db=None):
     return len(rows)
 
 
-def stage_upload(storage, category, user, sort_order=0):
+def _owned_staged_row(db, token, user):
+    """Fetch a live staged upload owned by ``user`` (or ``None``)."""
+    row = db.execute(
+        "SELECT * FROM staged_upload WHERE token = ?", (token,)
+    ).fetchone()
+    if row is None:
+        return None
+    if int(row["user_id"]) != int(user["id"]) or int(row["token_version"] or 0) != int(user["token_version"] or 0):
+        return None
+    if row["consumed_at"] or row["expires_at"] < now_str():
+        return None
+    return row
+
+
+def stage_upload(storage, category, user, sort_order=0, remark=None):
     """Validate and store one file in the staging area.
 
     Returns ``(metadata, error_message)``. ``metadata`` carries the opaque
@@ -70,7 +85,9 @@ def stage_upload(storage, category, user, sort_order=0):
     if category not in STAGING_CATEGORIES:
         return None, "不支持的文件类别，仅可上传盖章扫描件或附件。"
     db = get_db()
-    ext, error = validate_contract_upload(storage, category, db=db)
+    # Counterparty qualification files use the shared attachment rules.
+    validation_category = "attachment" if category == "counterparty" else category
+    ext, error = validate_contract_upload(storage, validation_category, db=db)
     if error:
         return None, error
 
@@ -91,15 +108,16 @@ def stage_upload(storage, category, user, sort_order=0):
         or "application/octet-stream"
     )
     now = now_str()
+    clean_remark = (remark or "").strip() or None
     db.execute(
         """INSERT INTO staged_upload
              (token, user_id, token_version, file_category, original_name,
-              stored_path, file_size, mime_type, file_hash, sort_order,
+              stored_path, file_size, mime_type, file_hash, remark, sort_order,
               created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             token, user["id"], int(user["token_version"] or 0), category, name,
-            relative.replace("\\", "/"), file_size, mime, file_hash,
+            relative.replace("\\", "/"), file_size, mime, file_hash, clean_remark,
             int(sort_order or 0), now, _expiry(),
         ),
     )
@@ -110,19 +128,41 @@ def stage_upload(storage, category, user, sort_order=0):
         "file_category": category,
         "name": name,
         "size": file_size,
+        "remark": clean_remark,
         "sort_order": int(sort_order or 0),
+    }, None
+
+
+def rename_staged_upload(token, user, payload):
+    """Change the display name of a staged upload before its form is saved."""
+    db = get_db()
+    row = _owned_staged_row(db, token, user)
+    if row is None:
+        return None, "上传文件不存在或无权操作。"
+    new_name, error = clean_display_name(name_from_payload(payload), row["original_name"])
+    if error:
+        return None, error
+    if new_name != row["original_name"]:
+        db.execute(
+            "UPDATE staged_upload SET original_name = ? WHERE token = ?",
+            (new_name, token),
+        )
+        db.commit()
+    return {
+        "token": token,
+        "file_category": row["file_category"],
+        "name": new_name,
+        "size": row["file_size"],
+        "remark": row["remark"],
+        "sort_order": row["sort_order"],
     }, None
 
 
 def discard_staged_upload(token, user):
     """Remove one staged upload owned by ``user`` (file removed from upload list)."""
     db = get_db()
-    row = db.execute(
-        "SELECT * FROM staged_upload WHERE token = ?", (token,)
-    ).fetchone()
+    row = _owned_staged_row(db, token, user)
     if row is None:
-        return False
-    if int(row["user_id"]) != int(user["id"]) or int(row["token_version"] or 0) != int(user["token_version"] or 0):
         return False
     db.execute("DELETE FROM staged_upload WHERE token = ?", (token,))
     db.commit()
@@ -188,7 +228,7 @@ def _persist_staged_row(db, row, contract_id, category, file_type, remark, warni
         with open(absolute, "rb") as handle:
             storage = FileStorage(stream=handle, filename=row["original_name"])
             file_id, error = save_contract_file(
-                contract_id, storage, category, file_type, remark
+                contract_id, storage, category, file_type, remark or row["remark"]
             )
     except OSError:
         file_id, error = None, "文件读取失败，请重新上传。"
@@ -226,3 +266,66 @@ def bind_staged_uploads(db, rows, contract_id, warnings, sealed_label):
             db, row, contract_id, "attachment", None, None, warnings, "附件"
         )
     return len(sealed), len(attachments)
+
+
+def prepare_counterparty_staged_uploads(db, rows, counterparty_id, existing_count=None):
+    """Validate a batch of staged counterparty files before saving the form.
+
+    Returns an error message if any file is missing, invalid or exceeds the
+    configured attachment quota; ``None`` when all files can be bound.
+    """
+    from .files import validate_contract_upload
+
+    limits = attachment_limits(db)
+    existing = existing_count if existing_count is not None else db.execute(
+        "SELECT COUNT(*) AS c FROM counterparty_file "
+        "WHERE counterparty_id = ? AND deleted_at IS NULL",
+        (counterparty_id,),
+    ).fetchone()["c"]
+    if existing + len(rows) > limits["max_count"]:
+        return (
+            f"该相对方附件上限为 {limits['max_count']} 个"
+            f"（已有 {existing} 个，本次选择 {len(rows)} 个），"
+            "可在数据字典「系统配置」中调整附件数量上限。"
+        )
+    for row in rows:
+        absolute = safe_upload_path(row["stored_path"])
+        if not absolute or not os.path.isfile(absolute):
+            return f"暂存文件「{row['original_name']}」已丢失，请重新上传。"
+        with open(absolute, "rb") as handle:
+            storage = FileStorage(stream=handle, filename=row["original_name"])
+            _ext, error = validate_contract_upload(storage, "attachment", db=db, limits=limits)
+        if error:
+            return f"「{row['original_name']}」：{error}"
+    return None
+
+
+def bind_counterparty_staged_uploads(db, rows, counterparty_id, warnings):
+    """Persist staged counterparty files using the standard attachment service.
+
+    Returns the list of serialized saved items.
+    """
+    from . import counterparty_files as cp_files
+
+    saved = []
+    for row in rows:
+        absolute = safe_upload_path(row["stored_path"])
+        if not absolute or not os.path.isfile(absolute):
+            warnings.append(f"「{row['original_name']}」暂存文件已丢失，请重新上传。")
+            continue
+        try:
+            with open(absolute, "rb") as handle:
+                storage = FileStorage(stream=handle, filename=row["original_name"])
+                items, error = cp_files.save_files(
+                    db, counterparty_id, [storage], remark=row["remark"]
+                )
+        except OSError:
+            items, error = None, "文件读取失败，请重新上传。"
+        if error:
+            warnings.append(f"「{row['original_name']}」保存失败：{error}")
+        else:
+            saved.extend(items or [])
+        db.execute("UPDATE staged_upload SET consumed_at = ? WHERE token = ?", (now_str(), row["token"]))
+        db.commit()
+        _remove_staged_file(row["stored_path"])
+    return saved

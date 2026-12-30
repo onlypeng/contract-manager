@@ -8,6 +8,8 @@ import { firstFieldError } from "../validators";
 import { useDebounced, useRowBusy, useTableLoader } from "../asyncTable";
 import { tagGroupOptions, pruneTagsForGroup } from "../tagOptions";
 import DataTable from "../components/DataTable.vue";
+import CounterpartyFiles from "../components/CounterpartyFiles.vue";
+import CounterpartyFormFiles from "../components/CounterpartyFormFiles.vue";
 
 const router = useRouter();
 const rows = ref([]);
@@ -53,10 +55,45 @@ watch(() => form.group_name, (next) => {
   form.tags = pruneTagsForGroup(form.tags, allTagOptions.value, next);
 });
 const references = ref({ contracts: 0, active: 0 });
+const formTokens = ref([]);
+const formExisting = ref([]);
+const formDeletedIds = ref([]);
+const formRenames = ref({});
+const justSaved = ref(false);
+
+function resetFormFiles() {
+  formTokens.value = [];
+  formExisting.value = [];
+  formDeletedIds.value = [];
+  formRenames.value = {};
+  justSaved.value = false;
+}
+
+function discardStagedTokens() {
+  if (justSaved.value) return;
+  (formTokens.value || []).forEach((item) => {
+    api.del(`/uploads/staged/${encodeURIComponent(item.token)}`).catch(() => {});
+  });
+}
+
+function onDialogVisibleChange(open) {
+  if (!open) discardStagedTokens();
+  dialogOpen.value = open;
+}
 
 const deleteOpen = ref(false);
 const deleting = ref(null);
 const migrateTo = ref("");
+
+const filesOpen = ref(false);
+const activeParty = ref(null);
+function openFiles(row) {
+  activeParty.value = row;
+  filesOpen.value = true;
+}
+function onFilesChanged() {
+  refresh();
+}
 
 const { can } = usePermissions();
 const canManage = computed(() => can("counterparty:manage"));
@@ -81,6 +118,7 @@ function openCreate() {
     is_active: true, sync_contracts: false,
   });
   references.value = { contracts: 0, active: 0 };
+  resetFormFiles();
   dialogOpen.value = true;
 }
 
@@ -100,6 +138,8 @@ async function openEdit(row) {
         is_active: Boolean(cp.is_active), sync_contracts: false,
       });
       references.value = response.data.references;
+      resetFormFiles();
+      formExisting.value = cp.files || [];
       dialogOpen.value = true;
     } catch (error) {
       ElMessage.error(error.message);
@@ -127,11 +167,15 @@ async function save() {
       tax_no: form.tax_no, bank_name: form.bank_name,
       bank_account: form.bank_account, remark: form.remark,
       is_active: form.is_active, sync_contracts: form.sync_contracts,
+      file_tokens: formTokens.value.map((item) => item.token),
+      delete_file_ids: formDeletedIds.value,
+      rename_files: formRenames.value,
     };
     const response = dialogMode.value === "create"
       ? await api.post("/counterparties", payload)
       : await api.put(`/counterparties/${form.id}`, payload);
     ElMessage.success(response.message);
+    justSaved.value = true;
     dialogOpen.value = false;
     refresh();
     loadBootstrap(true);
@@ -240,7 +284,11 @@ async function confirmDelete() {
         <el-table-column label="名称" min-width="180">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
-            <div v-if="row.category" class="tool-hint">{{ row.category }}</div>
+            <div v-if="row.category || row.file_count" class="tool-hint">
+              <span v-if="row.category">{{ row.category }}</span>
+              <span v-if="row.category && row.file_count"> · </span>
+              <span v-if="row.file_count">资质附件 {{ row.file_count }} 份</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="分组" width="120">
@@ -275,8 +323,9 @@ async function confirmDelete() {
             <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? "启用" : "停用" }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" align="right">
+        <el-table-column label="操作" width="260" align="right">
           <template #default="{ row }">
+            <el-button link type="primary" @click="openFiles(row)">附件</el-button>
             <el-button link type="primary" @click="router.push({ path: '/contracts', query: { keyword: row.name } })">查看合同</el-button>
             <template v-if="canManage">
               <el-button link type="primary" :loading="isBusy(row, 'edit')" @click="openEdit(row)">编辑</el-button>
@@ -288,7 +337,13 @@ async function confirmDelete() {
       </DataTable>
     </div>
 
-    <el-dialog v-model="dialogOpen" :title="dialogMode === 'create' ? '新建相对方' : '编辑相对方'" width="620px">
+    <el-dialog
+      :model-value="dialogOpen"
+      :title="dialogMode === 'create' ? '新建相对方' : '编辑相对方'"
+      width="760px"
+      @update:model-value="onDialogVisibleChange"
+      @closed="resetFormFiles"
+    >
       <el-form label-position="top">
         <el-row :gutter="14">
           <el-col :xs="24" :sm="12">
@@ -379,11 +434,29 @@ async function confirmDelete() {
           改名后同步更新已关联的 {{ references.contracts }} 份合同
         </el-checkbox>
       </el-form>
+      <CounterpartyFormFiles
+        v-if="canManage"
+        :cp-id="form.id"
+        :cp-name="form.name"
+        :can-manage="canManage"
+        v-model:tokens="formTokens"
+        v-model:deleted-ids="formDeletedIds"
+        v-model:renames="formRenames"
+        :existing-files="formExisting"
+      />
       <template #footer>
-        <el-button @click="dialogOpen = false">取消</el-button>
+        <el-button @click="onDialogVisibleChange(false)">取消</el-button>
         <el-button type="primary" :loading="busy" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <CounterpartyFiles
+      v-model="filesOpen"
+      :cp-id="activeParty?.id"
+      :cp-name="activeParty?.name || ''"
+      :can-manage="canManage"
+      @changed="onFilesChanged"
+    />
 
     <el-dialog v-model="deleteOpen" title="删除相对方" width="480px">
       <el-alert

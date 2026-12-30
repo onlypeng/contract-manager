@@ -11,6 +11,7 @@ import { isUnitOnlyMode, pricingDirection } from "../pricing";
 import { useRowBusy, useDataRefresh } from "../asyncTable";
 import DataTable from "../components/DataTable.vue";
 import ContractOwnership from "../components/ContractOwnership.vue";
+import FileNameEdit from "../components/FileNameEdit.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -1013,6 +1014,45 @@ function downloadFile(row) {
   downloadProtected(`/contracts/${contractId.value}/files/${row.id}`, `f:${contractId.value}:${row.id}`);
 }
 
+const editingFileId = ref(null);
+const editingSupplementId = ref(null);
+const renameFileSaving = ref(false);
+
+async function renameFile(row, newName) {
+  renameFileSaving.value = true;
+  try {
+    const res = await api.patch(
+      `/contracts/${contractId.value}/files/${row.id}`,
+      { name: String(newName || "").trim() }
+    );
+    ElMessage.success(res.message);
+    editingFileId.value = null;
+    await load({ silent: true });
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    renameFileSaving.value = false;
+  }
+}
+
+async function renameSupplementFile(row, newName) {
+  if (!row.attachment?.id) return;
+  renameFileSaving.value = true;
+  try {
+    const res = await api.patch(
+      `/contracts/${contractId.value}/files/${row.attachment.id}`,
+      { name: String(newName || "").trim() }
+    );
+    ElMessage.success(res.message);
+    editingSupplementId.value = null;
+    await loadSupplements();
+  } catch (error) {
+    ElMessage.error(error.errors?.join("；") || error.message);
+  } finally {
+    renameFileSaving.value = false;
+  }
+}
+
 function nodeState(node) {
   const isCurrent =
     instance.value &&
@@ -1322,10 +1362,20 @@ useDataRefresh(() => {
                 <span v-else class="tool-hint">合同已归档或终止，文件为只读</span>
               </div>
               <DataTable :auto-height="false" :paginated="false" :data="files" size="small" empty-text="还没有上传任何文件">
-                <el-table-column label="文件名" min-width="200">
+                <el-table-column label="文件名" min-width="220">
                   <template #default="{ row }">
-                    <strong>{{ row.original_name }}</strong>
-                    <div v-if="row.remark" class="tool-hint">{{ row.remark }}</div>
+                    <template v-if="editingFileId === row.id">
+                      <FileNameEdit
+                        :name="row.original_name"
+                        :saving="renameFileSaving"
+                        @save="renameFile(row, $event)"
+                        @cancel="editingFileId = null"
+                      />
+                    </template>
+                    <template v-else>
+                      <strong>{{ row.original_name }}</strong>
+                      <div v-if="row.remark" class="tool-hint">{{ row.remark }}</div>
+                    </template>
                   </template>
                 </el-table-column>
                 <el-table-column label="分类" width="120">
@@ -1357,10 +1407,16 @@ useDataRefresh(() => {
                 </el-table-column>
                 <el-table-column prop="uploader_name" label="上传人" width="100" />
                 <el-table-column prop="uploaded_at" label="上传时间" width="160" />
-                <el-table-column label="操作" width="230" align="right">
+                <el-table-column label="操作" width="290" align="right">
                   <template #default="{ row }">
                     <el-button v-if="canPreviewName(row.original_name)" link type="primary" @click="viewFile(row)">查看</el-button>
                     <el-button link type="primary" @click="downloadFile(row)">下载</el-button>
+                    <el-button
+                      v-if="permissions.can_write_files && row.file_category !== 'draft' && editingFileId !== row.id"
+                      link
+                      type="primary"
+                      @click="editingFileId = row.id"
+                    >改名</el-button>
                     <el-button
                       v-if="row.file_category === 'sealed_scan' && !row.is_current && permissions.editable"
                       link
@@ -1582,11 +1638,19 @@ useDataRefresh(() => {
                       <div v-if="row.is_applied" class="tool-hint supp-applied">已应用</div>
                     </template>
                   </el-table-column>
-                  <el-table-column label="盖章件" width="180">
+                  <el-table-column label="盖章件" width="240">
                     <template #default="{ row }">
-                      <template v-if="row.attachment">
+                      <FileNameEdit
+                        v-if="editingSupplementId === row.id && row.attachment"
+                        :name="row.attachment.original_name"
+                        :saving="renameFileSaving"
+                        @save="renameSupplementFile(row, $event)"
+                        @cancel="editingSupplementId = null"
+                      />
+                      <template v-else-if="row.attachment">
                         <el-button v-if="canPreviewName(row.attachment.original_name)" link type="primary" @click="viewSupplementFile(row)">查看</el-button>
                         <el-button link type="primary" @click="downloadSupplementFile(row)">下载</el-button>
+                        <el-button v-if="supplementPermission" link type="primary" @click="editingSupplementId = row.id">改名</el-button>
                       </template>
                       <el-button v-else-if="supplementPermission" link :loading="isBusy(row, 'upload')" :disabled="isBusy(row)" @click="pickSupplementFile(row)">上传</el-button>
                       <span v-else class="tool-hint">-</span>
